@@ -1,0 +1,623 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.model.DailyCompletionPoint
+import com.example.data.model.DashboardMetrics
+import com.example.data.model.TaskItem
+import com.example.data.model.TaskPriority
+import com.example.data.model.ThemeMode
+import com.example.data.model.UiState
+import com.example.ui.components.EditorialEmptyState
+import com.example.ui.components.EditorialTaskCard
+import com.example.ui.components.QuickThemeIconButton
+import com.example.ui.components.SyncStatusPill
+import com.example.ui.components.priorityAccentColor
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun DashboardScreen(
+  userDisplayName: String?,
+  tasksState: UiState<List<TaskItem>>,
+  metrics: DashboardMetrics,
+  isOnline: Boolean,
+  hasPendingWrites: Boolean,
+  isGuest: Boolean = false,
+  themeMode: ThemeMode,
+  onCycleTheme: () -> Unit,
+  onToggleTaskComplete: (TaskItem) -> Unit,
+  onTaskClick: (TaskItem) -> Unit,
+  onNavigateToTasksWithPriority: (TaskPriority?) -> Unit,
+  onNavigateToOverdue: () -> Unit,
+  onNewTaskClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val dateLabel = remember {
+    SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
+  }
+  val greeting = remember {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    when {
+      hour < 12 -> "Good morning"
+      hour < 17 -> "Good afternoon"
+      else -> "Good evening"
+    }
+  }
+  val firstName = userDisplayName?.trim()?.substringBefore(" ")?.takeIf { it.isNotEmpty() }
+
+  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val isTwoColumn = maxWidth >= 660.dp
+
+    LazyColumn(
+      contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+      modifier = Modifier
+        .fillMaxSize()
+        .testTag("dashboard_list"),
+    ) {
+      // Editorial Greeting Header
+      item {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = dateLabel.uppercase(Locale.getDefault()),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = if (firstName != null) "$greeting, $firstName" else greeting,
+              style = MaterialTheme.typography.headlineLarge,
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+          }
+
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            SyncStatusPill(
+              isOnline = isOnline,
+              hasPendingWrites = hasPendingWrites,
+              isGuest = isGuest,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            QuickThemeIconButton(themeMode = themeMode, onCycleTheme = onCycleTheme)
+          }
+        }
+      }
+
+      when (tasksState) {
+        is UiState.Loading -> {
+          item {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp),
+            ) {
+              CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+          }
+        }
+
+        is UiState.Error -> {
+          item {
+            Surface(
+              color = MaterialTheme.colorScheme.errorContainer,
+              contentColor = MaterialTheme.colorScheme.onErrorContainer,
+              shape = MaterialTheme.shapes.large,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(20.dp)) {
+                Text("Sync notice", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(tasksState.message, style = MaterialTheme.typography.bodyMedium)
+              }
+            }
+          }
+        }
+
+        is UiState.Success -> {
+          // Overdue nudge banner if needed
+          if (metrics.overdueCount > 0) {
+            item {
+              Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable(onClick = onNavigateToOverdue)
+                  .testTag("overdue_nudge_banner"),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  Spacer(modifier = Modifier.width(10.dp))
+                  Text(
+                    text = "${metrics.overdueCount} overdue ${if (metrics.overdueCount == 1) "task needs" else "tasks need"} attention",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                  )
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = "View overdue tasks",
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+            }
+          }
+
+          // Progress Ring + 7-Day Momentum Trend (side-by-side on medium/tablet, stacked on phone)
+          item {
+            if (isTwoColumn) {
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                TodayProgressCard(
+                  metrics = metrics,
+                  modifier = Modifier.weight(1f),
+                )
+                WeeklyMomentumCard(
+                  series = metrics.weeklySeries,
+                  completedTotal = metrics.completedTotal,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+            } else {
+              Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                TodayProgressCard(metrics = metrics)
+                WeeklyMomentumCard(
+                  series = metrics.weeklySeries,
+                  completedTotal = metrics.completedTotal,
+                )
+              }
+            }
+          }
+
+          // Priority Tiers Breakdown Row
+          item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              Text(
+                text = "Active by priority",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+              )
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                PrioritySummaryTile(
+                  priority = TaskPriority.HIGH,
+                  count = metrics.highPriorityActive,
+                  onClick = { onNavigateToTasksWithPriority(TaskPriority.HIGH) },
+                  modifier = Modifier.weight(1f),
+                )
+                PrioritySummaryTile(
+                  priority = TaskPriority.MEDIUM,
+                  count = metrics.mediumPriorityActive,
+                  onClick = { onNavigateToTasksWithPriority(TaskPriority.MEDIUM) },
+                  modifier = Modifier.weight(1f),
+                )
+                PrioritySummaryTile(
+                  priority = TaskPriority.LOW,
+                  count = metrics.lowPriorityActive,
+                  onClick = { onNavigateToTasksWithPriority(TaskPriority.LOW) },
+                  modifier = Modifier.weight(1f),
+                )
+              }
+            }
+          }
+
+          // Top Focus Tasks Section
+          item {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            ) {
+              Text(
+                text = "Today's focus",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+              )
+              TextButton(
+                onClick = { onNavigateToTasksWithPriority(null) },
+                modifier = Modifier.testTag("view_all_tasks_button"),
+              ) {
+                Text("See all tasks")
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                  imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          }
+
+          if (metrics.focusTasks.isEmpty()) {
+            item {
+              if (tasksState.data.isEmpty()) {
+                EditorialEmptyState(
+                  title = "Begin your daily cadence",
+                  subtitle = "Add your first priority task with a due time to start tracking progress.",
+                  actionLabel = "Add first task",
+                  onAction = onNewTaskClick,
+                )
+              } else {
+                Surface(
+                  color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                  contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                  shape = MaterialTheme.shapes.large,
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.3f)),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(18.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.CheckCircle,
+                      contentDescription = null,
+                      modifier = Modifier.size(28.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = "All active tasks cleared",
+                        style = MaterialTheme.typography.titleMedium,
+                      )
+                      Text(
+                        text = "Enjoy the calm, or queue up tomorrow's priorities.",
+                        style = MaterialTheme.typography.bodySmall,
+                      )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(onClick = onNewTaskClick, shape = MaterialTheme.shapes.small) {
+                      Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(modifier = Modifier.width(4.dp))
+                      Text("Add")
+                    }
+                  }
+                }
+              }
+            }
+          } else {
+            items(metrics.focusTasks, key = { it.id }) { task ->
+              EditorialTaskCard(
+                task = task,
+                onToggleComplete = { onToggleTaskComplete(task) },
+                onClick = { onTaskClick(task) },
+              )
+            }
+          }
+
+          item { Spacer(modifier = Modifier.height(72.dp)) }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun TodayProgressCard(
+  metrics: DashboardMetrics,
+  modifier: Modifier = Modifier,
+) {
+  val animatedSweep by animateFloatAsState(
+    targetValue = metrics.todayProgress * 360f,
+    animationSpec = spring(stiffness = Spring.StiffnessLow),
+    label = "progressSweep",
+  )
+
+  val trackColor = MaterialTheme.colorScheme.surfaceVariant
+  val progressColor = MaterialTheme.colorScheme.secondary
+
+  Card(
+    modifier = modifier.fillMaxWidth(),
+    shape = MaterialTheme.shapes.large,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(20.dp),
+    ) {
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(92.dp),
+      ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val strokeWidth = 10.dp.toPx()
+          val diameter = minOf(size.width, size.height) - strokeWidth
+          val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+          val arcSize = Size(diameter, diameter)
+
+          drawArc(
+            color = trackColor,
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+          )
+          if (animatedSweep > 0f) {
+            drawArc(
+              color = progressColor,
+              startAngle = -90f,
+              sweepAngle = animatedSweep,
+              useCenter = false,
+              topLeft = topLeft,
+              size = arcSize,
+              style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+            )
+          }
+        }
+
+        Text(
+          text = "${metrics.todayPercentage}%",
+          style = MaterialTheme.typography.titleLarge.copy(
+            fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+          ),
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+      }
+
+      Spacer(modifier = Modifier.width(18.dp))
+
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "Daily Progress",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = if (metrics.todayTotal == 0) {
+            "No tasks scheduled for today yet."
+          } else {
+            "${metrics.todayCompleted} of ${metrics.todayTotal} daily tasks done"
+          },
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          MetricMiniStat(label = "Active", value = metrics.activeTotal.toString())
+          MetricMiniStat(label = "Completed", value = metrics.completedTotal.toString())
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MetricMiniStat(label: String, value: String) {
+  Column {
+    Text(
+      text = value,
+      style = MaterialTheme.typography.titleMedium.copy(
+        fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+      ),
+      color = MaterialTheme.colorScheme.onBackground,
+    )
+    Text(
+      text = label,
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
+}
+
+@Composable
+private fun WeeklyMomentumCard(
+  series: List<DailyCompletionPoint>,
+  completedTotal: Int,
+  modifier: Modifier = Modifier,
+) {
+  val maxCount = (series.maxOfOrNull { it.completedCount } ?: 0).coerceAtLeast(3)
+  val todayColor = MaterialTheme.colorScheme.primary
+  val priorColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.72f)
+  val emptyTrackColor = MaterialTheme.colorScheme.surfaceVariant
+
+  Card(
+    modifier = modifier.fillMaxWidth(),
+    shape = MaterialTheme.shapes.large,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(20.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          text = "7-Day Momentum",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+          text = "$completedTotal total done",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
+      Spacer(modifier = Modifier.height(16.dp))
+
+      if (series.isNotEmpty()) {
+        Canvas(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(74.dp),
+        ) {
+          val count = series.size
+          val slotWidth = size.width / count
+          val barWidth = (slotWidth * 0.42f).coerceAtMost(22.dp.toPx())
+          val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+          series.forEachIndexed { index, point ->
+            val left = index * slotWidth + (slotWidth - barWidth) / 2f
+            // Subtle background track
+            drawRoundRect(
+              color = emptyTrackColor,
+              topLeft = Offset(left, 0f),
+              size = Size(barWidth, size.height),
+              cornerRadius = corner,
+            )
+
+            val fraction = (point.completedCount.toFloat() / maxCount.toFloat()).coerceIn(0f, 1f)
+            val barHeight = if (point.completedCount > 0) {
+              (size.height * fraction).coerceAtLeast(10.dp.toPx())
+            } else {
+              0f
+            }
+
+            if (barHeight > 0f) {
+              drawRoundRect(
+                color = if (point.isToday) todayColor else priorColor,
+                topLeft = Offset(left, size.height - barHeight),
+                size = Size(barWidth, barHeight),
+                cornerRadius = corner,
+              )
+            }
+          }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+          series.forEach { point ->
+            Text(
+              text = point.dayLabel,
+              style = MaterialTheme.typography.labelSmall,
+              color = if (point.isToday) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              modifier = Modifier.weight(1f),
+              textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PrioritySummaryTile(
+  priority: TaskPriority,
+  count: Int,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val accent = priorityAccentColor(priority)
+  Card(
+    modifier = modifier
+      .clickable(onClick = onClick)
+      .testTag("priority_tile_${priority.name.lowercase()}"),
+    shape = MaterialTheme.shapes.medium,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+      Surface(
+        color = accent,
+        shape = MaterialTheme.shapes.extraSmall,
+        modifier = Modifier.size(width = 22.dp, height = 4.dp),
+      ) {}
+      Spacer(modifier = Modifier.height(10.dp))
+      Text(
+        text = count.toString(),
+        style = MaterialTheme.typography.headlineMedium.copy(
+          fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+        ),
+        color = MaterialTheme.colorScheme.onBackground,
+      )
+      Text(
+        text = priority.label,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}

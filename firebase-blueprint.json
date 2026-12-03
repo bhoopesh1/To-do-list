@@ -1,0 +1,77 @@
+{
+  "entities": {
+    "Task": {
+      "title": "Task",
+      "description": "A user-owned daily task with priority tier, optional due timestamp, category tag, reminder flag, and completion state.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated Google user who owns this task."
+        },
+        "title": {
+          "type": "string",
+          "description": "Task headline (1-140 characters)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional detailed notes for the task (0-1000 characters)."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["HIGH", "MEDIUM", "LOW"],
+          "description": "Priority tier for the task."
+        },
+        "category": {
+          "type": "string",
+          "description": "Category tag such as Work, Personal, Health, Errands, Focus, or custom tag (1-40 characters)."
+        },
+        "dueAtMillis": {
+          "type": "integer",
+          "description": "Optional UTC epoch milliseconds for due date and time."
+        },
+        "reminderEnabled": {
+          "type": "boolean",
+          "description": "Whether a local due-time push notification is scheduled for this task."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the task has been completed."
+        },
+        "completedAtMillis": {
+          "type": "integer",
+          "description": "Optional UTC epoch milliseconds when the task was marked completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp submitted via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp submitted via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "notes",
+        "priority",
+        "category",
+        "reminderEnabled",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": {
+        "$ref": "#/entities/Task"
+      },
+      "description": "User-scoped tasks subcollection isolated to the owning Google Sign-In UID."
+    }
+  }
+}

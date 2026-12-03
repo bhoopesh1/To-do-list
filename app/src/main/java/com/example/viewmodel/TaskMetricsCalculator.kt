@@ -1,0 +1,191 @@
+package com.example.viewmodel
+
+import com.example.data.model.DailyCompletionPoint
+import com.example.data.model.DashboardMetrics
+import com.example.data.model.TaskFilterScope
+import com.example.data.model.TaskItem
+import com.example.data.model.TaskPriority
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+object TaskMetricsCalculator {
+
+  fun startOfDayMillis(timeMillis: Long = System.currentTimeMillis()): Long {
+    val cal = Calendar.getInstance().apply {
+      this.timeInMillis = timeMillis
+      set(Calendar.HOUR_OF_DAY, 0)
+      set(Calendar.MINUTE, 0)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+  }
+
+  fun endOfDayMillis(timeMillis: Long = System.currentTimeMillis()): Long {
+    val cal = Calendar.getInstance().apply {
+      this.timeInMillis = timeMillis
+      set(Calendar.HOUR_OF_DAY, 23)
+      set(Calendar.MINUTE, 59)
+      set(Calendar.SECOND, 59)
+      set(Calendar.MILLISECOND, 999)
+    }
+    return cal.timeInMillis
+  }
+
+  fun isToday(millis: Long?, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (millis == null) return false
+    val start = startOfDayMillis(nowMillis)
+    val end = endOfDayMillis(nowMillis)
+    return millis in start..end
+  }
+
+  fun isOverdue(task: TaskItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (task.completed) return false
+    val due = task.dueAtMillis ?: return false
+    return due < nowMillis
+  }
+
+  fun isUpcoming(task: TaskItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (task.completed) return false
+    val due = task.dueAtMillis ?: return false
+    return due > endOfDayMillis(nowMillis)
+  }
+
+  fun computeDashboardMetrics(
+    tasks: List<TaskItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): DashboardMetrics {
+    val todayStart = startOfDayMillis(nowMillis)
+    val todayEnd = endOfDayMillis(nowMillis)
+
+    val activeTasks = tasks.filter { !it.completed }
+    val completedTasks = tasks.filter { it.completed }
+
+    // Today scope includes tasks due today + unscheduled active tasks + tasks completed today
+    val dueToday = tasks.filter { it.dueAtMillis != null && it.dueAtMillis in todayStart..todayEnd }
+    val unscheduledActive = activeTasks.filter { it.dueAtMillis == null }
+    val completedTodayWithoutDueToday = completedTasks.filter { task ->
+      val doneAt = task.completedAtMillis ?: return@filter false
+      val wasDueToday = task.dueAtMillis != null && task.dueAtMillis in todayStart..todayEnd
+      !wasDueToday && doneAt in todayStart..todayEnd
+    }
+
+    val todayPool = (dueToday + unscheduledActive + completedTodayWithoutDueToday).distinctBy { it.id }
+    val todayCompleted = todayPool.count { it.completed }
+
+    val overdueCount = activeTasks.count { isOverdue(it, nowMillis) }
+    val highActive = activeTasks.count { it.priorityTier == TaskPriority.HIGH }
+    val medActive = activeTasks.count { it.priorityTier == TaskPriority.MEDIUM }
+    val lowActive = activeTasks.count { it.priorityTier == TaskPriority.LOW }
+
+    // Build 7-day completion trend ending today
+    val dayFormat = SimpleDateFormat("EEE", Locale.getDefault())
+    val weeklySeries = (6 downTo 0).map { daysAgo ->
+      val cal = Calendar.getInstance().apply {
+        timeInMillis = todayStart
+        add(Calendar.DAY_OF_YEAR, -daysAgo)
+      }
+      val dayStart = cal.timeInMillis
+      val dayEnd = endOfDayMillis(dayStart)
+      val count = completedTasks.count { task ->
+        val completedAt = task.completedAtMillis ?: task.updatedAt?.toDate()?.time
+        completedAt != null && completedAt in dayStart..dayEnd
+      }
+      DailyCompletionPoint(
+        dayLabel = dayFormat.format(Date(dayStart)).take(2),
+        completedCount = count,
+        isToday = daysAgo == 0,
+      )
+    }
+
+    // Top Focus tasks: overdue or due today or high priority, sorted by priority then due date
+    val focusTasks = sortTasks(activeTasks)
+      .sortedWith(
+        compareBy<TaskItem>(
+          { if (isOverdue(it, nowMillis) || isToday(it.dueAtMillis, nowMillis)) 0 else 1 },
+          { it.priorityTier.sortRank },
+          { it.dueAtMillis ?: Long.MAX_VALUE },
+        )
+      )
+      .take(4)
+
+    return DashboardMetrics(
+      todayTotal = todayPool.size,
+      todayCompleted = todayCompleted,
+      activeTotal = activeTasks.size,
+      completedTotal = completedTasks.size,
+      overdueCount = overdueCount,
+      highPriorityActive = highActive,
+      mediumPriorityActive = medActive,
+      lowPriorityActive = lowActive,
+      weeklySeries = weeklySeries,
+      focusTasks = focusTasks,
+    )
+  }
+
+  fun filterAndSortTasks(
+    tasks: List<TaskItem>,
+    scope: TaskFilterScope,
+    selectedPriority: TaskPriority?,
+    selectedCategory: String?,
+    searchQuery: String,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): List<TaskItem> {
+    val trimmedQuery = searchQuery.trim().lowercase(Locale.getDefault())
+    val todayEnd = endOfDayMillis(nowMillis)
+    val todayStart = startOfDayMillis(nowMillis)
+
+    val scoped = tasks.filter { task ->
+      val matchesScope = when (scope) {
+        TaskFilterScope.TODAY -> !task.completed && (
+          task.dueAtMillis == null || task.dueAtMillis in todayStart..todayEnd || task.dueAtMillis < nowMillis
+          )
+        TaskFilterScope.UPCOMING -> !task.completed && (task.dueAtMillis ?: 0L) > todayEnd
+        TaskFilterScope.OVERDUE -> isOverdue(task, nowMillis)
+        TaskFilterScope.COMPLETED -> task.completed
+        TaskFilterScope.ALL -> true
+      }
+
+      val matchesPriority = selectedPriority == null || task.priorityTier == selectedPriority
+      val matchesCategory = selectedCategory.isNullOrBlank() ||
+        task.category.equals(selectedCategory, ignoreCase = true)
+      val matchesSearch = trimmedQuery.isEmpty() ||
+        task.title.lowercase(Locale.getDefault()).contains(trimmedQuery) ||
+        task.notes.lowercase(Locale.getDefault()).contains(trimmedQuery) ||
+        task.category.lowercase(Locale.getDefault()).contains(trimmedQuery)
+
+      matchesScope && matchesPriority && matchesCategory && matchesSearch
+    }
+
+    return sortTasks(scoped)
+  }
+
+  fun sortTasks(tasks: List<TaskItem>): List<TaskItem> {
+    return tasks.sortedWith(
+      compareBy<TaskItem>(
+        { if (it.completed) 1 else 0 },
+        { it.priorityTier.sortRank },
+        { it.dueAtMillis ?: Long.MAX_VALUE },
+        { -(it.createdAt?.toDate()?.time ?: 0L) },
+      )
+    )
+  }
+
+  fun formatDueLabel(dueAtMillis: Long?, nowMillis: Long = System.currentTimeMillis()): String? {
+    if (dueAtMillis == null) return null
+    val todayStart = startOfDayMillis(nowMillis)
+    val todayEnd = endOfDayMillis(nowMillis)
+    val tomorrowEnd = todayEnd + 86_400_000L
+
+    val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+    val dateTimeFormat = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault())
+
+    return when {
+      dueAtMillis in todayStart..todayEnd -> "Today · ${timeFormat.format(Date(dueAtMillis))}"
+      dueAtMillis in (todayEnd + 1)..tomorrowEnd -> "Tomorrow · ${timeFormat.format(Date(dueAtMillis))}"
+      else -> dateTimeFormat.format(Date(dueAtMillis))
+    }
+  }
+}

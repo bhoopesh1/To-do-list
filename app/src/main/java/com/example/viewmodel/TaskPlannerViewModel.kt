@@ -1,0 +1,310 @@
+package com.example.viewmodel
+
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.DashboardMetrics
+import com.example.data.model.TaskFilterScope
+import com.example.data.model.TaskItem
+import com.example.data.model.TaskPriority
+import com.example.data.model.UiState
+import com.example.data.preferences.ConnectivityObserver
+import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.TaskDataSource
+import com.example.notifications.ReminderScheduler
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class ReminderSyncBridge(
+  private val appContext: Context,
+  private val preferencesRepository: PreferencesRepository,
+) {
+  suspend fun onTasksUpdated(tasks: List<TaskItem>, remindersEnabled: Boolean) {
+    ReminderScheduler.syncTaskReminders(appContext, tasks, remindersEnabled)
+    val now = System.currentTimeMillis()
+    val todayEnd = TaskMetricsCalculator.endOfDayMillis(now)
+    val pendingToday = tasks.filter { !it.completed && (it.dueAtMillis == null || it.dueAtMillis <= todayEnd) }
+    val highCount = pendingToday.count { it.priorityTier == TaskPriority.HIGH }
+    val topTitle = TaskMetricsCalculator.sortTasks(pendingToday).firstOrNull()?.title.orEmpty()
+    preferencesRepository.updateCachedDigestSummary(
+      pendingCount = pendingToday.size,
+      highPriorityCount = highCount,
+      topTaskTitle = topTitle,
+    )
+  }
+
+  fun cancelTaskReminder(taskId: String) {
+    ReminderScheduler.cancelTaskReminder(appContext, taskId)
+  }
+}
+
+sealed interface PlannerEvent {
+  data class ShowMessage(val text: String) : PlannerEvent
+  data class TaskDeleted(val task: TaskItem) : PlannerEvent
+  data class ShowError(val text: String) : PlannerEvent
+}
+
+class TaskPlannerViewModel(
+  private val dataSource: TaskDataSource,
+  private val isGuest: Boolean,
+  private val preferencesRepository: PreferencesRepository,
+  private val connectivityObserver: ConnectivityObserver,
+  private val reminderSyncBridge: ReminderSyncBridge,
+) : ViewModel() {
+
+  private val _filterScope = MutableStateFlow(TaskFilterScope.TODAY)
+  val filterScope: StateFlow<TaskFilterScope> = _filterScope.asStateFlow()
+
+  private val _selectedPriority = MutableStateFlow<TaskPriority?>(null)
+  val selectedPriority: StateFlow<TaskPriority?> = _selectedPriority.asStateFlow()
+
+  private val _selectedCategory = MutableStateFlow<String?>(null)
+  val selectedCategory: StateFlow<String?> = _selectedCategory.asStateFlow()
+
+  private val _searchQuery = MutableStateFlow("")
+  val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+  private val _selectedTaskId = MutableStateFlow<String?>(null)
+  val selectedTaskId: StateFlow<String?> = _selectedTaskId.asStateFlow()
+
+  private val _events = MutableSharedFlow<PlannerEvent>(extraBufferCapacity = 8)
+  val events: SharedFlow<PlannerEvent> = _events.asSharedFlow()
+
+  val isOnline: StateFlow<Boolean> = connectivityObserver.isOnline
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = true,
+    )
+
+  private val _hasPendingWrites = MutableStateFlow(false)
+  val hasPendingWrites: StateFlow<Boolean> = _hasPendingWrites.asStateFlow()
+
+  val tasksUiState: StateFlow<UiState<List<TaskItem>>> = combine(
+    dataSource.observeTasks(),
+    preferencesRepository.preferences,
+  ) { snapshot, prefs ->
+    _hasPendingWrites.value = snapshot.hasPendingWrites
+    reminderSyncBridge.onTasksUpdated(snapshot.tasks, prefs.taskRemindersEnabled)
+    TaskMetricsCalculator.sortTasks(snapshot.tasks)
+  }
+    .map<List<TaskItem>, UiState<List<TaskItem>>> { UiState.Success(it) }
+    .catch { error ->
+      val firestoreError = generateSequence(error) { it.cause }
+        .filterIsInstance<FirebaseFirestoreException>()
+        .firstOrNull()
+      if (firestoreError == null && error is CancellationException) throw error
+      val rootError = firestoreError ?: error
+      Log.w(TAG, "Error observing tasks", rootError)
+      emit(UiState.Error(rootError.localizedMessage ?: "Unable to sync tasks right now."))
+    }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = UiState.Loading,
+    )
+
+  val dashboardMetrics: StateFlow<DashboardMetrics> = tasksUiState
+    .map { state ->
+      when (state) {
+        is UiState.Success -> TaskMetricsCalculator.computeDashboardMetrics(state.data)
+        else -> DashboardMetrics()
+      }
+    }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = DashboardMetrics(),
+    )
+
+  val availableCategories: StateFlow<List<String>> = tasksUiState
+    .map { state ->
+      val dynamicCategories = (state as? UiState.Success)?.data
+        ?.map { it.category.trim() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
+      (TaskItem.DEFAULT_CATEGORIES + dynamicCategories).distinct()
+    }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = TaskItem.DEFAULT_CATEGORIES,
+    )
+
+  val filteredTasks: StateFlow<List<TaskItem>> = combine(
+    tasksUiState,
+    _filterScope,
+    _selectedPriority,
+    _selectedCategory,
+    _searchQuery,
+  ) { state, scope, priority, category, query ->
+    val allTasks = (state as? UiState.Success)?.data.orEmpty()
+    TaskMetricsCalculator.filterAndSortTasks(
+      tasks = allTasks,
+      scope = scope,
+      selectedPriority = priority,
+      selectedCategory = category,
+      searchQuery = query,
+    )
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = emptyList(),
+  )
+
+  val selectedTask: StateFlow<TaskItem?> = combine(
+    tasksUiState,
+    _selectedTaskId,
+  ) { state, id ->
+    val tasks = (state as? UiState.Success)?.data.orEmpty()
+    tasks.firstOrNull { it.id == id }
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = null,
+  )
+
+  fun setFilterScope(scope: TaskFilterScope) {
+    _filterScope.value = scope
+  }
+
+  fun togglePriorityFilter(priority: TaskPriority?) {
+    _selectedPriority.value = if (_selectedPriority.value == priority) null else priority
+  }
+
+  fun toggleCategoryFilter(category: String?) {
+    _selectedCategory.value = if (_selectedCategory.value == category) null else category
+  }
+
+  fun setSearchQuery(query: String) {
+    _searchQuery.value = query
+  }
+
+  fun selectTask(taskId: String?) {
+    _selectedTaskId.value = taskId
+  }
+
+  fun clearFilters() {
+    _selectedPriority.value = null
+    _selectedCategory.value = null
+    _searchQuery.value = ""
+  }
+
+  fun saveTask(
+    editingTask: TaskItem?,
+    title: String,
+    notes: String,
+    priority: TaskPriority,
+    category: String,
+    dueAtMillis: Long?,
+    reminderEnabled: Boolean,
+  ) {
+    val cleanTitle = title.trim()
+    if (cleanTitle.isEmpty()) {
+      _events.tryEmit(PlannerEvent.ShowError("Please enter a task title."))
+      return
+    }
+
+    viewModelScope.launch {
+      val result = if (editingTask == null) {
+        dataSource.createTask(
+          title = cleanTitle,
+          notes = notes,
+          priority = priority,
+          category = category,
+          dueAtMillis = dueAtMillis,
+          reminderEnabled = reminderEnabled,
+        ).map { Unit }
+      } else {
+        dataSource.updateTask(
+          taskId = editingTask.id,
+          title = cleanTitle,
+          notes = notes,
+          priority = priority,
+          category = category,
+          dueAtMillis = dueAtMillis,
+          reminderEnabled = reminderEnabled,
+          completed = editingTask.completed,
+          existingCompletedAtMillis = editingTask.completedAtMillis,
+        )
+      }
+
+      result.onSuccess {
+        val message = if (editingTask == null) {
+          when {
+            isGuest -> "Task saved on this device"
+            isOnline.value -> "Task added & synced"
+            else -> "Task saved offline · will sync"
+          }
+        } else {
+          "Task updated"
+        }
+        _events.tryEmit(PlannerEvent.ShowMessage(message))
+      }.onFailure { err ->
+        _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to save task."))
+      }
+    }
+  }
+
+  fun toggleTaskCompleted(task: TaskItem) {
+    val nextCompleted = !task.completed
+    if (nextCompleted) {
+      reminderSyncBridge.cancelTaskReminder(task.id)
+    }
+    viewModelScope.launch {
+      dataSource.toggleTaskCompletion(task.id, nextCompleted)
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update task."))
+        }
+    }
+  }
+
+  fun deleteTask(task: TaskItem) {
+    reminderSyncBridge.cancelTaskReminder(task.id)
+    if (_selectedTaskId.value == task.id) {
+      _selectedTaskId.value = null
+    }
+    viewModelScope.launch {
+      dataSource.deleteTask(task.id)
+        .onSuccess {
+          _events.tryEmit(PlannerEvent.TaskDeleted(task))
+        }
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not delete task."))
+        }
+    }
+  }
+
+  fun restoreDeletedTask(task: TaskItem) {
+    viewModelScope.launch {
+      dataSource.createTask(
+        title = task.title,
+        notes = task.notes,
+        priority = task.priorityTier,
+        category = task.category,
+        dueAtMillis = task.dueAtMillis,
+        reminderEnabled = task.reminderEnabled,
+      ).onFailure { err ->
+        _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to restore task."))
+      }
+    }
+  }
+
+  private companion object {
+    const val TAG = "TaskPlannerVM"
+    const val STOP_TIMEOUT_MILLIS = 5000L
+  }
+}

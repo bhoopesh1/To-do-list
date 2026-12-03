@@ -1,0 +1,83 @@
+package com.example.viewmodel
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.ThemeMode
+import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.PreferencesRepository
+import com.example.notifications.NotificationHelper
+import com.example.notifications.ReminderScheduler
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class PreferencesViewModel(
+  private val appContext: Context,
+  private val preferencesRepository: PreferencesRepository,
+) : ViewModel() {
+
+  val preferences: StateFlow<AppPreferences> = preferencesRepository.preferences
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5000L),
+      initialValue = AppPreferences(),
+    )
+
+  fun setThemeMode(mode: ThemeMode) {
+    viewModelScope.launch {
+      preferencesRepository.setThemeMode(mode)
+    }
+  }
+
+  fun setGuestMode(enabled: Boolean) {
+    viewModelScope.launch {
+      preferencesRepository.setGuestMode(enabled)
+    }
+  }
+
+  fun setTaskRemindersEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      preferencesRepository.setTaskRemindersEnabled(enabled)
+    }
+  }
+
+  fun setMorningDigestEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      preferencesRepository.setMorningDigestEnabled(enabled)
+      val current = preferencesRepository.getCurrentPreferences()
+      ReminderScheduler.scheduleMorningDigest(
+        context = appContext,
+        enabled = enabled,
+        hour = current.morningDigestHour,
+        minute = current.morningDigestMinute,
+      )
+    }
+  }
+
+  fun setMorningDigestTime(hour: Int, minute: Int) {
+    viewModelScope.launch {
+      preferencesRepository.setMorningDigestTime(hour, minute)
+      val current = preferencesRepository.getCurrentPreferences()
+      ReminderScheduler.scheduleMorningDigest(
+        context = appContext,
+        enabled = current.morningDigestEnabled,
+        hour = hour,
+        minute = minute,
+      )
+    }
+  }
+
+  fun sendTestDigestNotification(): Boolean {
+    if (!NotificationHelper.hasNotificationPermission(appContext)) return false
+    val current = preferences.value
+    NotificationHelper.showMorningDigest(
+      context = appContext,
+      pendingCount = current.cachedDigestPendingCount,
+      highPriorityCount = current.cachedDigestHighCount,
+      topTaskTitle = current.cachedDigestTopTitle,
+    )
+    return true
+  }
+}
