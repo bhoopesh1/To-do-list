@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ThemeMode
@@ -20,6 +21,16 @@ private val Context.cadenceDataStore: DataStore<Preferences> by preferencesDataS
   name = "cadence_preferences"
 )
 
+enum class IntervalNotificationMode(val label: String) {
+  SPECIFIED("Specified"),
+  RANDOM("Random");
+
+  companion object {
+    fun fromRaw(raw: String?): IntervalNotificationMode =
+      entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SPECIFIED
+  }
+}
+
 data class AppPreferences(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val taskRemindersEnabled: Boolean = true,
@@ -30,6 +41,13 @@ data class AppPreferences(
   val cachedDigestHighCount: Int = 0,
   val cachedDigestTopTitle: String = "",
   val isGuestMode: Boolean = false,
+  val intervalNotificationsEnabled: Boolean = false,
+  val intervalNotificationMode: IntervalNotificationMode = IntervalNotificationMode.SPECIFIED,
+  val specifiedIntervalMinutes: Int = 60,
+  val randomMinIntervalMinutes: Int = 30,
+  val randomMaxIntervalMinutes: Int = 120,
+  val intervalPauseOvernight: Boolean = false,
+  val nextIntervalTriggerMillis: Long = 0L,
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -40,6 +58,8 @@ class PreferencesRepository(private val context: Context) {
       if (exception is IOException) emit(emptyPreferences()) else throw exception
     }
     .map { prefs ->
+      val minRandom = (prefs[KEY_RANDOM_MIN_INTERVAL_MINUTES] ?: 30).coerceIn(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
+      val maxRandom = (prefs[KEY_RANDOM_MAX_INTERVAL_MINUTES] ?: 120).coerceIn(minRandom, MAX_INTERVAL_MINUTES)
       AppPreferences(
         themeMode = ThemeMode.fromRaw(prefs[KEY_THEME_MODE]),
         taskRemindersEnabled = prefs[KEY_TASK_REMINDERS_ENABLED] ?: true,
@@ -50,6 +70,13 @@ class PreferencesRepository(private val context: Context) {
         cachedDigestHighCount = prefs[KEY_CACHED_HIGH_COUNT] ?: 0,
         cachedDigestTopTitle = prefs[KEY_CACHED_TOP_TITLE] ?: "",
         isGuestMode = prefs[KEY_IS_GUEST_MODE] ?: false,
+        intervalNotificationsEnabled = prefs[KEY_INTERVAL_NOTIFICATIONS_ENABLED] ?: false,
+        intervalNotificationMode = IntervalNotificationMode.fromRaw(prefs[KEY_INTERVAL_NOTIFICATION_MODE]),
+        specifiedIntervalMinutes = (prefs[KEY_SPECIFIED_INTERVAL_MINUTES] ?: 60).coerceIn(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES),
+        randomMinIntervalMinutes = minRandom,
+        randomMaxIntervalMinutes = maxRandom,
+        intervalPauseOvernight = prefs[KEY_INTERVAL_PAUSE_OVERNIGHT] ?: false,
+        nextIntervalTriggerMillis = prefs[KEY_NEXT_INTERVAL_TRIGGER_MILLIS] ?: 0L,
       )
     }
 
@@ -78,6 +105,37 @@ class PreferencesRepository(private val context: Context) {
     }
   }
 
+  suspend fun setIntervalNotificationsEnabled(enabled: Boolean) {
+    dataStore.edit { it[KEY_INTERVAL_NOTIFICATIONS_ENABLED] = enabled }
+  }
+
+  suspend fun setIntervalNotificationMode(mode: IntervalNotificationMode) {
+    dataStore.edit { it[KEY_INTERVAL_NOTIFICATION_MODE] = mode.name }
+  }
+
+  suspend fun setSpecifiedIntervalMinutes(minutes: Int) {
+    dataStore.edit {
+      it[KEY_SPECIFIED_INTERVAL_MINUTES] = minutes.coerceIn(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
+    }
+  }
+
+  suspend fun setRandomIntervalRange(minMinutes: Int, maxMinutes: Int) {
+    val cleanMin = minMinutes.coerceIn(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
+    val cleanMax = maxMinutes.coerceIn(cleanMin, MAX_INTERVAL_MINUTES)
+    dataStore.edit {
+      it[KEY_RANDOM_MIN_INTERVAL_MINUTES] = cleanMin
+      it[KEY_RANDOM_MAX_INTERVAL_MINUTES] = cleanMax
+    }
+  }
+
+  suspend fun setIntervalPauseOvernight(enabled: Boolean) {
+    dataStore.edit { it[KEY_INTERVAL_PAUSE_OVERNIGHT] = enabled }
+  }
+
+  suspend fun setNextIntervalTriggerMillis(triggerAtMillis: Long) {
+    dataStore.edit { it[KEY_NEXT_INTERVAL_TRIGGER_MILLIS] = triggerAtMillis.coerceAtLeast(0L) }
+  }
+
   suspend fun updateCachedDigestSummary(
     pendingCount: Int,
     highPriorityCount: Int,
@@ -90,15 +148,25 @@ class PreferencesRepository(private val context: Context) {
     }
   }
 
-  private companion object {
-    val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
-    val KEY_TASK_REMINDERS_ENABLED = booleanPreferencesKey("task_reminders_enabled")
-    val KEY_MORNING_DIGEST_ENABLED = booleanPreferencesKey("morning_digest_enabled")
-    val KEY_MORNING_DIGEST_HOUR = intPreferencesKey("morning_digest_hour")
-    val KEY_MORNING_DIGEST_MINUTE = intPreferencesKey("morning_digest_minute")
-    val KEY_CACHED_PENDING_COUNT = intPreferencesKey("cached_digest_pending_count")
-    val KEY_CACHED_HIGH_COUNT = intPreferencesKey("cached_digest_high_count")
-    val KEY_CACHED_TOP_TITLE = stringPreferencesKey("cached_digest_top_title")
-    val KEY_IS_GUEST_MODE = booleanPreferencesKey("is_guest_mode")
+  companion object {
+    const val MIN_INTERVAL_MINUTES = 5
+    const val MAX_INTERVAL_MINUTES = 720
+
+    private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+    private val KEY_TASK_REMINDERS_ENABLED = booleanPreferencesKey("task_reminders_enabled")
+    private val KEY_MORNING_DIGEST_ENABLED = booleanPreferencesKey("morning_digest_enabled")
+    private val KEY_MORNING_DIGEST_HOUR = intPreferencesKey("morning_digest_hour")
+    private val KEY_MORNING_DIGEST_MINUTE = intPreferencesKey("morning_digest_minute")
+    private val KEY_CACHED_PENDING_COUNT = intPreferencesKey("cached_digest_pending_count")
+    private val KEY_CACHED_HIGH_COUNT = intPreferencesKey("cached_digest_high_count")
+    private val KEY_CACHED_TOP_TITLE = stringPreferencesKey("cached_digest_top_title")
+    private val KEY_IS_GUEST_MODE = booleanPreferencesKey("is_guest_mode")
+    private val KEY_INTERVAL_NOTIFICATIONS_ENABLED = booleanPreferencesKey("interval_notifications_enabled")
+    private val KEY_INTERVAL_NOTIFICATION_MODE = stringPreferencesKey("interval_notification_mode")
+    private val KEY_SPECIFIED_INTERVAL_MINUTES = intPreferencesKey("specified_interval_minutes")
+    private val KEY_RANDOM_MIN_INTERVAL_MINUTES = intPreferencesKey("random_min_interval_minutes")
+    private val KEY_RANDOM_MAX_INTERVAL_MINUTES = intPreferencesKey("random_max_interval_minutes")
+    private val KEY_INTERVAL_PAUSE_OVERNIGHT = booleanPreferencesKey("interval_pause_overnight")
+    private val KEY_NEXT_INTERVAL_TRIGGER_MILLIS = longPreferencesKey("next_interval_trigger_millis")
   }
 }

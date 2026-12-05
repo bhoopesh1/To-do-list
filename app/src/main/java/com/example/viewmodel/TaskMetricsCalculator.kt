@@ -12,6 +12,16 @@ import java.util.Locale
 
 object TaskMetricsCalculator {
 
+  private val dayShortFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("EEE", Locale.getDefault())
+  }
+  private val timeFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+  }
+  private val dateTimeFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault())
+  }
+
   fun startOfDayMillis(timeMillis: Long = System.currentTimeMillis()): Long {
     val cal = Calendar.getInstance().apply {
       this.timeInMillis = timeMillis
@@ -63,8 +73,9 @@ object TaskMetricsCalculator {
     val activeTasks = tasks.filter { !it.completed }
     val completedTasks = tasks.filter { it.completed }
 
-    // Today scope includes tasks due today + unscheduled active tasks + tasks completed today
+    // Today scope includes tasks due today + active daily-reminder tasks + unscheduled active tasks + tasks completed today
     val dueToday = tasks.filter { it.dueAtMillis != null && it.dueAtMillis in todayStart..todayEnd }
+    val activeDaily = activeTasks.filter { it.dailyReminderEnabled }
     val unscheduledActive = activeTasks.filter { it.dueAtMillis == null }
     val completedTodayWithoutDueToday = completedTasks.filter { task ->
       val doneAt = task.completedAtMillis ?: return@filter false
@@ -72,7 +83,7 @@ object TaskMetricsCalculator {
       !wasDueToday && doneAt in todayStart..todayEnd
     }
 
-    val todayPool = (dueToday + unscheduledActive + completedTodayWithoutDueToday).distinctBy { it.id }
+    val todayPool = (dueToday + activeDaily + unscheduledActive + completedTodayWithoutDueToday).distinctBy { it.id }
     val todayCompleted = todayPool.count { it.completed }
 
     val overdueCount = activeTasks.count { isOverdue(it, nowMillis) }
@@ -81,7 +92,7 @@ object TaskMetricsCalculator {
     val lowActive = activeTasks.count { it.priorityTier == TaskPriority.LOW }
 
     // Build 7-day completion trend ending today
-    val dayFormat = SimpleDateFormat("EEE", Locale.getDefault())
+    val dayFormat = dayShortFormat.get() ?: SimpleDateFormat("EEE", Locale.getDefault())
     val weeklySeries = (6 downTo 0).map { daysAgo ->
       val cal = Calendar.getInstance().apply {
         timeInMillis = todayStart
@@ -140,7 +151,10 @@ object TaskMetricsCalculator {
     val scoped = tasks.filter { task ->
       val matchesScope = when (scope) {
         TaskFilterScope.TODAY -> !task.completed && (
-          task.dueAtMillis == null || task.dueAtMillis in todayStart..todayEnd || task.dueAtMillis < nowMillis
+          task.dailyReminderEnabled ||
+            task.dueAtMillis == null ||
+            task.dueAtMillis in todayStart..todayEnd ||
+            task.dueAtMillis < nowMillis
           )
         TaskFilterScope.UPCOMING -> !task.completed && (task.dueAtMillis ?: 0L) > todayEnd
         TaskFilterScope.OVERDUE -> isOverdue(task, nowMillis)
@@ -179,13 +193,22 @@ object TaskMetricsCalculator {
     val todayEnd = endOfDayMillis(nowMillis)
     val tomorrowEnd = todayEnd + 86_400_000L
 
-    val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
-    val dateTimeFormat = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault())
+    val tf = timeFormat.get() ?: SimpleDateFormat("h:mm a", Locale.getDefault())
+    val dtf = dateTimeFormat.get() ?: SimpleDateFormat("MMM d · h:mm a", Locale.getDefault())
 
     return when {
-      dueAtMillis in todayStart..todayEnd -> "Today · ${timeFormat.format(Date(dueAtMillis))}"
-      dueAtMillis in (todayEnd + 1)..tomorrowEnd -> "Tomorrow · ${timeFormat.format(Date(dueAtMillis))}"
-      else -> dateTimeFormat.format(Date(dueAtMillis))
+      dueAtMillis in todayStart..todayEnd -> "Today · ${tf.format(Date(dueAtMillis))}"
+      dueAtMillis in (todayEnd + 1)..tomorrowEnd -> "Tomorrow · ${tf.format(Date(dueAtMillis))}"
+      else -> dtf.format(Date(dueAtMillis))
     }
+  }
+
+  fun formatTimeOfDay(hour: Int, minute: Int): String {
+    val cal = Calendar.getInstance().apply {
+      set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+      set(Calendar.MINUTE, minute.coerceIn(0, 59))
+    }
+    val tf = timeFormat.get() ?: SimpleDateFormat("h:mm a", Locale.getDefault())
+    return tf.format(cal.time)
   }
 }

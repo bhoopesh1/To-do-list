@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
@@ -64,6 +66,7 @@ import java.util.TimeZone
 fun TaskEditorSheet(
   editingTask: TaskItem?,
   availableCategories: List<String>,
+  initialDueAtMillis: Long? = null,
   onDismiss: () -> Unit,
   onSave: (
     title: String,
@@ -72,6 +75,9 @@ fun TaskEditorSheet(
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean,
+    dailyReminderHour: Int,
+    dailyReminderMinute: Int,
   ) -> Unit,
   onRequestNotificationPermission: () -> Unit,
 ) {
@@ -84,11 +90,25 @@ fun TaskEditorSheet(
   var customCategoryDraft by remember { mutableStateOf("") }
   var showCustomCategoryField by remember { mutableStateOf(false) }
 
-  var dueAtMillis by remember(editingTask) { mutableStateOf(editingTask?.dueAtMillis) }
-  var reminderEnabled by remember(editingTask) { mutableStateOf(editingTask?.reminderEnabled ?: false) }
+  var dueAtMillis by remember(editingTask, initialDueAtMillis) {
+    mutableStateOf(editingTask?.dueAtMillis ?: initialDueAtMillis)
+  }
+  var reminderEnabled by remember(editingTask, initialDueAtMillis) {
+    mutableStateOf(editingTask?.reminderEnabled ?: (initialDueAtMillis != null))
+  }
+  var dailyReminderEnabled by remember(editingTask) {
+    mutableStateOf(editingTask?.dailyReminderEnabled ?: false)
+  }
+  var dailyReminderHour by remember(editingTask) {
+    mutableStateOf(editingTask?.dailyReminderHour ?: 9)
+  }
+  var dailyReminderMinute by remember(editingTask) {
+    mutableStateOf(editingTask?.dailyReminderMinute ?: 0)
+  }
 
   var showDatePicker by remember { mutableStateOf(false) }
   var showTimePicker by remember { mutableStateOf(false) }
+  var showDailyTimePicker by remember { mutableStateOf(false) }
   var validationError by remember { mutableStateOf<String?>(null) }
 
   val categoryOptions = remember(availableCategories, category) {
@@ -241,9 +261,9 @@ fun TaskEditorSheet(
                 showCustomCategoryField = false
               }
             },
-            modifier = Modifier.height(48.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
           ) {
-            Text("Apply")
+            Text("Apply", maxLines = 1)
           }
         }
       }
@@ -251,7 +271,7 @@ fun TaskEditorSheet(
       Spacer(modifier = Modifier.height(18.dp))
 
       Text(
-        text = "Due date & reminder",
+        text = "Deadline & daily reminders",
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.onBackground,
       )
@@ -278,7 +298,8 @@ fun TaskEditorSheet(
               )
               Spacer(modifier = Modifier.width(10.dp))
               Text(
-                text = TaskMetricsCalculator.formatDueLabel(dueAtMillis) ?: "No due date set",
+                text = TaskMetricsCalculator.formatDueLabel(dueAtMillis)?.let { "Deadline: $it" }
+                  ?: "No deadline set",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onBackground,
               )
@@ -291,7 +312,7 @@ fun TaskEditorSheet(
                 },
                 modifier = Modifier.minimumInteractiveComponentSize(),
               ) {
-                Icon(Icons.Outlined.Clear, contentDescription = "Clear due date")
+                Icon(Icons.Outlined.Clear, contentDescription = "Clear deadline")
               }
             }
           }
@@ -306,11 +327,11 @@ fun TaskEditorSheet(
           ) {
             OutlinedButton(
               onClick = { showDatePicker = true },
-              modifier = Modifier.height(42.dp),
+              modifier = Modifier.heightIn(min = 48.dp),
             ) {
               Icon(Icons.Outlined.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Pick date")
+              Text("Deadline date", maxLines = 1)
             }
 
             OutlinedButton(
@@ -320,11 +341,11 @@ fun TaskEditorSheet(
                 }
                 showTimePicker = true
               },
-              modifier = Modifier.height(42.dp),
+              modifier = Modifier.heightIn(min = 48.dp),
             ) {
               Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Pick time")
+              Text("Deadline time", maxLines = 1)
             }
 
             FilterChip(
@@ -346,6 +367,110 @@ fun TaskEditorSheet(
               },
               label = { Text("Tomorrow 9 AM") },
             )
+
+            FilterChip(
+              selected = false,
+              onClick = {
+                dueAtMillis = defaultDaysFromNowAtHour(7, 18, 0)
+                reminderEnabled = true
+                dailyReminderEnabled = true
+                onRequestNotificationPermission()
+              },
+              label = { Text("7-day daily + deadline") },
+            )
+          }
+
+          Spacer(modifier = Modifier.height(12.dp))
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(
+                imageVector = Icons.Outlined.Repeat,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Column {
+                Text(
+                  text = "Remind daily until deadline",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                  text = if (dailyReminderEnabled) {
+                    if (dueAtMillis != null) {
+                      "Daily push reminder until completed or deadline"
+                    } else {
+                      "Daily push reminder until completed"
+                    }
+                  } else {
+                    "Send a daily push reminder every day"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Switch(
+              checked = dailyReminderEnabled,
+              onCheckedChange = { checked ->
+                dailyReminderEnabled = checked
+                if (checked) {
+                  if (dueAtMillis == null) {
+                    dueAtMillis = defaultDaysFromNowAtHour(7, 18, 0)
+                    reminderEnabled = true
+                  }
+                  onRequestNotificationPermission()
+                }
+              },
+              modifier = Modifier.testTag("editor_daily_reminder_switch"),
+            )
+          }
+
+          if (dailyReminderEnabled) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                modifier = Modifier
+                  .weight(1f)
+                  .padding(end = 12.dp),
+              ) {
+                Text(
+                  text = "Daily reminder time",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                  text = "Repeats every day at this time",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              OutlinedButton(
+                onClick = { showDailyTimePicker = true },
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .testTag("editor_daily_time_button"),
+                shape = MaterialTheme.shapes.medium,
+              ) {
+                Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = TaskMetricsCalculator.formatTimeOfDay(dailyReminderHour, dailyReminderMinute),
+                  maxLines = 1,
+                  softWrap = false,
+                )
+              }
+            }
           }
 
           Spacer(modifier = Modifier.height(10.dp))
@@ -365,12 +490,12 @@ fun TaskEditorSheet(
               Spacer(modifier = Modifier.width(10.dp))
               Column {
                 Text(
-                  text = "Notify at due time",
+                  text = "Notify at deadline",
                   style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                  text = if (dueAtMillis == null) "Set a date & time to enable alert" else "Push reminder when due",
+                  text = if (dueAtMillis == null) "Set a deadline to enable alert" else "Push reminder at final deadline",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -401,10 +526,10 @@ fun TaskEditorSheet(
           onClick = onDismiss,
           modifier = Modifier
             .weight(1f)
-            .height(50.dp),
+            .heightIn(min = 50.dp),
           shape = MaterialTheme.shapes.medium,
         ) {
-          Text("Cancel")
+          Text("Cancel", maxLines = 1)
         }
         Button(
           onClick = {
@@ -412,15 +537,25 @@ fun TaskEditorSheet(
               validationError = "Please enter a task title"
               return@Button
             }
-            onSave(title, notes, priority, category, dueAtMillis, reminderEnabled)
+            onSave(
+              title,
+              notes,
+              priority,
+              category,
+              dueAtMillis,
+              reminderEnabled,
+              dailyReminderEnabled,
+              dailyReminderHour,
+              dailyReminderMinute,
+            )
           },
           modifier = Modifier
             .weight(1.4f)
-            .height(50.dp)
+            .heightIn(min = 50.dp)
             .testTag("editor_save_button"),
           shape = MaterialTheme.shapes.medium,
         ) {
-          Text(if (editingTask == null) "Create task" else "Save changes")
+          Text(if (editingTask == null) "Create task" else "Save changes", maxLines = 1)
         }
       }
     }
@@ -503,8 +638,34 @@ fun TaskEditorSheet(
       dismissButton = {
         TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
       },
-      title = { Text("Select due time") },
+      title = { Text("Select deadline time") },
       text = { TimePicker(state = timePickerState) },
+    )
+  }
+
+  if (showDailyTimePicker) {
+    val dailyTimeState = rememberTimePickerState(
+      initialHour = dailyReminderHour,
+      initialMinute = dailyReminderMinute,
+    )
+    AlertDialog(
+      onDismissRequest = { showDailyTimePicker = false },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            dailyReminderHour = dailyTimeState.hour
+            dailyReminderMinute = dailyTimeState.minute
+            showDailyTimePicker = false
+          },
+        ) {
+          Text("Set time")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDailyTimePicker = false }) { Text("Cancel") }
+      },
+      title = { Text("Select daily reminder time") },
+      text = { TimePicker(state = dailyTimeState) },
     )
   }
 }
@@ -524,8 +685,12 @@ private fun defaultTodayAtHour(hour: Int, minute: Int): Long {
 }
 
 private fun defaultTomorrowAtHour(hour: Int, minute: Int): Long {
+  return defaultDaysFromNowAtHour(1, hour, minute)
+}
+
+private fun defaultDaysFromNowAtHour(days: Int, hour: Int, minute: Int): Long {
   return Calendar.getInstance().apply {
-    add(Calendar.DAY_OF_YEAR, 1)
+    add(Calendar.DAY_OF_YEAR, days)
     set(Calendar.HOUR_OF_DAY, hour)
     set(Calendar.MINUTE, minute)
     set(Calendar.SECOND, 0)

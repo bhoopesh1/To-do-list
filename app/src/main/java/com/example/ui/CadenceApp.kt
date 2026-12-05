@@ -5,6 +5,11 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -17,12 +22,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ViewDay
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
@@ -67,24 +76,36 @@ import com.example.data.model.AppDestination
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.ThemeMode
+import com.example.data.model.TimeBlockDuration
+import com.example.data.model.TimeBlockItem
+import com.example.data.model.UiState
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.ConnectivityObserver
+import com.example.data.preferences.IntervalNotificationMode
 import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.FirestoreTaskDataSource
+import com.example.data.repository.FirestoreTimeBlockDataSource
 import com.example.data.repository.GuestTaskLocalDataSource
+import com.example.data.repository.GuestTimeBlockLocalDataSource
 import com.example.data.repository.TaskRepository
+import com.example.data.repository.TimeBlockRepository
 import com.example.notifications.NotificationHelper
 import com.example.notifications.ReminderScheduler
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TaskEditorSheet
 import com.example.ui.screens.TasksScreen
+import com.example.ui.screens.TimeBlockEditorSheet
+import com.example.ui.screens.TimeBlockingScreen
 import com.example.ui.theme.CadenceTheme
 import com.example.viewmodel.PlannerEvent
 import com.example.viewmodel.PreferencesViewModel
 import com.example.viewmodel.ReminderSyncBridge
 import com.example.viewmodel.TaskPlannerViewModel
+import com.example.viewmodel.TimeBlockEvent
+import com.example.viewmodel.TimeBlockViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -158,6 +179,9 @@ fun CadenceApp(
           category = task.category,
           dueAtMillis = task.dueAtMillis,
           reminderEnabled = task.reminderEnabled,
+          dailyReminderEnabled = task.dailyReminderEnabled,
+          dailyReminderHour = task.dailyReminderHour,
+          dailyReminderMinute = task.dailyReminderMinute,
         )
         createResult.onSuccess { createdId ->
           if (task.completed) {
@@ -169,6 +193,36 @@ fun CadenceApp(
       }
       if (migratedAll) {
         guestStore.clearAllTasks()
+      }
+    }
+
+    val guestBlockStore = GuestTimeBlockLocalDataSource(appContext)
+    val guestBlocks = guestBlockStore.getAllBlocks()
+    if (guestBlocks.isNotEmpty()) {
+      val blockRepo = TimeBlockRepository(FirestoreProvider.getInstance(appContext))
+      var migratedAllBlocks = true
+      guestBlocks.forEach { block ->
+        val createResult = blockRepo.createTimeBlock(
+          userId = uid,
+          title = block.title,
+          notes = block.notes,
+          dayKey = block.dayKey,
+          startMinuteOfDay = block.startMinuteOfDay,
+          durationMinutes = block.durationMinutes,
+          priority = block.priorityTier,
+          category = block.category,
+          linkedTaskId = block.linkedTaskId,
+        )
+        createResult.onSuccess { createdId ->
+          if (block.completed) {
+            blockRepo.toggleCompleted(uid, createdId, true)
+          }
+        }.onFailure {
+          migratedAllBlocks = false
+        }
+      }
+      if (migratedAllBlocks) {
+        guestBlockStore.clearAllBlocks()
       }
     }
   }
@@ -272,9 +326,37 @@ private fun AuthenticatedCadenceShell(
     },
   )
 
+  val timeBlockViewModel: TimeBlockViewModel = viewModel(
+    key = "${sessionKey}_blocks",
+    factory = viewModelFactory {
+      initializer {
+        val app = checkNotNull(this[APPLICATION_KEY])
+        val appContext = app.applicationContext
+        val dataSource = if (user != null) {
+          FirestoreTimeBlockDataSource(
+            userId = user.uid,
+            repository = TimeBlockRepository(FirestoreProvider.getInstance(appContext)),
+          )
+        } else {
+          GuestTimeBlockLocalDataSource(appContext)
+        }
+        TimeBlockViewModel(
+          dataSource = dataSource,
+          isGuest = isGuest,
+        )
+      }
+    },
+  )
+
   var currentDestination by rememberSaveable { mutableStateOf(AppDestination.DASHBOARD) }
   var showEditorSheet by remember { mutableStateOf(false) }
   var editingTask by remember { mutableStateOf<TaskItem?>(null) }
+  var editorInitialDueAtMillis by remember { mutableStateOf<Long?>(null) }
+
+  var showBlockEditorSheet by remember { mutableStateOf(false) }
+  var editingBlock by remember { mutableStateOf<TimeBlockItem?>(null) }
+  var blockEditorInitialStartMinute by remember { mutableStateOf(540) }
+  var blockEditorInitialDuration by remember { mutableStateOf(60) }
 
   var hasNotificationPermission by remember {
     mutableStateOf(NotificationHelper.hasNotificationPermission(context))
@@ -311,6 +393,10 @@ private fun AuthenticatedCadenceShell(
     )
   }
 
+  LaunchedEffect(preferences.intervalNotificationsEnabled) {
+    preferencesViewModel.ensureIntervalScheduleUpToDate()
+  }
+
   LaunchedEffect(deepLinkDestination, deepLinkTaskId) {
     if (deepLinkDestination != null) {
       currentDestination = deepLinkDestination
@@ -345,6 +431,19 @@ private fun AuthenticatedCadenceShell(
     }
   }
 
+  LaunchedEffect(timeBlockViewModel) {
+    timeBlockViewModel.events.collect { event ->
+      when (event) {
+        is TimeBlockEvent.ShowMessage -> {
+          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Short)
+        }
+        is TimeBlockEvent.ShowError -> {
+          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Long)
+        }
+      }
+    }
+  }
+
   if (currentDestination != AppDestination.DASHBOARD) {
     BackHandler { currentDestination = AppDestination.DASHBOARD }
   }
@@ -361,14 +460,40 @@ private fun AuthenticatedCadenceShell(
   val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
   val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
 
-  fun openNewTaskEditor() {
+  val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
+  val selectedDayKey by timeBlockViewModel.selectedDayKey.collectAsStateWithLifecycle()
+  val selectedDayBlocks by timeBlockViewModel.selectedDayBlocks.collectAsStateWithLifecycle()
+  val gridBlockDuration by timeBlockViewModel.gridBlockDuration.collectAsStateWithLifecycle()
+  val combineModeActive by timeBlockViewModel.combineModeActive.collectAsStateWithLifecycle()
+  val combineSelectedIds by timeBlockViewModel.combineSelectedIds.collectAsStateWithLifecycle()
+
+  fun openNewTaskEditor(initialDueAtMillis: Long? = null) {
     editingTask = null
+    editorInitialDueAtMillis = initialDueAtMillis
     showEditorSheet = true
   }
 
   fun openEditTaskEditor(task: TaskItem) {
     editingTask = task
+    editorInitialDueAtMillis = null
     showEditorSheet = true
+  }
+
+  fun openNewBlockEditor(
+    startMinuteOfDay: Int = 540,
+    durationMinutes: Int = gridBlockDuration.minutes,
+  ) {
+    editingBlock = null
+    blockEditorInitialStartMinute = startMinuteOfDay
+    blockEditorInitialDuration = durationMinutes
+    showBlockEditorSheet = true
+  }
+
+  fun openEditBlockEditor(block: TimeBlockItem) {
+    editingBlock = block
+    blockEditorInitialStartMinute = block.startMinuteOfDay
+    blockEditorInitialDuration = block.durationMinutes
+    showBlockEditorSheet = true
   }
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -385,14 +510,24 @@ private fun AuthenticatedCadenceShell(
           header = {
             Spacer(modifier = Modifier.height(8.dp))
             FloatingActionButton(
-              onClick = ::openNewTaskEditor,
+              onClick = {
+                if (currentDestination == AppDestination.TIME_BLOCKS) {
+                  openNewBlockEditor()
+                } else {
+                  openNewTaskEditor()
+                }
+              },
               containerColor = MaterialTheme.colorScheme.primary,
               contentColor = MaterialTheme.colorScheme.onPrimary,
               modifier = Modifier.testTag("rail_new_task_fab"),
             ) {
               Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = stringResource(R.string.action_new_task),
+                contentDescription = if (currentDestination == AppDestination.TIME_BLOCKS) {
+                  "New block"
+                } else {
+                  stringResource(R.string.action_new_task)
+                },
               )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -405,7 +540,7 @@ private fun AuthenticatedCadenceShell(
               selected = selected,
               onClick = { currentDestination = destination },
               icon = { DestinationIcon(destination = destination, selected = selected) },
-              label = { Text(destination.label) },
+              label = { Text(destination.label, maxLines = 1, softWrap = false) },
               modifier = Modifier.testTag("nav_rail_${destination.name.lowercase()}"),
             )
           }
@@ -451,7 +586,8 @@ private fun AuthenticatedCadenceShell(
                 plannerViewModel.setFilterScope(TaskFilterScope.OVERDUE)
                 currentDestination = AppDestination.TASKS
               },
-              onNewTask = ::openNewTaskEditor,
+              onNewTask = { openNewTaskEditor() },
+              onNewTaskAt = { dueMillis -> openNewTaskEditor(dueMillis) },
               onEditTask = ::openEditTaskEditor,
               onSelectTask = { plannerViewModel.selectTask(it.id) },
               onClearSelectedTask = { plannerViewModel.selectTask(null) },
@@ -466,6 +602,11 @@ private fun AuthenticatedCadenceShell(
               onTaskRemindersChange = preferencesViewModel::setTaskRemindersEnabled,
               onMorningDigestChange = preferencesViewModel::setMorningDigestEnabled,
               onMorningDigestTimeChange = preferencesViewModel::setMorningDigestTime,
+              onIntervalNotificationsChange = preferencesViewModel::setIntervalNotificationsEnabled,
+              onIntervalModeChange = preferencesViewModel::setIntervalNotificationMode,
+              onSpecifiedIntervalChange = preferencesViewModel::setSpecifiedIntervalMinutes,
+              onRandomIntervalRangeChange = preferencesViewModel::setRandomIntervalRange,
+              onIntervalPauseOvernightChange = preferencesViewModel::setIntervalPauseOvernight,
               onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
               onSendTestNotification = {
                 if (!NotificationHelper.hasNotificationPermission(context)) {
@@ -474,9 +615,34 @@ private fun AuthenticatedCadenceShell(
                   preferencesViewModel.sendTestDigestNotification()
                 }
               },
+              onSendTestIntervalNotification = {
+                if (!NotificationHelper.hasNotificationPermission(context)) {
+                  requestNotificationPermissionIfNeeded()
+                } else {
+                  preferencesViewModel.sendTestIntervalNotification()
+                }
+              },
               onGoogleUpgradeSuccess = onGoogleUpgradeSuccess,
               onExitGuestMode = onExitGuestMode,
               onSignOut = onSignOut,
+              blocksState = blocksState,
+              selectedDayKey = selectedDayKey,
+              selectedDayBlocks = selectedDayBlocks,
+              gridBlockDuration = gridBlockDuration,
+              combineModeActive = combineModeActive,
+              combineSelectedIds = combineSelectedIds,
+              onPreviousBlockDay = { timeBlockViewModel.shiftDay(-1) },
+              onNextBlockDay = { timeBlockViewModel.shiftDay(1) },
+              onJumpBlockToday = timeBlockViewModel::jumpToToday,
+              onGridDurationChange = timeBlockViewModel::setGridBlockDuration,
+              onToggleCombineMode = timeBlockViewModel::toggleCombineMode,
+              onClearCombineMode = timeBlockViewModel::clearCombineSelection,
+              onToggleSelectForCombine = timeBlockViewModel::toggleBlockForCombine,
+              onCombineBlocks = timeBlockViewModel::combineTwoBlocks,
+              onToggleBlockCompleted = timeBlockViewModel::toggleCompleted,
+              onEditBlock = ::openEditBlockEditor,
+              onDeleteBlock = timeBlockViewModel::deleteTimeBlock,
+              onNewBlockAt = ::openNewBlockEditor,
             )
           }
         }
@@ -497,16 +663,25 @@ private fun AuthenticatedCadenceShell(
                 selected = selected,
                 onClick = { currentDestination = destination },
                 icon = { DestinationIcon(destination = destination, selected = selected) },
-                label = { Text(destination.label) },
+                label = { Text(destination.label, maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("nav_bar_${destination.name.lowercase()}"),
               )
             }
           }
         },
         floatingActionButton = {
-          if (currentDestination != AppDestination.SETTINGS) {
+          if (currentDestination == AppDestination.TIME_BLOCKS) {
             ExtendedFloatingActionButton(
-              onClick = ::openNewTaskEditor,
+              onClick = { openNewBlockEditor() },
+              icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+              text = { Text("New block") },
+              containerColor = MaterialTheme.colorScheme.primary,
+              contentColor = MaterialTheme.colorScheme.onPrimary,
+              modifier = Modifier.testTag("new_block_fab"),
+            )
+          } else if (currentDestination != AppDestination.SETTINGS) {
+            ExtendedFloatingActionButton(
+              onClick = { openNewTaskEditor() },
               icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
               text = { Text(stringResource(R.string.action_new_task)) },
               containerColor = MaterialTheme.colorScheme.primary,
@@ -550,7 +725,8 @@ private fun AuthenticatedCadenceShell(
               plannerViewModel.setFilterScope(TaskFilterScope.OVERDUE)
               currentDestination = AppDestination.TASKS
             },
-            onNewTask = ::openNewTaskEditor,
+            onNewTask = { openNewTaskEditor() },
+            onNewTaskAt = { dueMillis -> openNewTaskEditor(dueMillis) },
             onEditTask = ::openEditTaskEditor,
             onSelectTask = { plannerViewModel.selectTask(it.id) },
             onClearSelectedTask = { plannerViewModel.selectTask(null) },
@@ -565,6 +741,11 @@ private fun AuthenticatedCadenceShell(
             onTaskRemindersChange = preferencesViewModel::setTaskRemindersEnabled,
             onMorningDigestChange = preferencesViewModel::setMorningDigestEnabled,
             onMorningDigestTimeChange = preferencesViewModel::setMorningDigestTime,
+            onIntervalNotificationsChange = preferencesViewModel::setIntervalNotificationsEnabled,
+            onIntervalModeChange = preferencesViewModel::setIntervalNotificationMode,
+            onSpecifiedIntervalChange = preferencesViewModel::setSpecifiedIntervalMinutes,
+            onRandomIntervalRangeChange = preferencesViewModel::setRandomIntervalRange,
+            onIntervalPauseOvernightChange = preferencesViewModel::setIntervalPauseOvernight,
             onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
             onSendTestNotification = {
               if (!NotificationHelper.hasNotificationPermission(context)) {
@@ -573,9 +754,34 @@ private fun AuthenticatedCadenceShell(
                 preferencesViewModel.sendTestDigestNotification()
               }
             },
+            onSendTestIntervalNotification = {
+              if (!NotificationHelper.hasNotificationPermission(context)) {
+                requestNotificationPermissionIfNeeded()
+              } else {
+                preferencesViewModel.sendTestIntervalNotification()
+              }
+            },
             onGoogleUpgradeSuccess = onGoogleUpgradeSuccess,
             onExitGuestMode = onExitGuestMode,
             onSignOut = onSignOut,
+            blocksState = blocksState,
+            selectedDayKey = selectedDayKey,
+            selectedDayBlocks = selectedDayBlocks,
+            gridBlockDuration = gridBlockDuration,
+            combineModeActive = combineModeActive,
+            combineSelectedIds = combineSelectedIds,
+            onPreviousBlockDay = { timeBlockViewModel.shiftDay(-1) },
+            onNextBlockDay = { timeBlockViewModel.shiftDay(1) },
+            onJumpBlockToday = timeBlockViewModel::jumpToToday,
+            onGridDurationChange = timeBlockViewModel::setGridBlockDuration,
+            onToggleCombineMode = timeBlockViewModel::toggleCombineMode,
+            onClearCombineMode = timeBlockViewModel::clearCombineSelection,
+            onToggleSelectForCombine = timeBlockViewModel::toggleBlockForCombine,
+            onCombineBlocks = timeBlockViewModel::combineTwoBlocks,
+            onToggleBlockCompleted = timeBlockViewModel::toggleCompleted,
+            onEditBlock = ::openEditBlockEditor,
+            onDeleteBlock = timeBlockViewModel::deleteTimeBlock,
+            onNewBlockAt = ::openNewBlockEditor,
           )
         }
       }
@@ -586,8 +792,12 @@ private fun AuthenticatedCadenceShell(
     TaskEditorSheet(
       editingTask = editingTask,
       availableCategories = availableCategories,
-      onDismiss = { showEditorSheet = false },
-      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled ->
+      initialDueAtMillis = editorInitialDueAtMillis,
+      onDismiss = {
+        showEditorSheet = false
+        editorInitialDueAtMillis = null
+      },
+      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute ->
         plannerViewModel.saveTask(
           editingTask = editingTask,
           title = title,
@@ -596,10 +806,45 @@ private fun AuthenticatedCadenceShell(
           category = category,
           dueAtMillis = dueAtMillis,
           reminderEnabled = reminderEnabled,
+          dailyReminderEnabled = dailyEnabled,
+          dailyReminderHour = dailyHour,
+          dailyReminderMinute = dailyMinute,
         )
         showEditorSheet = false
+        editorInitialDueAtMillis = null
       },
       onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
+    )
+  }
+
+  if (showBlockEditorSheet) {
+    TimeBlockEditorSheet(
+      editingBlock = editingBlock,
+      dayKey = selectedDayKey,
+      initialStartMinuteOfDay = blockEditorInitialStartMinute,
+      initialDurationMinutes = blockEditorInitialDuration,
+      availableCategories = availableCategories,
+      activeTasks = (tasksState as? UiState.Success)?.data.orEmpty(),
+      onDismiss = {
+        showBlockEditorSheet = false
+        editingBlock = null
+      },
+      onSave = { title, notes, dayKey, startMinute, durationMinutes, priority, category, linkedTaskId ->
+        timeBlockViewModel.saveTimeBlock(
+          editingBlock = editingBlock,
+          title = title,
+          notes = notes,
+          dayKey = dayKey,
+          startMinuteOfDay = startMinute,
+          durationMinutes = durationMinutes,
+          priority = priority,
+          category = category,
+          linkedTaskId = linkedTaskId,
+        )
+        showBlockEditorSheet = false
+        editingBlock = null
+      },
+      onDelete = timeBlockViewModel::deleteTimeBlock,
     )
   }
 }
@@ -609,6 +854,8 @@ private fun DestinationIcon(destination: AppDestination, selected: Boolean) {
   val icon = when (destination) {
     AppDestination.DASHBOARD -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
     AppDestination.TASKS -> if (selected) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle
+    AppDestination.CALENDAR -> if (selected) Icons.Filled.CalendarMonth else Icons.Outlined.CalendarMonth
+    AppDestination.TIME_BLOCKS -> if (selected) Icons.Filled.ViewDay else Icons.Outlined.ViewDay
     AppDestination.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
   }
   Icon(imageVector = icon, contentDescription = destination.label)
@@ -636,6 +883,7 @@ private fun DestinationContent(
   onNavigateToTasksWithPriority: (com.example.data.model.TaskPriority?) -> Unit,
   onNavigateToOverdue: () -> Unit,
   onNewTask: () -> Unit,
+  onNewTaskAt: (Long) -> Unit,
   onEditTask: (TaskItem) -> Unit,
   onSelectTask: (TaskItem) -> Unit,
   onClearSelectedTask: () -> Unit,
@@ -650,72 +898,146 @@ private fun DestinationContent(
   onTaskRemindersChange: (Boolean) -> Unit,
   onMorningDigestChange: (Boolean) -> Unit,
   onMorningDigestTimeChange: (Int, Int) -> Unit,
+  onIntervalNotificationsChange: (Boolean) -> Unit,
+  onIntervalModeChange: (IntervalNotificationMode) -> Unit,
+  onSpecifiedIntervalChange: (Int) -> Unit,
+  onRandomIntervalRangeChange: (Int, Int) -> Unit,
+  onIntervalPauseOvernightChange: (Boolean) -> Unit,
   onRequestNotificationPermission: () -> Unit,
   onSendTestNotification: () -> Unit,
+  onSendTestIntervalNotification: () -> Unit,
   onGoogleUpgradeSuccess: () -> Unit,
   onExitGuestMode: () -> Unit,
   onSignOut: () -> Unit,
+  blocksState: UiState<List<TimeBlockItem>>,
+  selectedDayKey: String,
+  selectedDayBlocks: List<TimeBlockItem>,
+  gridBlockDuration: TimeBlockDuration,
+  combineModeActive: Boolean,
+  combineSelectedIds: List<String>,
+  onPreviousBlockDay: () -> Unit,
+  onNextBlockDay: () -> Unit,
+  onJumpBlockToday: () -> Unit,
+  onGridDurationChange: (TimeBlockDuration) -> Unit,
+  onToggleCombineMode: () -> Unit,
+  onClearCombineMode: () -> Unit,
+  onToggleSelectForCombine: (String) -> Unit,
+  onCombineBlocks: (TimeBlockItem, TimeBlockItem) -> Unit,
+  onToggleBlockCompleted: (TimeBlockItem) -> Unit,
+  onEditBlock: (TimeBlockItem) -> Unit,
+  onDeleteBlock: (TimeBlockItem) -> Unit,
+  onNewBlockAt: (Int, Int) -> Unit,
 ) {
-  when (destination) {
-    AppDestination.DASHBOARD -> DashboardScreen(
-      userDisplayName = if (isGuest) "Guest" else user?.displayName,
-      tasksState = tasksState,
-      metrics = metrics,
-      isOnline = isOnline,
-      hasPendingWrites = hasPendingWrites,
-      isGuest = isGuest,
-      themeMode = preferences.themeMode,
-      onCycleTheme = onCycleTheme,
-      onToggleTaskComplete = onToggleTaskComplete,
-      onTaskClick = onEditTask,
-      onNavigateToTasksWithPriority = onNavigateToTasksWithPriority,
-      onNavigateToOverdue = onNavigateToOverdue,
-      onNewTaskClick = onNewTask,
-    )
+  AnimatedContent(
+    targetState = destination,
+    transitionSpec = {
+      fadeIn(animationSpec = tween(170)) togetherWith fadeOut(animationSpec = tween(130))
+    },
+    label = "destinationTransition",
+  ) { current ->
+    when (current) {
+      AppDestination.DASHBOARD -> DashboardScreen(
+        userDisplayName = if (isGuest) "Guest" else user?.displayName,
+        tasksState = tasksState,
+        metrics = metrics,
+        isOnline = isOnline,
+        hasPendingWrites = hasPendingWrites,
+        isGuest = isGuest,
+        themeMode = preferences.themeMode,
+        onCycleTheme = onCycleTheme,
+        onToggleTaskComplete = onToggleTaskComplete,
+        onTaskClick = onEditTask,
+        onNavigateToTasksWithPriority = onNavigateToTasksWithPriority,
+        onNavigateToOverdue = onNavigateToOverdue,
+        onNewTaskClick = onNewTask,
+      )
 
-    AppDestination.TASKS -> TasksScreen(
-      tasksState = tasksState,
-      filteredTasks = filteredTasks,
-      selectedTask = selectedTask,
-      filterScope = filterScope,
-      selectedPriority = selectedPriority,
-      selectedCategory = selectedCategory,
-      availableCategories = availableCategories,
-      searchQuery = searchQuery,
-      isOnline = isOnline,
-      hasPendingWrites = hasPendingWrites,
-      isGuest = isGuest,
-      onFilterScopeChange = onFilterScopeChange,
-      onTogglePriority = onTogglePriority,
-      onToggleCategory = onToggleCategory,
-      onSearchQueryChange = onSearchQueryChange,
-      onClearFilters = onClearFilters,
-      onSelectTask = onSelectTask,
-      onClearSelectedTask = onClearSelectedTask,
-      onEditTask = onEditTask,
-      onToggleTaskComplete = onToggleTaskComplete,
-      onDeleteTask = onDeleteTask,
-      onNewTaskClick = onNewTask,
-    )
+      AppDestination.TASKS -> TasksScreen(
+        tasksState = tasksState,
+        filteredTasks = filteredTasks,
+        selectedTask = selectedTask,
+        filterScope = filterScope,
+        selectedPriority = selectedPriority,
+        selectedCategory = selectedCategory,
+        availableCategories = availableCategories,
+        searchQuery = searchQuery,
+        isOnline = isOnline,
+        hasPendingWrites = hasPendingWrites,
+        isGuest = isGuest,
+        onFilterScopeChange = onFilterScopeChange,
+        onTogglePriority = onTogglePriority,
+        onToggleCategory = onToggleCategory,
+        onSearchQueryChange = onSearchQueryChange,
+        onClearFilters = onClearFilters,
+        onSelectTask = onSelectTask,
+        onClearSelectedTask = onClearSelectedTask,
+        onEditTask = onEditTask,
+        onToggleTaskComplete = onToggleTaskComplete,
+        onDeleteTask = onDeleteTask,
+        onNewTaskClick = onNewTask,
+      )
 
-    AppDestination.SETTINGS -> SettingsScreen(
-      userDisplayName = user?.displayName,
-      userEmail = user?.email,
-      userPhotoUrl = user?.photoUrl?.toString(),
-      isGuest = isGuest,
-      preferences = preferences,
-      hasNotificationPermission = hasNotificationPermission,
-      isOnline = isOnline,
-      hasPendingWrites = hasPendingWrites,
-      onThemeModeChange = onThemeModeChange,
-      onTaskRemindersChange = onTaskRemindersChange,
-      onMorningDigestChange = onMorningDigestChange,
-      onMorningDigestTimeChange = onMorningDigestTimeChange,
-      onRequestNotificationPermission = onRequestNotificationPermission,
-      onSendTestNotification = onSendTestNotification,
-      onGoogleUpgradeSuccess = onGoogleUpgradeSuccess,
-      onExitGuestMode = onExitGuestMode,
-      onSignOut = onSignOut,
-    )
+      AppDestination.CALENDAR -> CalendarScreen(
+        tasksState = tasksState,
+        isOnline = isOnline,
+        hasPendingWrites = hasPendingWrites,
+        isGuest = isGuest,
+        onToggleTaskComplete = onToggleTaskComplete,
+        onEditTask = onEditTask,
+        onDeleteTask = onDeleteTask,
+        onNewTaskAt = onNewTaskAt,
+      )
+
+      AppDestination.TIME_BLOCKS -> TimeBlockingScreen(
+        blocksState = blocksState,
+        selectedDayKey = selectedDayKey,
+        selectedDayBlocks = selectedDayBlocks,
+        gridBlockDuration = gridBlockDuration,
+        combineModeActive = combineModeActive,
+        combineSelectedIds = combineSelectedIds,
+        isOnline = isOnline,
+        hasPendingWrites = hasPendingWrites,
+        isGuest = isGuest,
+        onPreviousDay = onPreviousBlockDay,
+        onNextDay = onNextBlockDay,
+        onJumpToday = onJumpBlockToday,
+        onGridDurationChange = onGridDurationChange,
+        onToggleCombineMode = onToggleCombineMode,
+        onClearCombineMode = onClearCombineMode,
+        onToggleSelectForCombine = onToggleSelectForCombine,
+        onCombineSelected = onCombineBlocks,
+        onCombineNext = onCombineBlocks,
+        onToggleCompleted = onToggleBlockCompleted,
+        onEditBlock = onEditBlock,
+        onDeleteBlock = onDeleteBlock,
+        onNewBlockAt = onNewBlockAt,
+      )
+
+      AppDestination.SETTINGS -> SettingsScreen(
+        userDisplayName = user?.displayName,
+        userEmail = user?.email,
+        userPhotoUrl = user?.photoUrl?.toString(),
+        isGuest = isGuest,
+        preferences = preferences,
+        hasNotificationPermission = hasNotificationPermission,
+        isOnline = isOnline,
+        hasPendingWrites = hasPendingWrites,
+        onThemeModeChange = onThemeModeChange,
+        onTaskRemindersChange = onTaskRemindersChange,
+        onMorningDigestChange = onMorningDigestChange,
+        onMorningDigestTimeChange = onMorningDigestTimeChange,
+        onIntervalNotificationsChange = onIntervalNotificationsChange,
+        onIntervalModeChange = onIntervalModeChange,
+        onSpecifiedIntervalChange = onSpecifiedIntervalChange,
+        onRandomIntervalRangeChange = onRandomIntervalRangeChange,
+        onIntervalPauseOvernightChange = onIntervalPauseOvernightChange,
+        onRequestNotificationPermission = onRequestNotificationPermission,
+        onSendTestNotification = onSendTestNotification,
+        onSendTestIntervalNotification = onSendTestIntervalNotification,
+        onGoogleUpgradeSuccess = onGoogleUpgradeSuccess,
+        onExitGuestMode = onExitGuestMode,
+        onSignOut = onSignOut,
+      )
+    }
   }
 }

@@ -1,0 +1,1372 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.CalendarRange
+import com.example.data.model.TaskItem
+import com.example.data.model.UiState
+import com.example.ui.components.EditorialEmptyState
+import com.example.ui.components.EditorialTaskCard
+import com.example.ui.components.SyncStatusPill
+import com.example.ui.components.priorityAccentColor
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.viewmodel.TaskMetricsCalculator
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private val CalendarDayKeySaver: Saver<CalendarDayKey, IntArray> = Saver(
+  save = { intArrayOf(it.year, it.month, it.dayOfMonth) },
+  restore = { CalendarDayKey(it[0], it[1], it[2]) },
+)
+
+private val WEEKDAY_SHORT_LABELS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+@Composable
+fun CalendarScreen(
+  tasksState: UiState<List<TaskItem>>,
+  isOnline: Boolean,
+  hasPendingWrites: Boolean,
+  isGuest: Boolean,
+  onToggleTaskComplete: (TaskItem) -> Unit,
+  onEditTask: (TaskItem) -> Unit,
+  onDeleteTask: (TaskItem) -> Unit,
+  onNewTaskAt: (Long) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val todayKey = remember { dayKeyFromMillis(System.currentTimeMillis()) }
+  var selectedRange by rememberSaveable { mutableStateOf(CalendarRange.ONE_MONTH) }
+  var selectedDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
+  var anchorDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
+
+  val allTasks = remember(tasksState) {
+    (tasksState as? UiState.Success)?.data.orEmpty()
+  }
+
+  // Pre-index scheduled tasks and daily-reminded tasks by local CalendarDayKey for smooth rendering
+  val tasksByDay = remember(allTasks, todayKey) {
+    val grouped = HashMap<CalendarDayKey, MutableList<TaskItem>>()
+    allTasks.forEach { task ->
+      val due = task.dueAtMillis
+      val deadlineKey = due?.let { dayKeyFromMillis(it) }
+      if (deadlineKey != null) {
+        val list = grouped.getOrPut(deadlineKey) { mutableListOf() }
+        if (list.none { it.id == task.id }) list.add(task)
+      }
+
+      if (task.dailyReminderEnabled && !task.completed) {
+        val horizonKey = todayKey.shiftDays(60)
+        val endKey = if (deadlineKey != null && due < todayKey.toMillis(0, 0)) {
+          null
+        } else if (deadlineKey != null && deadlineKey.toMillis(0, 0) < horizonKey.toMillis(0, 0)) {
+          deadlineKey
+        } else {
+          horizonKey
+        }
+
+        if (endKey != null) {
+          var cursor = todayKey
+          var guard = 0
+          while (guard <= 60) {
+            val list = grouped.getOrPut(cursor) { mutableListOf() }
+            if (list.none { it.id == task.id }) list.add(task)
+            if (cursor == endKey) break
+            cursor = cursor.shiftDays(1)
+            guard++
+          }
+        }
+      }
+    }
+    grouped.mapValues { (_, list) -> TaskMetricsCalculator.sortTasks(list) }
+  }
+
+  val unscheduledActiveTasks = remember(allTasks) {
+    TaskMetricsCalculator.sortTasks(allTasks.filter { !it.completed && it.dueAtMillis == null })
+  }
+
+  fun shiftPeriod(direction: Int) {
+    when (selectedRange) {
+      CalendarRange.ONE_DAY -> {
+        anchorDay = anchorDay.shiftDays(direction)
+        selectedDay = anchorDay
+      }
+      CalendarRange.THREE_DAYS -> {
+        anchorDay = anchorDay.shiftDays(direction * 3)
+        selectedDay = anchorDay
+      }
+      CalendarRange.ONE_WEEK -> {
+        anchorDay = anchorDay.shiftDays(direction * 7)
+        selectedDay = selectedDay.shiftDays(direction * 7)
+      }
+      CalendarRange.TWO_WEEKS -> {
+        anchorDay = anchorDay.shiftDays(direction * 14)
+        selectedDay = selectedDay.shiftDays(direction * 14)
+      }
+      CalendarRange.ONE_MONTH -> {
+        anchorDay = anchorDay.shiftMonths(direction)
+        selectedDay = anchorDay
+      }
+      CalendarRange.THREE_MONTHS -> {
+        anchorDay = anchorDay.shiftMonths(direction * 3)
+      }
+      CalendarRange.SIX_MONTHS -> {
+        anchorDay = anchorDay.shiftMonths(direction * 6)
+      }
+      CalendarRange.ONE_YEAR -> {
+        anchorDay = anchorDay.copy(year = anchorDay.year + direction)
+      }
+    }
+  }
+
+  val periodTitle = remember(selectedRange, anchorDay) {
+    formatPeriodTitle(selectedRange, anchorDay)
+  }
+
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .testTag("calendar_screen"),
+  ) {
+    // Top Header + Range Switcher
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          text = "Calendar",
+          style = MaterialTheme.typography.headlineLarge,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        SyncStatusPill(
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          isGuest = isGuest,
+        )
+      }
+
+      Spacer(modifier = Modifier.height(10.dp))
+
+      // Period Navigation Bar (< Today >)
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f),
+        ) {
+          Text(
+            text = periodTitle,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(
+            onClick = { shiftPeriod(-1) },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("calendar_prev_period"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+              contentDescription = "Previous period",
+            )
+          }
+
+          TextButton(
+            onClick = {
+              anchorDay = todayKey
+              selectedDay = todayKey
+            },
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("calendar_today_button"),
+          ) {
+            Text(
+              text = "Today",
+              style = MaterialTheme.typography.labelLarge,
+              maxLines = 1,
+            )
+          }
+
+          IconButton(
+            onClick = { shiftPeriod(1) },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("calendar_next_period"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+              contentDescription = "Next period",
+            )
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(6.dp))
+
+      // 8-Range Selector Strip: 1D, 3D, 1W, 2W, 1M, 3M, 6M, 1Y
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+      ) {
+        CalendarRange.entries.forEach { range ->
+          val isSelected = selectedRange == range
+          Surface(
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLowest,
+            contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(
+              1.dp,
+              if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+            ),
+            modifier = Modifier
+              .heightIn(min = 40.dp)
+              .clip(MaterialTheme.shapes.small)
+              .clickable(role = Role.Tab) {
+                selectedRange = range
+                anchorDay = selectedDay
+              }
+              .testTag("calendar_range_${range.name.lowercase()}"),
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+              Text(
+                text = range.label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+    when (tasksState) {
+      is UiState.Loading -> {
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        ) {
+          CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        }
+      }
+
+      is UiState.Error -> {
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .padding(24.dp),
+        ) {
+          Text(
+            text = tasksState.message,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
+      }
+
+      is UiState.Success -> {
+        AnimatedContent(
+          targetState = selectedRange,
+          transitionSpec = {
+            fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(110))
+          },
+          label = "calendarRangeTransition",
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        ) { range ->
+          when (range) {
+            CalendarRange.ONE_DAY -> OneDayTimelineView(
+              day = selectedDay,
+              todayKey = todayKey,
+              dayTasks = tasksByDay[selectedDay].orEmpty(),
+              unscheduledTodayTasks = if (selectedDay == todayKey) unscheduledActiveTasks else emptyList(),
+              onToggleTaskComplete = onToggleTaskComplete,
+              onEditTask = onEditTask,
+              onDeleteTask = onDeleteTask,
+              onAddTaskAtHour = { hour -> onNewTaskAt(selectedDay.toMillis(hour = hour, minute = 0)) },
+            )
+
+            CalendarRange.THREE_DAYS -> MultiDayColumnsView(
+              days = remember(anchorDay) { listOf(anchorDay, anchorDay.shiftDays(1), anchorDay.shiftDays(2)) },
+              todayKey = todayKey,
+              selectedDay = selectedDay,
+              tasksByDay = tasksByDay,
+              onSelectDay = { selectedDay = it },
+              onToggleTaskComplete = onToggleTaskComplete,
+              onEditTask = onEditTask,
+              onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
+            )
+
+            CalendarRange.ONE_WEEK -> OneWeekCalendarView(
+              anchorDay = anchorDay,
+              selectedDay = selectedDay,
+              todayKey = todayKey,
+              tasksByDay = tasksByDay,
+              onSelectDay = {
+                selectedDay = it
+                anchorDay = it
+              },
+              onToggleTaskComplete = onToggleTaskComplete,
+              onEditTask = onEditTask,
+              onDeleteTask = onDeleteTask,
+              onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
+              onAddTaskAtHour = { day, hour -> onNewTaskAt(day.toMillis(hour = hour, minute = 0)) },
+            )
+
+            CalendarRange.TWO_WEEKS -> TwoWeeksOrMonthGridView(
+              isTwoWeeks = true,
+              anchorDay = anchorDay,
+              selectedDay = selectedDay,
+              todayKey = todayKey,
+              tasksByDay = tasksByDay,
+              onSelectDay = { selectedDay = it },
+              onToggleTaskComplete = onToggleTaskComplete,
+              onEditTask = onEditTask,
+              onDeleteTask = onDeleteTask,
+              onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
+            )
+
+            CalendarRange.ONE_MONTH -> TwoWeeksOrMonthGridView(
+              isTwoWeeks = false,
+              anchorDay = anchorDay,
+              selectedDay = selectedDay,
+              todayKey = todayKey,
+              tasksByDay = tasksByDay,
+              onSelectDay = { selectedDay = it },
+              onToggleTaskComplete = onToggleTaskComplete,
+              onEditTask = onEditTask,
+              onDeleteTask = onDeleteTask,
+              onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
+            )
+
+            CalendarRange.THREE_MONTHS -> MultiMonthOverviewGrid(
+              monthCount = 3,
+              anchorDay = anchorDay,
+              selectedDay = selectedDay,
+              todayKey = todayKey,
+              tasksByDay = tasksByDay,
+              onSelectDay = { selectedDay = it },
+              onOpenMonth = { monthDay ->
+                anchorDay = monthDay
+                selectedDay = monthDay
+                selectedRange = CalendarRange.ONE_MONTH
+              },
+              onOpenDayTimeline = { day ->
+                anchorDay = day
+                selectedDay = day
+                selectedRange = CalendarRange.ONE_DAY
+              },
+              onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
+              onToggleTaskComplete = onToggleTaskComplete,
+              onEditTask = onEditTask,
+            )
+
+            CalendarRange.SIX_MONTHS -> MultiMonthOverviewGrid(
+              monthCount = 6,
+              anchorDay = anchorDay,
+              selectedDay = selectedDay,
+              todayKey = todayKey,
+              tasksByDay = tasksByDay,
+              onSelectDay = { selectedDay = it },
+              onOpenMonth = { monthDay ->
+                anchorDay = monthDay
+                selectedDay = monthDay
+                selectedRange = CalendarRange.ONE_MONTH
+              },
+              onOpenDayTimeline = { day ->
+                anchorDay = day
+                selectedDay = day
+                selectedRange = CalendarRange.ONE_DAY
+              },
+              onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
+              onToggleTaskComplete = onToggleTaskComplete,
+              onEditTask = onEditTask,
+            )
+
+            CalendarRange.ONE_YEAR -> MultiMonthOverviewGrid(
+              monthCount = 12,
+              anchorDay = anchorDay,
+              selectedDay = selectedDay,
+              todayKey = todayKey,
+              tasksByDay = tasksByDay,
+              onSelectDay = { selectedDay = it },
+              onOpenMonth = { monthDay ->
+                anchorDay = monthDay
+                selectedDay = monthDay
+                selectedRange = CalendarRange.ONE_MONTH
+              },
+              onOpenDayTimeline = { day ->
+                anchorDay = day
+                selectedDay = day
+                selectedRange = CalendarRange.ONE_DAY
+              },
+              onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
+              onToggleTaskComplete = onToggleTaskComplete,
+              onEditTask = onEditTask,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun OneDayTimelineView(
+  day: CalendarDayKey,
+  todayKey: CalendarDayKey,
+  dayTasks: List<TaskItem>,
+  unscheduledTodayTasks: List<TaskItem>,
+  onToggleTaskComplete: (TaskItem) -> Unit,
+  onEditTask: (TaskItem) -> Unit,
+  onDeleteTask: (TaskItem) -> Unit,
+  onAddTaskAtHour: (Int) -> Unit,
+) {
+  val listState = rememberLazyListState()
+  val tasksByHour = remember(dayTasks, day) {
+    val map = HashMap<Int, MutableList<TaskItem>>()
+    val cal = Calendar.getInstance()
+    dayTasks.forEach { task ->
+      val due = task.dueAtMillis
+      val dueKey = due?.let { dayKeyFromMillis(it) }
+      val hour = if (due != null && dueKey == day) {
+        cal.timeInMillis = due
+        cal.get(Calendar.HOUR_OF_DAY)
+      } else if (task.dailyReminderEnabled) {
+        task.dailyReminderHour.coerceIn(0, 23)
+      } else if (due != null) {
+        cal.timeInMillis = due
+        cal.get(Calendar.HOUR_OF_DAY)
+      } else {
+        9
+      }
+      map.getOrPut(hour) { mutableListOf() }.add(task)
+    }
+    map
+  }
+
+  val firstScheduledHour = remember(tasksByHour) {
+    tasksByHour.keys.minOrNull() ?: 8
+  }
+
+  LaunchedEffect(day) {
+    val targetIndex = (firstScheduledHour - 1).coerceIn(0, 18)
+    listState.scrollToItem(targetIndex)
+  }
+
+  val dayHeaderText = remember(day, todayKey) {
+    val fmt = SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
+    val base = fmt.format(Date(day.toMillis()))
+    if (day == todayKey) "Today · $base" else base
+  }
+
+  Column(modifier = Modifier.fillMaxSize()) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+      Column {
+        Text(
+          text = dayHeaderText,
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+          text = "${dayTasks.size} scheduled ${if (dayTasks.size == 1) "task" else "tasks"}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      OutlinedButton(
+        onClick = { onAddTaskAtHour(9) },
+        modifier = Modifier.heightIn(min = 48.dp),
+        shape = MaterialTheme.shapes.medium,
+      ) {
+        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+        Text("Add task", maxLines = 1)
+      }
+    }
+
+    if (unscheduledTodayTasks.isNotEmpty()) {
+      Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 4.dp),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+      ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+          Text(
+            text = "UNSCHEDULED BACKLOG (${unscheduledTodayTasks.size})",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+          ) {
+            unscheduledTodayTasks.take(6).forEach { task ->
+              CompactSchedulePill(
+                task = task,
+                showTime = false,
+                onToggleComplete = { onToggleTaskComplete(task) },
+                onClick = { onEditTask(task) },
+              )
+            }
+          }
+        }
+      }
+    }
+
+    LazyColumn(
+      state = listState,
+      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .weight(1f),
+    ) {
+      items(24, key = { it }) { hour ->
+        val hourTasks = tasksByHour[hour].orEmpty()
+        HourTimelineRow(
+          hour = hour,
+          tasks = hourTasks,
+          onSlotClick = { onAddTaskAtHour(hour) },
+          onToggleTaskComplete = onToggleTaskComplete,
+          onEditTask = onEditTask,
+          onDeleteTask = onDeleteTask,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun HourTimelineRow(
+  hour: Int,
+  tasks: List<TaskItem>,
+  onSlotClick: () -> Unit,
+  onToggleTaskComplete: (TaskItem) -> Unit,
+  onEditTask: (TaskItem) -> Unit,
+  onDeleteTask: (TaskItem) -> Unit,
+) {
+  val hourLabel = remember(hour) {
+    when {
+      hour == 0 -> "12 AM"
+      hour < 12 -> "$hour AM"
+      hour == 12 -> "12 PM"
+      else -> "${hour - 12} PM"
+    }
+  }
+
+  Row(
+    verticalAlignment = Alignment.Top,
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 56.dp)
+      .clickable(onClick = onSlotClick)
+      .padding(vertical = 4.dp),
+  ) {
+    Text(
+      text = hourLabel,
+      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      textAlign = TextAlign.End,
+      modifier = Modifier
+        .width(52.dp)
+        .padding(top = 6.dp, end = 10.dp),
+    )
+
+    Column(modifier = Modifier.weight(1f)) {
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      if (tasks.isEmpty()) {
+        Box(
+          contentAlignment = Alignment.CenterStart,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 8.dp),
+        ) {
+          Text(
+            text = "Tap to schedule at $hourLabel",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+          )
+        }
+      } else {
+        Spacer(modifier = Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          tasks.forEach { task ->
+            EditorialTaskCard(
+              task = task,
+              onToggleComplete = { onToggleTaskComplete(task) },
+              onClick = { onEditTask(task) },
+              onDelete = { onDeleteTask(task) },
+            )
+          }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+      }
+    }
+  }
+}
+
+@Composable
+private fun MultiDayColumnsView(
+  days: List<CalendarDayKey>,
+  todayKey: CalendarDayKey,
+  selectedDay: CalendarDayKey,
+  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  onSelectDay: (CalendarDayKey) -> Unit,
+  onToggleTaskComplete: (TaskItem) -> Unit,
+  onEditTask: (TaskItem) -> Unit,
+  onAddTaskForDay: (CalendarDayKey) -> Unit,
+) {
+  val dowFormat = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
+
+  Row(
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    modifier = Modifier
+      .fillMaxSize()
+      .padding(horizontal = 12.dp, vertical = 10.dp),
+  ) {
+    days.forEach { day ->
+      val isToday = day == todayKey
+      val isSelected = day == selectedDay
+      val dayTasks = tasksByDay[day].orEmpty()
+      val dowLabel = remember(day) { dowFormat.format(Date(day.toMillis())) }
+
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = BorderStroke(
+          width = if (isSelected) 1.5.dp else 1.dp,
+          color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxHeight(),
+      ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+          // Day Column Header
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onSelectDay(day) }
+              .padding(top = 10.dp, bottom = 8.dp, start = 6.dp, end = 6.dp),
+          ) {
+            Text(
+              text = dowLabel.uppercase(Locale.getDefault()),
+              style = MaterialTheme.typography.labelSmall,
+              color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(
+                  when {
+                    isToday -> MaterialTheme.colorScheme.primary
+                    isSelected -> MaterialTheme.colorScheme.primaryContainer
+                    else -> Color.Transparent
+                  },
+                ),
+            ) {
+              Text(
+                text = day.dayOfMonth.toString(),
+                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = when {
+                  isToday -> MaterialTheme.colorScheme.onPrimary
+                  isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                  else -> MaterialTheme.colorScheme.onBackground
+                },
+              )
+            }
+          }
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+          Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth()
+              .verticalScroll(rememberScrollState())
+              .padding(6.dp),
+          ) {
+            if (dayTasks.isEmpty()) {
+              Text(
+                text = "Clear",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(vertical = 16.dp),
+              )
+            } else {
+              dayTasks.forEach { task ->
+                CompactSchedulePill(
+                  task = task,
+                  showTime = true,
+                  onToggleComplete = { onToggleTaskComplete(task) },
+                  onClick = { onEditTask(task) },
+                )
+              }
+            }
+          }
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+          TextButton(
+            onClick = { onAddTaskForDay(day) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp),
+          ) {
+            Icon(Icons.Rounded.Add, contentDescription = "Add task", modifier = Modifier.size(16.dp))
+            if (days.size <= 3) {
+              Spacer(modifier = Modifier.width(2.dp))
+              Text("Add", maxLines = 1)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun OneWeekCalendarView(
+  anchorDay: CalendarDayKey,
+  selectedDay: CalendarDayKey,
+  todayKey: CalendarDayKey,
+  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  onSelectDay: (CalendarDayKey) -> Unit,
+  onToggleTaskComplete: (TaskItem) -> Unit,
+  onEditTask: (TaskItem) -> Unit,
+  onDeleteTask: (TaskItem) -> Unit,
+  onAddTaskForDay: (CalendarDayKey) -> Unit,
+  onAddTaskAtHour: (CalendarDayKey, Int) -> Unit,
+) {
+  val weekDays = remember(anchorDay) { buildWeekDays(anchorDay) }
+
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    if (maxWidth >= 680.dp) {
+      MultiDayColumnsView(
+        days = weekDays,
+        todayKey = todayKey,
+        selectedDay = selectedDay,
+        tasksByDay = tasksByDay,
+        onSelectDay = onSelectDay,
+        onToggleTaskComplete = onToggleTaskComplete,
+        onEditTask = onEditTask,
+        onAddTaskForDay = onAddTaskForDay,
+      )
+    } else {
+      Column(modifier = Modifier.fillMaxSize()) {
+        // Week Strip
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+          weekDays.forEachIndexed { idx, day ->
+            val dayTasks = tasksByDay[day].orEmpty()
+            CalendarGridDayCell(
+              day = day,
+              weekdayLabel = WEEKDAY_SHORT_LABELS[idx],
+              isCurrentMonth = true,
+              isToday = day == todayKey,
+              isSelected = day == selectedDay,
+              dayTasks = dayTasks,
+              onClick = { onSelectDay(day) },
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SelectedDayAgendaPane(
+          selectedDay = selectedDay,
+          todayKey = todayKey,
+          dayTasks = tasksByDay[selectedDay].orEmpty(),
+          onToggleTaskComplete = onToggleTaskComplete,
+          onEditTask = onEditTask,
+          onDeleteTask = onDeleteTask,
+          onAddTask = { onAddTaskAtHour(selectedDay, 9) },
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun TwoWeeksOrMonthGridView(
+  isTwoWeeks: Boolean,
+  anchorDay: CalendarDayKey,
+  selectedDay: CalendarDayKey,
+  todayKey: CalendarDayKey,
+  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  onSelectDay: (CalendarDayKey) -> Unit,
+  onToggleTaskComplete: (TaskItem) -> Unit,
+  onEditTask: (TaskItem) -> Unit,
+  onDeleteTask: (TaskItem) -> Unit,
+  onAddTaskForDay: (CalendarDayKey) -> Unit,
+) {
+  val gridDays = remember(isTwoWeeks, anchorDay) {
+    if (isTwoWeeks) {
+      val firstWeek = buildWeekDays(anchorDay)
+      val firstDay = firstWeek.first()
+      (0 until 14).map { firstDay.shiftDays(it) }
+    } else {
+      buildMonthGridDays(anchorDay.year, anchorDay.month)
+    }
+  }
+  val rows = remember(gridDays) { gridDays.chunked(7) }
+
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val sideBySide = maxWidth >= 840.dp
+
+    if (sideBySide) {
+      Row(modifier = Modifier.fillMaxSize()) {
+        Column(
+          modifier = Modifier
+            .weight(1.15f)
+            .fillMaxHeight()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+          CalendarWeekdayHeaderRow()
+          Spacer(modifier = Modifier.height(6.dp))
+          CalendarRowsBlock(
+            rows = rows,
+            currentMonth = if (isTwoWeeks) null else anchorDay.month,
+            todayKey = todayKey,
+            selectedDay = selectedDay,
+            tasksByDay = tasksByDay,
+            onSelectDay = onSelectDay,
+          )
+        }
+
+        Surface(
+          color = MaterialTheme.colorScheme.surface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          shape = MaterialTheme.shapes.large,
+          modifier = Modifier
+            .weight(0.85f)
+            .fillMaxHeight()
+            .padding(top = 12.dp, end = 16.dp, bottom = 16.dp),
+        ) {
+          SelectedDayAgendaPane(
+            selectedDay = selectedDay,
+            todayKey = todayKey,
+            dayTasks = tasksByDay[selectedDay].orEmpty(),
+            onToggleTaskComplete = onToggleTaskComplete,
+            onEditTask = onEditTask,
+            onDeleteTask = onDeleteTask,
+            onAddTask = { onAddTaskForDay(selectedDay) },
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+      }
+    } else {
+      Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+          CalendarWeekdayHeaderRow()
+          Spacer(modifier = Modifier.height(4.dp))
+          CalendarRowsBlock(
+            rows = rows,
+            currentMonth = if (isTwoWeeks) null else anchorDay.month,
+            todayKey = todayKey,
+            selectedDay = selectedDay,
+            tasksByDay = tasksByDay,
+            onSelectDay = onSelectDay,
+          )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SelectedDayAgendaPane(
+          selectedDay = selectedDay,
+          todayKey = todayKey,
+          dayTasks = tasksByDay[selectedDay].orEmpty(),
+          onToggleTaskComplete = onToggleTaskComplete,
+          onEditTask = onEditTask,
+          onDeleteTask = onDeleteTask,
+          onAddTask = { onAddTaskForDay(selectedDay) },
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun CalendarWeekdayHeaderRow() {
+  Row(modifier = Modifier.fillMaxWidth()) {
+    WEEKDAY_SHORT_LABELS.forEach { dayName ->
+      Text(
+        text = dayName,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.weight(1f),
+      )
+    }
+  }
+}
+
+@Composable
+private fun CalendarRowsBlock(
+  rows: List<List<CalendarDayKey>>,
+  currentMonth: Int?,
+  todayKey: CalendarDayKey,
+  selectedDay: CalendarDayKey,
+  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  onSelectDay: (CalendarDayKey) -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    rows.forEach { week ->
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        week.forEach { day ->
+          CalendarGridDayCell(
+            day = day,
+            weekdayLabel = null,
+            isCurrentMonth = currentMonth == null || day.month == currentMonth,
+            isToday = day == todayKey,
+            isSelected = day == selectedDay,
+            dayTasks = tasksByDay[day].orEmpty(),
+            onClick = { onSelectDay(day) },
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CalendarGridDayCell(
+  day: CalendarDayKey,
+  weekdayLabel: String?,
+  isCurrentMonth: Boolean,
+  isToday: Boolean,
+  isSelected: Boolean,
+  dayTasks: List<TaskItem>,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val bg = when {
+    isSelected -> MaterialTheme.colorScheme.primary
+    isToday -> MaterialTheme.colorScheme.primaryContainer
+    else -> Color.Transparent
+  }
+  val textColor = when {
+    isSelected -> MaterialTheme.colorScheme.onPrimary
+    isToday -> MaterialTheme.colorScheme.onPrimaryContainer
+    isCurrentMonth -> MaterialTheme.colorScheme.onBackground
+    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+  }
+
+  Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center,
+    modifier = modifier
+      .heightIn(min = 48.dp)
+      .clip(MaterialTheme.shapes.small)
+      .background(bg)
+      .then(
+        if (isToday && !isSelected) {
+          Modifier.border(1.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small)
+        } else {
+          Modifier
+        },
+      )
+      .clickable(onClick = onClick)
+      .padding(vertical = 4.dp),
+  ) {
+    if (weekdayLabel != null) {
+      Text(
+        text = weekdayLabel,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+
+    Text(
+      text = day.dayOfMonth.toString(),
+      style = MaterialTheme.typography.labelLarge.copy(
+        fontFamily = JetBrainsMonoFontFamily,
+        fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
+      ),
+      color = textColor,
+      maxLines = 1,
+    )
+
+    Spacer(modifier = Modifier.height(3.dp))
+
+    if (dayTasks.isNotEmpty()) {
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        dayTasks.take(3).forEach { task ->
+          val dotColor = if (isSelected) {
+            MaterialTheme.colorScheme.onPrimary
+          } else if (task.completed) {
+            MaterialTheme.colorScheme.outline
+          } else {
+            priorityAccentColor(task.priorityTier)
+          }
+          Box(
+            modifier = Modifier
+              .size(5.dp)
+              .clip(CircleShape)
+              .background(dotColor),
+          )
+        }
+      }
+    } else {
+      Spacer(modifier = Modifier.height(5.dp))
+    }
+  }
+}
+
+@Composable
+private fun SelectedDayAgendaPane(
+  selectedDay: CalendarDayKey,
+  todayKey: CalendarDayKey,
+  dayTasks: List<TaskItem>,
+  onToggleTaskComplete: (TaskItem) -> Unit,
+  onEditTask: (TaskItem) -> Unit,
+  onDeleteTask: (TaskItem) -> Unit,
+  onAddTask: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val dayFormatter = remember { SimpleDateFormat("EEEE, MMM d", Locale.getDefault()) }
+  val headerTitle = remember(selectedDay, todayKey) {
+    val base = dayFormatter.format(Date(selectedDay.toMillis()))
+    if (selectedDay == todayKey) "Today · $base" else base
+  }
+
+  Column(modifier = modifier) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = headerTitle,
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onBackground,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = if (dayTasks.isEmpty()) "No tasks scheduled" else "${dayTasks.size} scheduled",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Button(
+        onClick = onAddTask,
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("calendar_day_add_button"),
+        shape = MaterialTheme.shapes.medium,
+      ) {
+        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+        Text("Schedule", maxLines = 1)
+      }
+    }
+
+    if (dayTasks.isEmpty()) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f)
+          .verticalScroll(rememberScrollState()),
+      ) {
+        EditorialEmptyState(
+          title = "Free day ahead",
+          subtitle = "Schedule a task with a priority tier and reminder for this date.",
+          actionLabel = "Add task",
+          onAction = onAddTask,
+        )
+      }
+    } else {
+      LazyColumn(
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f),
+      ) {
+        items(dayTasks, key = { it.id }) { task ->
+          EditorialTaskCard(
+            task = task,
+            onToggleComplete = { onToggleTaskComplete(task) },
+            onClick = { onEditTask(task) },
+            onDelete = { onDeleteTask(task) },
+            modifier = Modifier.animateItem(),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CompactSchedulePill(
+  task: TaskItem,
+  showTime: Boolean,
+  onToggleComplete: () -> Unit,
+  onClick: () -> Unit,
+) {
+  val accent = priorityAccentColor(task.priorityTier)
+  val timeText = remember(task.dueAtMillis, showTime) {
+    if (!showTime || task.dueAtMillis == null) null
+    else SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(task.dueAtMillis))
+  }
+
+  Surface(
+    color = if (task.completed) {
+      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    } else {
+      MaterialTheme.colorScheme.surface
+    },
+    shape = RoundedCornerShape(8.dp),
+    border = BorderStroke(1.dp, accent.copy(alpha = if (task.completed) 0.25f else 0.55f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(8.dp))
+      .clickable(onClick = onClick),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+          .size(24.dp)
+          .clip(RoundedCornerShape(6.dp))
+          .background(if (task.completed) MaterialTheme.colorScheme.primary else Color.Transparent)
+          .border(
+            1.5.dp,
+            if (task.completed) MaterialTheme.colorScheme.primary else accent,
+            RoundedCornerShape(6.dp),
+          )
+          .clickable(role = Role.Checkbox, onClick = onToggleComplete),
+      ) {
+        if (task.completed) {
+          Icon(
+            imageVector = Icons.Rounded.Check,
+            contentDescription = "Completed",
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(13.dp),
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.width(6.dp))
+
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = task.title,
+          style = MaterialTheme.typography.labelMedium.copy(
+            textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
+          ),
+          color = if (task.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        if (timeText != null) {
+          Text(
+            text = timeText,
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontFamily = JetBrainsMonoFontFamily,
+              fontSize = 10.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+          )
+        }
+      }
+    }
+  }
+}
+
+private fun buildWeekDays(anchor: CalendarDayKey): List<CalendarDayKey> {
+  val cal = Calendar.getInstance().apply {
+    set(anchor.year, anchor.month, anchor.dayOfMonth, 12, 0, 0)
+    set(Calendar.MILLISECOND, 0)
+  }
+  val dow = cal.get(Calendar.DAY_OF_WEEK)
+  val offsetToMonday = (dow - Calendar.MONDAY + 7) % 7
+  val monday = anchor.shiftDays(-offsetToMonday)
+  return (0 until 7).map { monday.shiftDays(it) }
+}
+
+private fun buildMonthGridDays(year: Int, month: Int): List<CalendarDayKey> {
+  val cal = Calendar.getInstance().apply {
+    set(year, month, 1, 12, 0, 0)
+    set(Calendar.MILLISECOND, 0)
+  }
+  val firstDow = cal.get(Calendar.DAY_OF_WEEK)
+  val leadingBlanks = (firstDow - Calendar.MONDAY + 7) % 7
+  val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+  val totalCells = ((leadingBlanks + daysInMonth + 6) / 7) * 7
+  val firstMonthDay = CalendarDayKey(year, month, 1)
+  val gridStart = firstMonthDay.shiftDays(-leadingBlanks)
+  return (0 until totalCells).map { gridStart.shiftDays(it) }
+}
+
+private fun formatPeriodTitle(range: CalendarRange, anchor: CalendarDayKey): String {
+  val monthYearFmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+  val shortDateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
+  val shortMonthFmt = SimpleDateFormat("MMM", Locale.getDefault())
+  return when (range) {
+    CalendarRange.ONE_DAY -> SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(anchor.toMillis()))
+    CalendarRange.THREE_DAYS -> {
+      val end = anchor.shiftDays(2)
+      "${shortDateFmt.format(Date(anchor.toMillis()))} – ${shortDateFmt.format(Date(end.toMillis()))}"
+    }
+    CalendarRange.ONE_WEEK -> {
+      val week = buildWeekDays(anchor)
+      "${shortDateFmt.format(Date(week.first().toMillis()))} – ${shortDateFmt.format(Date(week.last().toMillis()))}"
+    }
+    CalendarRange.TWO_WEEKS -> {
+      val start = buildWeekDays(anchor).first()
+      val end = start.shiftDays(13)
+      "${shortDateFmt.format(Date(start.toMillis()))} – ${shortDateFmt.format(Date(end.toMillis()))}"
+    }
+    CalendarRange.ONE_MONTH -> monthYearFmt.format(Date(anchor.toMillis()))
+    CalendarRange.THREE_MONTHS -> {
+      val end = anchor.shiftMonths(2)
+      "${shortMonthFmt.format(Date(anchor.toMillis()))} – ${SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(Date(end.toMillis()))}"
+    }
+    CalendarRange.SIX_MONTHS -> {
+      val end = anchor.shiftMonths(5)
+      "${shortMonthFmt.format(Date(anchor.toMillis()))} – ${SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(Date(end.toMillis()))}"
+    }
+    CalendarRange.ONE_YEAR -> anchor.year.toString()
+  }
+}

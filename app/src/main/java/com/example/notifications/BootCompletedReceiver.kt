@@ -26,13 +26,20 @@ class BootCompletedReceiver : BroadcastReceiver() {
     val pendingResult = goAsync()
     CoroutineScope(Dispatchers.IO).launch {
       try {
-        val prefs = PreferencesRepository(context).getCurrentPreferences()
+        val prefsRepo = PreferencesRepository(context)
+        val prefs = prefsRepo.getCurrentPreferences()
         ReminderScheduler.scheduleMorningDigest(
           context = context,
           enabled = prefs.morningDigestEnabled,
           hour = prefs.morningDigestHour,
           minute = prefs.morningDigestMinute,
         )
+        if (prefs.intervalNotificationsEnabled) {
+          val nextTrigger = ReminderScheduler.scheduleIntervalNotification(context, prefs)
+          prefsRepo.setNextIntervalTriggerMillis(nextTrigger)
+        } else {
+          ReminderScheduler.cancelIntervalNotification(context)
+        }
 
         val uid = Firebase.auth.currentUser?.uid
         if (!uid.isNullOrBlank() && prefs.taskRemindersEnabled) {

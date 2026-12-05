@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
@@ -412,10 +414,35 @@ private fun TaskDetailPane(
           )
           Spacer(modifier = Modifier.width(10.dp))
           Text(
-            text = dueLabel ?: "No due date scheduled",
+            text = dueLabel?.let { "Deadline: $it" } ?: "No deadline scheduled",
             style = MaterialTheme.typography.bodyMedium,
             color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
           )
+        }
+
+        if (task.dailyReminderEnabled) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = Icons.Outlined.Repeat,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            val timeText = TaskMetricsCalculator.formatTimeOfDay(
+              task.dailyReminderHour,
+              task.dailyReminderMinute,
+            )
+            Text(
+              text = if (task.dueAtMillis != null) {
+                "Daily reminder at $timeText until deadline"
+              } else {
+                "Daily reminder at $timeText"
+              },
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -428,9 +455,9 @@ private fun TaskDetailPane(
           Spacer(modifier = Modifier.width(10.dp))
           Text(
             text = if (task.reminderEnabled && task.dueAtMillis != null) {
-              "Due-time push reminder active"
+              "Deadline push alert active"
             } else {
-              "No push reminder scheduled"
+              "No deadline push alert scheduled"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -460,12 +487,12 @@ private fun TaskDetailPane(
       onClick = onToggleComplete,
       modifier = Modifier
         .fillMaxWidth()
-        .height(48.dp),
+        .heightIn(min = 48.dp),
       shape = MaterialTheme.shapes.medium,
     ) {
       Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
       Spacer(modifier = Modifier.width(8.dp))
-      Text(if (task.completed) "Mark as active" else "Mark as completed")
+      Text(if (task.completed) "Mark as active" else "Mark as completed", maxLines = 1)
     }
 
     Spacer(modifier = Modifier.height(10.dp))
@@ -478,23 +505,23 @@ private fun TaskDetailPane(
         onClick = onEdit,
         modifier = Modifier
           .weight(1f)
-          .height(48.dp),
+          .heightIn(min = 48.dp),
         shape = MaterialTheme.shapes.medium,
       ) {
         Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(6.dp))
-        Text("Edit")
+        Text("Edit", maxLines = 1)
       }
       OutlinedButton(
         onClick = onDelete,
         modifier = Modifier
           .weight(1f)
-          .height(48.dp),
+          .heightIn(min = 48.dp),
         shape = MaterialTheme.shapes.medium,
       ) {
         Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(6.dp))
-        Text("Delete")
+        Text("Delete", maxLines = 1)
       }
     }
   }

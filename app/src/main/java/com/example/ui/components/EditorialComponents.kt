@@ -12,10 +12,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.Sync
@@ -47,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,25 +72,36 @@ import com.example.data.model.TaskPriority
 import com.example.data.model.ThemeMode
 import com.example.viewmodel.TaskMetricsCalculator
 
+import com.example.ui.theme.LocalPriorityPalette
+
 @Composable
-fun priorityAccentColor(priority: TaskPriority): Color = when (priority) {
-  TaskPriority.HIGH -> MaterialTheme.colorScheme.primary
-  TaskPriority.MEDIUM -> MaterialTheme.colorScheme.tertiary
-  TaskPriority.LOW -> MaterialTheme.colorScheme.secondary
+fun priorityAccentColor(priority: TaskPriority): Color {
+  val palette = LocalPriorityPalette.current
+  return when (priority) {
+    TaskPriority.HIGH -> palette.high
+    TaskPriority.MEDIUM -> palette.medium
+    TaskPriority.LOW -> palette.low
+  }
 }
 
 @Composable
-fun priorityContainerColor(priority: TaskPriority): Color = when (priority) {
-  TaskPriority.HIGH -> MaterialTheme.colorScheme.primaryContainer
-  TaskPriority.MEDIUM -> MaterialTheme.colorScheme.tertiaryContainer
-  TaskPriority.LOW -> MaterialTheme.colorScheme.secondaryContainer
+fun priorityContainerColor(priority: TaskPriority): Color {
+  val palette = LocalPriorityPalette.current
+  return when (priority) {
+    TaskPriority.HIGH -> palette.highContainer
+    TaskPriority.MEDIUM -> palette.mediumContainer
+    TaskPriority.LOW -> palette.lowContainer
+  }
 }
 
 @Composable
-fun priorityOnContainerColor(priority: TaskPriority): Color = when (priority) {
-  TaskPriority.HIGH -> MaterialTheme.colorScheme.onPrimaryContainer
-  TaskPriority.MEDIUM -> MaterialTheme.colorScheme.onTertiaryContainer
-  TaskPriority.LOW -> MaterialTheme.colorScheme.onSecondaryContainer
+fun priorityOnContainerColor(priority: TaskPriority): Color {
+  val palette = LocalPriorityPalette.current
+  return when (priority) {
+    TaskPriority.HIGH -> palette.onHighContainer
+    TaskPriority.MEDIUM -> palette.onMediumContainer
+    TaskPriority.LOW -> palette.onLowContainer
+  }
 }
 
 @Composable
@@ -225,6 +241,7 @@ fun CategoryBadge(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditorialTaskCard(
   task: TaskItem,
@@ -235,8 +252,13 @@ fun EditorialTaskCard(
   modifier: Modifier = Modifier,
 ) {
   val accentColor = priorityAccentColor(task.priorityTier)
-  val overdue = TaskMetricsCalculator.isOverdue(task)
-  val dueLabel = TaskMetricsCalculator.formatDueLabel(task.dueAtMillis)
+  val overdue = remember(task.completed, task.dueAtMillis) { TaskMetricsCalculator.isOverdue(task) }
+  val dueLabel = remember(task.dueAtMillis) { TaskMetricsCalculator.formatDueLabel(task.dueAtMillis) }
+  val dailyTimeLabel = remember(task.dailyReminderEnabled, task.dailyReminderHour, task.dailyReminderMinute) {
+    if (task.dailyReminderEnabled) {
+      TaskMetricsCalculator.formatTimeOfDay(task.dailyReminderHour, task.dailyReminderMinute)
+    } else null
+  }
 
   val borderColor = if (isSelected) {
     MaterialTheme.colorScheme.primary
@@ -284,11 +306,11 @@ fun EditorialTaskCard(
         label = "checkScale",
       )
       val checkBg by animateColorAsState(
-        targetValue = if (task.completed) MaterialTheme.colorScheme.secondary else Color.Transparent,
+        targetValue = if (task.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
         label = "checkBg",
       )
       val checkBorder by animateColorAsState(
-        targetValue = if (task.completed) MaterialTheme.colorScheme.secondary else accentColor,
+        targetValue = if (task.completed) MaterialTheme.colorScheme.primary else accentColor,
         label = "checkBorder",
       )
 
@@ -313,18 +335,18 @@ fun EditorialTaskCard(
         Box(
           contentAlignment = Alignment.Center,
           modifier = Modifier
-            .size(24.dp)
+            .size(22.dp)
             .scale(checkScale)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(7.dp))
             .background(checkBg)
-            .border(width = 2.dp, color = checkBorder, shape = CircleShape),
+            .border(width = 2.dp, color = checkBorder, shape = RoundedCornerShape(7.dp)),
         ) {
           if (task.completed) {
             Icon(
               imageVector = Icons.Rounded.Check,
               contentDescription = null,
-              tint = MaterialTheme.colorScheme.onSecondary,
-              modifier = Modifier.size(15.dp),
+              tint = MaterialTheme.colorScheme.onPrimary,
+              modifier = Modifier.size(14.dp),
             )
           }
         }
@@ -362,17 +384,42 @@ fun EditorialTaskCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           PriorityBadge(priority = task.priorityTier)
           CategoryBadge(category = task.category)
 
+          if (dailyTimeLabel != null) {
+            Surface(
+              color = MaterialTheme.colorScheme.primaryContainer,
+              contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+              shape = RoundedCornerShape(8.dp),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Repeat,
+                  contentDescription = null,
+                  modifier = Modifier.size(12.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                  text = "Daily · $dailyTimeLabel",
+                  style = MaterialTheme.typography.labelMedium,
+                  maxLines = 1,
+                )
+              }
+            }
+          }
+
           if (dueLabel != null) {
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.padding(start = 2.dp),
+              modifier = Modifier.padding(start = 2.dp, top = 3.dp),
             ) {
               Icon(
                 imageVector = if (task.reminderEnabled && !task.completed) {
@@ -386,7 +433,7 @@ fun EditorialTaskCard(
               )
               Spacer(modifier = Modifier.width(3.dp))
               Text(
-                text = dueLabel,
+                text = if (task.dailyReminderEnabled) "Deadline: $dueLabel" else dueLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -458,7 +505,7 @@ fun EditorialEmptyState(
         onClick = onAction,
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
-          .height(48.dp)
+          .heightIn(min = 48.dp)
           .testTag("empty_state_action_button"),
       ) {
         Icon(
@@ -467,7 +514,11 @@ fun EditorialEmptyState(
           modifier = Modifier.size(18.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
-        Text(text = actionLabel, style = MaterialTheme.typography.labelLarge)
+        Text(
+          text = actionLabel,
+          style = MaterialTheme.typography.labelLarge,
+          maxLines = 1,
+        )
       }
     }
   }

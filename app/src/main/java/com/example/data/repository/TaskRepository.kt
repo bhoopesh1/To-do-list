@@ -84,6 +84,9 @@ class TaskRepository(
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean = false,
+    dailyReminderHour: Int = 9,
+    dailyReminderMinute: Int = 0,
   ): Result<String> {
     var docPath = "users/$userId/tasks"
     return try {
@@ -93,6 +96,8 @@ class TaskRepository(
       val cleanTitle = title.trim()
       val cleanNotes = notes.trim()
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+      val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
+      val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
       }
@@ -117,6 +122,9 @@ class TaskRepository(
         "category" to cleanCategory,
         "dueAtMillis" to dueAtMillis,
         "reminderEnabled" to (reminderEnabled && dueAtMillis != null),
+        "dailyReminderEnabled" to dailyReminderEnabled,
+        "dailyReminderHour" to safeDailyHour,
+        "dailyReminderMinute" to safeDailyMinute,
         "completed" to false,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -147,6 +155,9 @@ class TaskRepository(
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean = false,
+    dailyReminderHour: Int = 9,
+    dailyReminderMinute: Int = 0,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
   ): Result<Unit> {
@@ -159,6 +170,8 @@ class TaskRepository(
       val cleanTitle = title.trim()
       val cleanNotes = notes.trim()
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+      val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
+      val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
       }
@@ -188,6 +201,9 @@ class TaskRepository(
         "category" to cleanCategory,
         "dueAtMillis" to (dueAtMillis ?: FieldValue.delete()),
         "reminderEnabled" to (reminderEnabled && dueAtMillis != null && !completed),
+        "dailyReminderEnabled" to dailyReminderEnabled,
+        "dailyReminderHour" to safeDailyHour,
+        "dailyReminderMinute" to safeDailyMinute,
         "completed" to completed,
         "completedAtMillis" to nextCompletedAt,
         "updatedAt" to FieldValue.serverTimestamp(),

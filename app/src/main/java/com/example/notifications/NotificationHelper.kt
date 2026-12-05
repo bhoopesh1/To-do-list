@@ -17,6 +17,7 @@ import com.example.R
 object NotificationHelper {
   const val CHANNEL_TASK_REMINDERS = "cadence_task_reminders"
   const val CHANNEL_MORNING_DIGEST = "cadence_morning_digest"
+  const val CHANNEL_INTERVAL_REMINDERS = "cadence_interval_reminders"
   const val EXTRA_TASK_ID = "extra_task_id"
   const val EXTRA_DESTINATION = "extra_destination"
 
@@ -41,8 +42,18 @@ object NotificationHelper {
       description = context.getString(R.string.channel_morning_digest_desc)
     }
 
+    val intervalChannel = NotificationChannel(
+      CHANNEL_INTERVAL_REMINDERS,
+      context.getString(R.string.channel_interval_reminders_name),
+      NotificationManager.IMPORTANCE_HIGH,
+    ).apply {
+      description = context.getString(R.string.channel_interval_reminders_desc)
+      enableVibration(true)
+    }
+
     manager.createNotificationChannel(taskChannel)
     manager.createNotificationChannel(digestChannel)
+    manager.createNotificationChannel(intervalChannel)
   }
 
   fun hasNotificationPermission(context: Context): Boolean {
@@ -59,6 +70,8 @@ object NotificationHelper {
     title: String,
     category: String,
     priorityLabel: String,
+    deadlineMillis: Long? = null,
+    isDailyReminder: Boolean = false,
   ) {
     if (!hasNotificationPermission(context)) return
     ensureChannels(context)
@@ -75,10 +88,28 @@ object NotificationHelper {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
+    val bodyText = if (isDailyReminder) {
+      val deadlineLabel = com.example.viewmodel.TaskMetricsCalculator.formatDueLabel(deadlineMillis)
+      if (deadlineLabel != null) {
+        "$priorityLabel priority · $category · Daily reminder · Deadline: $deadlineLabel"
+      } else {
+        "$priorityLabel priority · $category · Daily reminder"
+      }
+    } else {
+      "$priorityLabel priority · $category · Deadline due now"
+    }
+
+    val notificationId = if (isDailyReminder) {
+      (taskId.hashCode() and 0x3FFFFFFF) + 20000
+    } else {
+      taskId.hashCode() and 0x7FFFFFFF
+    }
+
     val notification = NotificationCompat.Builder(context, CHANNEL_TASK_REMINDERS)
       .setSmallIcon(R.drawable.ic_notification_cadence)
       .setContentTitle(title)
-      .setContentText("$priorityLabel priority · $category due now")
+      .setContentText(bodyText)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setCategory(NotificationCompat.CATEGORY_REMINDER)
       .setAutoCancel(true)
@@ -86,7 +117,7 @@ object NotificationHelper {
       .build()
 
     NotificationManagerCompat.from(context).notify(
-      taskId.hashCode() and 0x7FFFFFFF,
+      notificationId,
       notification,
     )
   }
@@ -134,5 +165,52 @@ object NotificationHelper {
       .build()
 
     NotificationManagerCompat.from(context).notify(9001, notification)
+  }
+
+  fun showIntervalCheckIn(
+    context: Context,
+    pendingCount: Int,
+    highPriorityCount: Int,
+    topTaskTitle: String,
+    isRandomMode: Boolean,
+  ) {
+    if (!hasNotificationPermission(context)) return
+    ensureChannels(context)
+
+    val intent = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+      putExtra(EXTRA_DESTINATION, "TASKS")
+    }
+    val pendingIntent = PendingIntent.getActivity(
+      context,
+      9002,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    val modeLabel = if (isRandomMode) "Random check-in" else "Scheduled check-in"
+    val headline = when {
+      pendingCount <= 0 -> "Focus check-in · No pending tasks today"
+      highPriorityCount > 0 -> "$pendingCount active tasks · $highPriorityCount high priority"
+      else -> "$pendingCount active tasks waiting"
+    }
+    val body = when {
+      pendingCount <= 0 -> "Enjoy the clear slate or plan your next time block."
+      topTaskTitle.isNotBlank() -> "Next up: $topTaskTitle"
+      else -> "Take a quick moment to review today's priorities."
+    }
+
+    val notification = NotificationCompat.Builder(context, CHANNEL_INTERVAL_REMINDERS)
+      .setSmallIcon(R.drawable.ic_notification_cadence)
+      .setContentTitle("Cadence · $modeLabel")
+      .setContentText(headline)
+      .setStyle(NotificationCompat.BigTextStyle().bigText("$headline\n$body"))
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setCategory(NotificationCompat.CATEGORY_REMINDER)
+      .setAutoCancel(true)
+      .setContentIntent(pendingIntent)
+      .build()
+
+    NotificationManagerCompat.from(context).notify(9002, notification)
   }
 }

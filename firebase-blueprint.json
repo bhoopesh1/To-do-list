@@ -28,11 +28,23 @@
         },
         "dueAtMillis": {
           "type": "integer",
-          "description": "Optional UTC epoch milliseconds for due date and time."
+          "description": "Optional UTC epoch milliseconds for task deadline date and time."
         },
         "reminderEnabled": {
           "type": "boolean",
-          "description": "Whether a local due-time push notification is scheduled for this task."
+          "description": "Whether a local deadline push notification is scheduled for this task."
+        },
+        "dailyReminderEnabled": {
+          "type": "boolean",
+          "description": "Whether this task sends recurring daily reminder notifications until completed or its deadline passes."
+        },
+        "dailyReminderHour": {
+          "type": "integer",
+          "description": "Local hour of day (0-23) for the recurring daily reminder."
+        },
+        "dailyReminderMinute": {
+          "type": "integer",
+          "description": "Local minute of hour (0-59) for the recurring daily reminder."
         },
         "completed": {
           "type": "boolean",
@@ -64,6 +76,77 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TimeBlock": {
+      "title": "TimeBlock",
+      "description": "A customizable daily time-blocking entry supporting 5m to 1d blocks and combined 2-block spans.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the owning Google Sign-In user."
+        },
+        "title": {
+          "type": "string",
+          "description": "Block title (1-140 characters)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional notes for the time block (0-1000 characters)."
+        },
+        "dayKey": {
+          "type": "string",
+          "description": "Local date key in YYYY-MM-DD format."
+        },
+        "startMinuteOfDay": {
+          "type": "integer",
+          "description": "Start time in minutes since midnight (0-1439)."
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "description": "Block duration in minutes (5-2880), supporting customizable presets and combined blocks."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["HIGH", "MEDIUM", "LOW"],
+          "description": "Priority color tier for the time block."
+        },
+        "category": {
+          "type": "string",
+          "description": "Category tag (1-40 characters)."
+        },
+        "linkedTaskId": {
+          "type": "string",
+          "description": "Optional linked task ID."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the time block has been completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp submitted via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp submitted via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "notes",
+        "dayKey",
+        "startMinuteOfDay",
+        "durationMinutes",
+        "priority",
+        "category",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -72,6 +155,12 @@
         "$ref": "#/entities/Task"
       },
       "description": "User-scoped tasks subcollection isolated to the owning Google Sign-In UID."
+    },
+    "/users/{userId}/timeBlocks/{blockId}": {
+      "schema": {
+        "$ref": "#/entities/TimeBlock"
+      },
+      "description": "User-scoped daily time blocks subcollection isolated to the owning Google Sign-In UID."
     }
   }
 }

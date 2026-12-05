@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -201,7 +202,7 @@ private fun AuthCopyAndActions(
   )
   Spacer(modifier = Modifier.height(8.dp))
   Text(
-    text = "Calm editorial focus for your daily tasks, priorities, and morning digests—cached offline and synced everywhere.",
+    text = "Crisp daily focus for your tasks, multi-range calendar timelines, priorities, and morning digests—cached offline and synced everywhere.",
     style = MaterialTheme.typography.bodyLarge,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
   )
@@ -257,7 +258,7 @@ private fun AuthCopyAndActions(
     onClick = onContinueAsGuest,
     modifier = Modifier
       .fillMaxWidth()
-      .height(52.dp)
+      .heightIn(min = 52.dp)
       .testTag("guest_sign_in_button"),
     shape = MaterialTheme.shapes.medium,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -271,6 +272,7 @@ private fun AuthCopyAndActions(
     Text(
       text = "Continue as Guest",
       style = MaterialTheme.typography.labelLarge,
+      maxLines = 1,
     )
   }
 

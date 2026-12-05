@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,11 +52,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.auth.GoogleSignInButton
 import com.example.data.model.ThemeMode
 import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.IntervalNotificationMode
+import com.example.ui.components.IntervalNotificationCard
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -75,8 +79,14 @@ fun SettingsScreen(
   onTaskRemindersChange: (Boolean) -> Unit,
   onMorningDigestChange: (Boolean) -> Unit,
   onMorningDigestTimeChange: (Int, Int) -> Unit,
+  onIntervalNotificationsChange: (Boolean) -> Unit,
+  onIntervalModeChange: (IntervalNotificationMode) -> Unit,
+  onSpecifiedIntervalChange: (Int) -> Unit,
+  onRandomIntervalRangeChange: (Int, Int) -> Unit,
+  onIntervalPauseOvernightChange: (Boolean) -> Unit,
   onRequestNotificationPermission: () -> Unit,
   onSendTestNotification: () -> Unit,
+  onSendTestIntervalNotification: () -> Unit,
   onGoogleUpgradeSuccess: () -> Unit,
   onExitGuestMode: () -> Unit,
   onSignOut: () -> Unit,
@@ -145,7 +155,7 @@ fun SettingsScreen(
               ),
               modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}"),
             ) {
-              Text(mode.label)
+              Text(text = mode.label, maxLines = 1)
             }
           }
         }
@@ -181,10 +191,10 @@ fun SettingsScreen(
               Button(
                 onClick = onRequestNotificationPermission,
                 modifier = Modifier
-                  .height(44.dp)
+                  .heightIn(min = 48.dp)
                   .testTag("grant_notifications_button"),
               ) {
-                Text("Enable notifications")
+                Text("Enable notifications", maxLines = 1)
               }
             }
           }
@@ -246,38 +256,91 @@ fun SettingsScreen(
           )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Row(
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
           modifier = Modifier.fillMaxWidth(),
         ) {
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .padding(end = 12.dp),
+          ) {
+            Text(
+              text = "Morning digest time",
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+              text = "Scheduled local delivery time",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
           OutlinedButton(
             onClick = { showDigestTimePicker = true },
             enabled = preferences.morningDigestEnabled,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             modifier = Modifier
-              .weight(1f)
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("digest_time_button"),
             shape = MaterialTheme.shapes.medium,
           ) {
-            Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Digest · $digestTimeLabel")
-          }
-
-          OutlinedButton(
-            onClick = onSendTestNotification,
-            modifier = Modifier
-              .weight(1f)
-              .height(48.dp)
-              .testTag("send_test_notification_button"),
-            shape = MaterialTheme.shapes.medium,
-          ) {
-            Text("Test alert")
+            Icon(
+              imageVector = Icons.Outlined.Schedule,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = digestTimeLabel,
+              maxLines = 1,
+              softWrap = false,
+            )
           }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedButton(
+          onClick = onSendTestNotification,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("send_test_notification_button"),
+          shape = MaterialTheme.shapes.medium,
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.NotificationsActive,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = "Send test alert",
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
       }
+    }
+
+    // Interval Notifications (Random or Specified)
+    item {
+      IntervalNotificationCard(
+        preferences = preferences,
+        hasNotificationPermission = hasNotificationPermission,
+        onIntervalEnabledChange = onIntervalNotificationsChange,
+        onIntervalModeChange = onIntervalModeChange,
+        onSpecifiedIntervalChange = onSpecifiedIntervalChange,
+        onRandomIntervalRangeChange = onRandomIntervalRangeChange,
+        onPauseOvernightChange = onIntervalPauseOvernightChange,
+        onRequestNotificationPermission = onRequestNotificationPermission,
+        onSendTestIntervalNotification = onSendTestIntervalNotification,
+      )
     }
 
     // Cloud Sync & Offline Cache
@@ -333,7 +396,7 @@ fun SettingsScreen(
             onClick = onExitGuestMode,
             modifier = Modifier
               .fillMaxWidth()
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("exit_guest_button"),
             shape = MaterialTheme.shapes.medium,
           ) {
@@ -343,7 +406,11 @@ fun SettingsScreen(
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Return to sign-in screen")
+            Text(
+              text = "Return to sign-in screen",
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         } else {
           Row(
@@ -390,7 +457,7 @@ fun SettingsScreen(
             onClick = { showSignOutConfirm = true },
             modifier = Modifier
               .fillMaxWidth()
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("sign_out_button"),
             shape = MaterialTheme.shapes.medium,
           ) {
@@ -400,7 +467,7 @@ fun SettingsScreen(
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Sign out")
+            Text("Sign out", maxLines = 1)
           }
         }
       }

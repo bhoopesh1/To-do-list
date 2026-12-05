@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.ThemeMode
 import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.IntervalNotificationMode
 import com.example.data.preferences.PreferencesRepository
 import com.example.notifications.NotificationHelper
 import com.example.notifications.ReminderScheduler
@@ -69,6 +70,64 @@ class PreferencesViewModel(
     }
   }
 
+  fun setIntervalNotificationsEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      preferencesRepository.setIntervalNotificationsEnabled(enabled)
+      rescheduleIntervalNotifications()
+    }
+  }
+
+  fun setIntervalNotificationMode(mode: IntervalNotificationMode) {
+    viewModelScope.launch {
+      preferencesRepository.setIntervalNotificationMode(mode)
+      rescheduleIntervalNotifications()
+    }
+  }
+
+  fun setSpecifiedIntervalMinutes(minutes: Int) {
+    viewModelScope.launch {
+      preferencesRepository.setSpecifiedIntervalMinutes(minutes)
+      rescheduleIntervalNotifications()
+    }
+  }
+
+  fun setRandomIntervalRange(minMinutes: Int, maxMinutes: Int) {
+    viewModelScope.launch {
+      preferencesRepository.setRandomIntervalRange(minMinutes, maxMinutes)
+      rescheduleIntervalNotifications()
+    }
+  }
+
+  fun setIntervalPauseOvernight(enabled: Boolean) {
+    viewModelScope.launch {
+      preferencesRepository.setIntervalPauseOvernight(enabled)
+      rescheduleIntervalNotifications()
+    }
+  }
+
+  fun ensureIntervalScheduleUpToDate() {
+    viewModelScope.launch {
+      val current = preferencesRepository.getCurrentPreferences()
+      if (current.intervalNotificationsEnabled &&
+        current.nextIntervalTriggerMillis <= System.currentTimeMillis()
+      ) {
+        val next = ReminderScheduler.scheduleIntervalNotification(appContext, current)
+        preferencesRepository.setNextIntervalTriggerMillis(next)
+      }
+    }
+  }
+
+  private suspend fun rescheduleIntervalNotifications() {
+    val updated = preferencesRepository.getCurrentPreferences()
+    if (updated.intervalNotificationsEnabled) {
+      val nextTrigger = ReminderScheduler.scheduleIntervalNotification(appContext, updated)
+      preferencesRepository.setNextIntervalTriggerMillis(nextTrigger)
+    } else {
+      ReminderScheduler.cancelIntervalNotification(appContext)
+      preferencesRepository.setNextIntervalTriggerMillis(0L)
+    }
+  }
+
   fun sendTestDigestNotification(): Boolean {
     if (!NotificationHelper.hasNotificationPermission(appContext)) return false
     val current = preferences.value
@@ -77,6 +136,19 @@ class PreferencesViewModel(
       pendingCount = current.cachedDigestPendingCount,
       highPriorityCount = current.cachedDigestHighCount,
       topTaskTitle = current.cachedDigestTopTitle,
+    )
+    return true
+  }
+
+  fun sendTestIntervalNotification(): Boolean {
+    if (!NotificationHelper.hasNotificationPermission(appContext)) return false
+    val current = preferences.value
+    NotificationHelper.showIntervalCheckIn(
+      context = appContext,
+      pendingCount = current.cachedDigestPendingCount,
+      highPriorityCount = current.cachedDigestHighCount,
+      topTaskTitle = current.cachedDigestTopTitle,
+      isRandomMode = current.intervalNotificationMode == IntervalNotificationMode.RANDOM,
     )
     return true
   }

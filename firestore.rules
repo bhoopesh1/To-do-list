@@ -47,6 +47,9 @@ service cloud.firestore {
                'category',
                'dueAtMillis',
                'reminderEnabled',
+               'dailyReminderEnabled',
+               'dailyReminderHour',
+               'dailyReminderMinute',
                'completed',
                'completedAtMillis',
                'createdAt',
@@ -67,6 +70,9 @@ service cloud.firestore {
              data.category.size() <= 40 &&
              (!('dueAtMillis' in data) || data.dueAtMillis == null || (data.dueAtMillis is int && data.dueAtMillis >= 0)) &&
              data.reminderEnabled is bool &&
+             (!('dailyReminderEnabled' in data) || data.dailyReminderEnabled is bool) &&
+             (!('dailyReminderHour' in data) || (data.dailyReminderHour is int && data.dailyReminderHour >= 0 && data.dailyReminderHour <= 23)) &&
+             (!('dailyReminderMinute' in data) || (data.dailyReminderMinute is int && data.dailyReminderMinute >= 0 && data.dailyReminderMinute <= 59)) &&
              data.completed is bool &&
              (!('completedAtMillis' in data) || data.completedAtMillis == null || (data.completedAtMillis is int && data.completedAtMillis >= 0)) &&
              data.createdAt is timestamp &&
@@ -100,6 +106,9 @@ service cloud.firestore {
                            'category',
                            'dueAtMillis',
                            'reminderEnabled',
+                           'dailyReminderEnabled',
+                           'dailyReminderHour',
+                           'dailyReminderMinute',
                            'completed',
                            'completedAtMillis',
                            'updatedAt'
@@ -107,6 +116,97 @@ service cloud.firestore {
                        );
 
       allow delete: if isOwner(userId) && isValidId(taskId);
+    }
+
+    function isValidTimeBlock(data, userId) {
+      return data.keys().hasAll([
+               'userId',
+               'title',
+               'notes',
+               'dayKey',
+               'startMinuteOfDay',
+               'durationMinutes',
+               'priority',
+               'category',
+               'completed',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId',
+               'title',
+               'notes',
+               'dayKey',
+               'startMinuteOfDay',
+               'durationMinutes',
+               'priority',
+               'category',
+               'linkedTaskId',
+               'completed',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 140 &&
+             data.notes is string &&
+             data.notes.size() <= 1000 &&
+             data.dayKey is string &&
+             data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.startMinuteOfDay is int &&
+             data.startMinuteOfDay >= 0 &&
+             data.startMinuteOfDay <= 1439 &&
+             data.durationMinutes is int &&
+             data.durationMinutes >= 5 &&
+             data.durationMinutes <= 2880 &&
+             data.priority is string &&
+             data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 40 &&
+             (!('linkedTaskId' in data) || data.linkedTaskId == null || (data.linkedTaskId is string && data.linkedTaskId.size() <= 128)) &&
+             data.completed is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/timeBlocks/{blockId} {
+      allow get: if isOwner(userId) && isValidId(blockId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(blockId) &&
+                       isValidTimeBlock(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(blockId) &&
+                       isValidTimeBlock(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'completed',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title',
+                           'notes',
+                           'dayKey',
+                           'startMinuteOfDay',
+                           'durationMinutes',
+                           'priority',
+                           'category',
+                           'linkedTaskId',
+                           'completed',
+                           'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(blockId);
     }
   }
 }

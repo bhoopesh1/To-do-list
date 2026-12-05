@@ -39,7 +39,20 @@ enum class ThemeMode(val label: String) {
 enum class AppDestination(val label: String) {
   DASHBOARD("Dashboard"),
   TASKS("Tasks"),
+  CALENDAR("Calendar"),
+  TIME_BLOCKS("Blocks"),
   SETTINGS("Settings"),
+}
+
+enum class CalendarRange(val shortLabel: String, val label: String) {
+  ONE_DAY("1D", "1 Day"),
+  THREE_DAYS("3D", "3 Days"),
+  ONE_WEEK("1W", "1 Week"),
+  TWO_WEEKS("2W", "2 Weeks"),
+  ONE_MONTH("1M", "1 Month"),
+  THREE_MONTHS("3M", "3 Months"),
+  SIX_MONTHS("6M", "6 Months"),
+  ONE_YEAR("1Y", "1 Year"),
 }
 
 @Keep
@@ -53,6 +66,9 @@ data class TaskItem(
   val category: String = DEFAULT_CATEGORIES.first(),
   val dueAtMillis: Long? = null,
   val reminderEnabled: Boolean = false,
+  val dailyReminderEnabled: Boolean = false,
+  val dailyReminderHour: Int = 9,
+  val dailyReminderMinute: Int = 0,
   val completed: Boolean = false,
   val completedAtMillis: Long? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,

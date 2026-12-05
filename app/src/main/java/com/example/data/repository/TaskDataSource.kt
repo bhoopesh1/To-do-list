@@ -27,6 +27,9 @@ interface TaskDataSource {
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean = false,
+    dailyReminderHour: Int = 9,
+    dailyReminderMinute: Int = 0,
   ): Result<String>
 
   suspend fun updateTask(
@@ -37,6 +40,9 @@ interface TaskDataSource {
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean = false,
+    dailyReminderHour: Int = 9,
+    dailyReminderMinute: Int = 0,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
   ): Result<Unit>
@@ -59,6 +65,9 @@ class FirestoreTaskDataSource(
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean,
+    dailyReminderHour: Int,
+    dailyReminderMinute: Int,
   ): Result<String> = repository.createTask(
     userId = userId,
     title = title,
@@ -67,6 +76,9 @@ class FirestoreTaskDataSource(
     category = category,
     dueAtMillis = dueAtMillis,
     reminderEnabled = reminderEnabled,
+    dailyReminderEnabled = dailyReminderEnabled,
+    dailyReminderHour = dailyReminderHour,
+    dailyReminderMinute = dailyReminderMinute,
   )
 
   override suspend fun updateTask(
@@ -77,6 +89,9 @@ class FirestoreTaskDataSource(
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean,
+    dailyReminderHour: Int,
+    dailyReminderMinute: Int,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
   ): Result<Unit> = repository.updateTask(
@@ -88,6 +103,9 @@ class FirestoreTaskDataSource(
     category = category,
     dueAtMillis = dueAtMillis,
     reminderEnabled = reminderEnabled,
+    dailyReminderEnabled = dailyReminderEnabled,
+    dailyReminderHour = dailyReminderHour,
+    dailyReminderMinute = dailyReminderMinute,
     completed = completed,
     existingCompletedAtMillis = existingCompletedAtMillis,
   )
@@ -133,10 +151,15 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean,
+    dailyReminderHour: Int,
+    dailyReminderMinute: Int,
   ): Result<String> = runCatching {
     val cleanTitle = title.trim()
     val cleanNotes = notes.trim()
     val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+    val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
+    val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
       "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
     }
@@ -158,6 +181,9 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
       category = cleanCategory,
       dueAtMillis = dueAtMillis,
       reminderEnabled = reminderEnabled && dueAtMillis != null,
+      dailyReminderEnabled = dailyReminderEnabled,
+      dailyReminderHour = safeDailyHour,
+      dailyReminderMinute = safeDailyMinute,
       completed = false,
       completedAtMillis = null,
       createdAt = now,
@@ -180,12 +206,17 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean,
+    dailyReminderHour: Int,
+    dailyReminderMinute: Int,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
   ): Result<Unit> = runCatching {
     val cleanTitle = title.trim()
     val cleanNotes = notes.trim()
     val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+    val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
+    val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
     require(taskId.isNotBlank()) { "Task ID must not be blank." }
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
       "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
@@ -208,6 +239,9 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
             category = cleanCategory,
             dueAtMillis = dueAtMillis,
             reminderEnabled = reminderEnabled && dueAtMillis != null && !completed,
+            dailyReminderEnabled = dailyReminderEnabled,
+            dailyReminderHour = safeDailyHour,
+            dailyReminderMinute = safeDailyMinute,
             completed = completed,
             completedAtMillis = if (completed) existingCompletedAtMillis ?: System.currentTimeMillis() else null,
             updatedAt = now,
@@ -276,6 +310,9 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
                 obj.optLong("dueAtMillis")
               } else null,
               reminderEnabled = obj.optBoolean("reminderEnabled", false),
+              dailyReminderEnabled = obj.optBoolean("dailyReminderEnabled", false),
+              dailyReminderHour = obj.optInt("dailyReminderHour", 9).coerceIn(0, 23),
+              dailyReminderMinute = obj.optInt("dailyReminderMinute", 0).coerceIn(0, 59),
               completed = obj.optBoolean("completed", false),
               completedAtMillis = if (obj.has("completedAtMillis") && !obj.isNull("completedAtMillis")) {
                 obj.optLong("completedAtMillis")
@@ -303,6 +340,9 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
         put("category", task.category)
         if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
         put("reminderEnabled", task.reminderEnabled)
+        put("dailyReminderEnabled", task.dailyReminderEnabled)
+        put("dailyReminderHour", task.dailyReminderHour)
+        put("dailyReminderMinute", task.dailyReminderMinute)
         put("completed", task.completed)
         if (task.completedAtMillis != null) put("completedAtMillis", task.completedAtMillis)
         task.createdAt?.toDate()?.time?.let { put("createdAtMillis", it) }

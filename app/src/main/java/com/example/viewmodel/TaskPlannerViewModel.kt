@@ -36,7 +36,9 @@ class ReminderSyncBridge(
     ReminderScheduler.syncTaskReminders(appContext, tasks, remindersEnabled)
     val now = System.currentTimeMillis()
     val todayEnd = TaskMetricsCalculator.endOfDayMillis(now)
-    val pendingToday = tasks.filter { !it.completed && (it.dueAtMillis == null || it.dueAtMillis <= todayEnd) }
+    val pendingToday = tasks.filter {
+      !it.completed && (it.dailyReminderEnabled || it.dueAtMillis == null || it.dueAtMillis <= todayEnd)
+    }
     val highCount = pendingToday.count { it.priorityTier == TaskPriority.HIGH }
     val topTitle = TaskMetricsCalculator.sortTasks(pendingToday).firstOrNull()?.title.orEmpty()
     preferencesRepository.updateCachedDigestSummary(
@@ -211,6 +213,9 @@ class TaskPlannerViewModel(
     category: String,
     dueAtMillis: Long?,
     reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean = false,
+    dailyReminderHour: Int = 9,
+    dailyReminderMinute: Int = 0,
   ) {
     val cleanTitle = title.trim()
     if (cleanTitle.isEmpty()) {
@@ -227,6 +232,9 @@ class TaskPlannerViewModel(
           category = category,
           dueAtMillis = dueAtMillis,
           reminderEnabled = reminderEnabled,
+          dailyReminderEnabled = dailyReminderEnabled,
+          dailyReminderHour = dailyReminderHour,
+          dailyReminderMinute = dailyReminderMinute,
         ).map { Unit }
       } else {
         dataSource.updateTask(
@@ -237,6 +245,9 @@ class TaskPlannerViewModel(
           category = category,
           dueAtMillis = dueAtMillis,
           reminderEnabled = reminderEnabled,
+          dailyReminderEnabled = dailyReminderEnabled,
+          dailyReminderHour = dailyReminderHour,
+          dailyReminderMinute = dailyReminderMinute,
           completed = editingTask.completed,
           existingCompletedAtMillis = editingTask.completedAtMillis,
         )
@@ -297,6 +308,9 @@ class TaskPlannerViewModel(
         category = task.category,
         dueAtMillis = task.dueAtMillis,
         reminderEnabled = task.reminderEnabled,
+        dailyReminderEnabled = task.dailyReminderEnabled,
+        dailyReminderHour = task.dailyReminderHour,
+        dailyReminderMinute = task.dailyReminderMinute,
       ).onFailure { err ->
         _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to restore task."))
       }
