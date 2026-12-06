@@ -620,8 +620,14 @@ fun TimeBlockEditorSheet(
   }
 }
 
+private val REUSABLE_EDITOR_CALENDAR = object : ThreadLocal<Calendar>() {
+  override fun initialValue(): Calendar = Calendar.getInstance()
+}
+
 private fun currentRoundedMinuteOfDay(): Int {
-  val cal = Calendar.getInstance()
+  val cal = (REUSABLE_EDITOR_CALENDAR.get() ?: Calendar.getInstance()).apply {
+    timeInMillis = System.currentTimeMillis()
+  }
   val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
   return ((minutes / 5) * 5).coerceIn(0, 1435)
 }

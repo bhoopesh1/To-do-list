@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.ThemeMode
@@ -11,9 +12,25 @@ import com.example.notifications.NotificationHelper
 import com.example.notifications.ReminderScheduler
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+@Immutable
+data class TimeBlockPrefs(
+  val slotMinutes: Int = 60,
+  val defaultStartMinute: Int = 540,
+  val dayStartMinute: Int = 0,
+  val dayEndMinute: Int = 1440,
+)
+
+@Immutable
+data class DigestSchedulePrefs(
+  val enabled: Boolean = true,
+  val hour: Int = 8,
+  val minute: Int = 0,
+)
 
 class PreferencesViewModel(
   private val appContext: Context,
@@ -33,6 +50,64 @@ class PreferencesViewModel(
       scope = viewModelScope,
       started = SharingStarted.Eagerly,
       initialValue = AppPreferences(),
+    )
+
+  val themeMode: StateFlow<ThemeMode> = preferences
+    .map { it.themeMode }
+    .distinctUntilChanged()
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = ThemeMode.SYSTEM,
+    )
+
+  val isGuestModeOrNull: StateFlow<Boolean?> = preferencesOrNull
+    .map { it?.isGuestMode }
+    .distinctUntilChanged()
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = null,
+    )
+
+  val timeBlockPrefs: StateFlow<TimeBlockPrefs> = preferences
+    .map {
+      TimeBlockPrefs(
+        slotMinutes = it.timeBlockSlotMinutes,
+        defaultStartMinute = it.timeBlockDefaultStartMinute,
+        dayStartMinute = it.timeBlockDayStartMinute,
+        dayEndMinute = it.timeBlockDayEndMinute,
+      )
+    }
+    .distinctUntilChanged()
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = TimeBlockPrefs(),
+    )
+
+  val digestSchedulePrefs: StateFlow<DigestSchedulePrefs> = preferences
+    .map {
+      DigestSchedulePrefs(
+        enabled = it.morningDigestEnabled,
+        hour = it.morningDigestHour,
+        minute = it.morningDigestMinute,
+      )
+    }
+    .distinctUntilChanged()
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = DigestSchedulePrefs(),
+    )
+
+  val intervalNotificationsEnabled: StateFlow<Boolean> = preferences
+    .map { it.intervalNotificationsEnabled }
+    .distinctUntilChanged()
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = false,
     )
 
   fun setThemeMode(mode: ThemeMode) {

@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -37,10 +38,11 @@ enum class ThemeMode(val label: String) {
 }
 
 enum class AppDestination(val label: String) {
-  DASHBOARD("Dashboard"),
+  DASHBOARD("Home"),
   TASKS("Tasks"),
   CALENDAR("Calendar"),
   TIME_BLOCKS("Blocks"),
+  JOURNAL("Journal"),
   SETTINGS("Settings"),
 }
 
@@ -55,6 +57,7 @@ enum class CalendarRange(val shortLabel: String, val label: String) {
   ONE_YEAR("1Y", "1 Year"),
 }
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class TaskItem(
@@ -85,12 +88,14 @@ data class TaskItem(
   }
 }
 
+@Immutable
 data class DailyCompletionPoint(
   val dayLabel: String,
   val completedCount: Int,
   val isToday: Boolean,
 )
 
+@Immutable
 data class DashboardMetrics(
   val todayTotal: Int = 0,
   val todayCompleted: Int = 0,
@@ -114,8 +119,9 @@ data class DashboardMetrics(
     get() = (todayProgress * 100).toInt()
 }
 
+@Immutable
 sealed interface UiState<out T> {
   data object Loading : UiState<Nothing>
-  data class Success<T>(val data: T) : UiState<T>
-  data class Error(val message: String) : UiState<Nothing>
+  @Immutable data class Success<T>(val data: T) : UiState<T>
+  @Immutable data class Error(val message: String) : UiState<Nothing>
 }

@@ -59,12 +59,11 @@ fun AuthScreen(
 ) {
   var errorMessage by remember { mutableStateOf<String?>(null) }
 
-  val backgroundBrush = Brush.verticalGradient(
-    colors = listOf(
-      MaterialTheme.colorScheme.background,
-      MaterialTheme.colorScheme.surface,
-    ),
-  )
+  val bgColor = MaterialTheme.colorScheme.background
+  val surfaceColor = MaterialTheme.colorScheme.surface
+  val backgroundBrush = remember(bgColor, surfaceColor) {
+    Brush.verticalGradient(colors = listOf(bgColor, surfaceColor))
+  }
 
   BoxWithConstraints(
     modifier = modifier

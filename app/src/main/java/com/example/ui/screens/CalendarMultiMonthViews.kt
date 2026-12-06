@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,8 +21,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Today
@@ -39,7 +36,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +60,10 @@ import java.util.Locale
 private val SUMMARY_DAY_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
   override fun initialValue(): SimpleDateFormat =
     SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
+}
+
+private val REUSABLE_KEY_CALENDAR = object : ThreadLocal<Calendar>() {
+  override fun initialValue(): Calendar = Calendar.getInstance()
 }
 
 @Immutable
@@ -97,7 +101,7 @@ data class CalendarDayKey(
   }
 
   fun toMillis(hour: Int = 9, minute: Int = 0): Long {
-    return Calendar.getInstance().apply {
+    return (REUSABLE_KEY_CALENDAR.get() ?: Calendar.getInstance()).apply {
       set(year, month, dayOfMonth, hour, minute, 0)
       set(Calendar.MILLISECOND, 0)
     }.timeInMillis
@@ -249,7 +253,11 @@ fun MultiMonthOverviewGrid(
       verticalArrangement = Arrangement.spacedBy(10.dp),
       modifier = Modifier.fillMaxSize(),
     ) {
-      item(span = { GridItemSpan(columns) }) {
+      item(
+        key = "selected_day_summary",
+        span = { GridItemSpan(columns) },
+        contentType = "selected_summary",
+      ) {
         SelectedDayQuickSummaryCard(
           selectedDay = selectedDay,
           todayKey = todayKey,
@@ -264,15 +272,23 @@ fun MultiMonthOverviewGrid(
       items(
         items = monthSpecs,
         key = { "${it.year}_${it.month}" },
+        contentType = { "mini_month" },
       ) { spec ->
+        val todayDayInMonth = if (todayKey.year == spec.year && todayKey.month == spec.month) {
+          todayKey.dayOfMonth
+        } else -1
+        val selectedDayInMonth = if (selectedDay.year == spec.year && selectedDay.month == spec.month) {
+          selectedDay.dayOfMonth
+        } else -1
         MiniMonthCard(
           spec = spec,
-          selectedDay = selectedDay,
-          todayKey = todayKey,
+          selectedDayInMonth = selectedDayInMonth,
+          todayDayInMonth = todayDayInMonth,
+          isCurrentMonth = todayDayInMonth > 0,
           tasksIndex = tasksIndex,
           compactDensity = monthCount >= 6,
           onSelectDay = onSelectDay,
-          onOpenMonth = { onOpenMonth(CalendarDayKey(spec.year, spec.month, 1)) },
+          onOpenMonth = onOpenMonth,
         )
       }
     }
@@ -282,13 +298,30 @@ fun MultiMonthOverviewGrid(
 @Composable
 private fun MiniMonthCard(
   spec: MiniMonthSpec,
-  selectedDay: CalendarDayKey,
-  todayKey: CalendarDayKey,
+  selectedDayInMonth: Int,
+  todayDayInMonth: Int,
+  isCurrentMonth: Boolean,
   tasksIndex: CalendarTasksIndex,
   compactDensity: Boolean,
   onSelectDay: (CalendarDayKey) -> Unit,
-  onOpenMonth: () -> Unit,
+  onOpenMonth: (CalendarDayKey) -> Unit,
 ) {
+  val baseLabelStyle = MaterialTheme.typography.labelSmall
+  val cellTextNormal = remember(baseLabelStyle, compactDensity) {
+    baseLabelStyle.copy(
+      fontFamily = JetBrainsMonoFontFamily,
+      fontSize = if (compactDensity) 10.sp else 11.sp,
+      fontWeight = FontWeight.Medium,
+    )
+  }
+  val cellTextBold = remember(baseLabelStyle, compactDensity) {
+    baseLabelStyle.copy(
+      fontFamily = JetBrainsMonoFontFamily,
+      fontSize = if (compactDensity) 10.sp else 11.sp,
+      fontWeight = FontWeight.Bold,
+    )
+  }
+
   Card(
     shape = MaterialTheme.shapes.medium,
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
@@ -305,14 +338,13 @@ private fun MiniMonthCard(
         modifier = Modifier
           .fillMaxWidth()
           .heightIn(min = 48.dp)
-          .clip(MaterialTheme.shapes.small)
-          .clickable(onClick = onOpenMonth)
+          .clickable { onOpenMonth(CalendarDayKey(spec.year, spec.month, 1)) }
           .padding(horizontal = 4.dp),
       ) {
         Text(
           text = spec.title,
           style = MaterialTheme.typography.titleSmall,
-          color = if (spec.year == todayKey.year && spec.month == todayKey.month) {
+          color = if (isCurrentMonth) {
             MaterialTheme.colorScheme.primary
           } else {
             MaterialTheme.colorScheme.onBackground
@@ -331,7 +363,7 @@ private fun MiniMonthCard(
         WEEKDAY_INITIALS.forEach { initial ->
           Text(
             text = initial,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = baseLabelStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             modifier = Modifier.weight(1f),
@@ -356,81 +388,105 @@ private fun MiniMonthCard(
               } else {
                 val cellKey = CalendarDayKey(spec.year, spec.month, dayNum)
                 val summary = tasksIndex.byDay[cellKey]
-                val isToday = cellKey == todayKey
-                val isSelected = cellKey == selectedDay
-                val activeCount = summary?.activeCount ?: 0
-                val hasTasks = summary != null && summary.tasks.isNotEmpty()
-                val highestPriority = summary?.highestActivePriority
-
-                val cellBg = when {
-                  isSelected -> MaterialTheme.colorScheme.primary
-                  isToday -> MaterialTheme.colorScheme.primaryContainer
-                  activeCount >= 3 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                  activeCount in 1..2 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                  hasTasks -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                  else -> androidx.compose.ui.graphics.Color.Transparent
-                }
-                val textColor = when {
-                  isSelected -> MaterialTheme.colorScheme.onPrimary
-                  isToday -> MaterialTheme.colorScheme.onPrimaryContainer
-                  else -> MaterialTheme.colorScheme.onBackground
-                }
-
-                Box(
-                  contentAlignment = Alignment.Center,
-                  modifier = Modifier
-                    .weight(1f)
-                    .height(cellHeight)
-                    .padding(1.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(cellBg)
-                    .then(
-                      if (isToday && !isSelected) {
-                        Modifier.border(
-                          width = 1.dp,
-                          color = MaterialTheme.colorScheme.primary,
-                          shape = RoundedCornerShape(6.dp),
-                        )
-                      } else {
-                        Modifier
-                      },
-                    )
-                    .clickable { onSelectDay(cellKey) },
-                ) {
-                  Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                      text = dayNum.toString(),
-                      style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = if (compactDensity) 10.sp else 11.sp,
-                        fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
-                      ),
-                      color = textColor,
-                      maxLines = 1,
-                    )
-                    if (!compactDensity && highestPriority != null && !isSelected) {
-                      Box(
-                        modifier = Modifier
-                          .size(4.dp)
-                          .clip(CircleShape)
-                          .background(priorityAccentColor(highestPriority)),
-                      )
-                    } else if (!compactDensity && hasTasks && !isSelected) {
-                      Box(
-                        modifier = Modifier
-                          .size(4.dp)
-                          .clip(CircleShape)
-                          .background(MaterialTheme.colorScheme.secondary),
-                      )
-                    }
-                  }
-                }
+                val isToday = todayDayInMonth == dayNum
+                val isSelected = selectedDayInMonth == dayNum
+                MiniMonthDayCell(
+                  cellKey = cellKey,
+                  dayLabel = dayNum.toString(),
+                  isToday = isToday,
+                  isSelected = isSelected,
+                  activeCount = summary?.activeCount ?: 0,
+                  hasTasks = summary != null && summary.tasks.isNotEmpty(),
+                  highestPriority = summary?.highestActivePriority,
+                  compactDensity = compactDensity,
+                  cellHeight = cellHeight,
+                  textStyle = if (isToday || isSelected) cellTextBold else cellTextNormal,
+                  onSelectDay = onSelectDay,
+                  modifier = Modifier.weight(1f),
+                )
               }
             }
           }
         }
       }
     }
+  }
+}
+
+@Composable
+private fun MiniMonthDayCell(
+  cellKey: CalendarDayKey,
+  dayLabel: String,
+  isToday: Boolean,
+  isSelected: Boolean,
+  activeCount: Int,
+  hasTasks: Boolean,
+  highestPriority: TaskPriority?,
+  compactDensity: Boolean,
+  cellHeight: androidx.compose.ui.unit.Dp,
+  textStyle: androidx.compose.ui.text.TextStyle,
+  onSelectDay: (CalendarDayKey) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val primaryColor = MaterialTheme.colorScheme.primary
+  val cellBg = when {
+    isSelected -> primaryColor
+    isToday -> MaterialTheme.colorScheme.primaryContainer
+    activeCount >= 3 -> primaryColor.copy(alpha = 0.22f)
+    activeCount in 1..2 -> primaryColor.copy(alpha = 0.10f)
+    hasTasks -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+    else -> androidx.compose.ui.graphics.Color.Transparent
+  }
+  val textColor = when {
+    isSelected -> MaterialTheme.colorScheme.onPrimary
+    isToday -> MaterialTheme.colorScheme.onPrimaryContainer
+    else -> MaterialTheme.colorScheme.onBackground
+  }
+  val dotColor = when {
+    compactDensity || isSelected -> androidx.compose.ui.graphics.Color.Transparent
+    highestPriority != null -> priorityAccentColor(highestPriority)
+    hasTasks -> MaterialTheme.colorScheme.secondary
+    else -> androidx.compose.ui.graphics.Color.Transparent
+  }
+
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier = modifier
+      .height(cellHeight)
+      .padding(1.dp)
+      .drawBehind {
+        val corner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+        if (cellBg != androidx.compose.ui.graphics.Color.Transparent) {
+          drawRoundRect(color = cellBg, cornerRadius = corner)
+        }
+        if (isToday && !isSelected) {
+          drawRoundRect(
+            color = primaryColor,
+            cornerRadius = corner,
+            style = Stroke(width = 1.dp.toPx()),
+          )
+        }
+        if (dotColor != androidx.compose.ui.graphics.Color.Transparent) {
+          drawCircle(
+            color = dotColor,
+            radius = 2.dp.toPx(),
+            center = Offset(size.width / 2f, size.height - 4.5.dp.toPx()),
+          )
+        }
+      }
+      .clickable { onSelectDay(cellKey) },
+  ) {
+    Text(
+      text = dayLabel,
+      style = textStyle,
+      color = textColor,
+      maxLines = 1,
+      modifier = if (!compactDensity && dotColor != androidx.compose.ui.graphics.Color.Transparent) {
+        Modifier.padding(bottom = 3.dp)
+      } else {
+        Modifier
+      },
+    )
   }
 }
 

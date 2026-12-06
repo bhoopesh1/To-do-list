@@ -55,9 +55,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import coil.compose.AsyncImage
@@ -190,32 +196,32 @@ fun QuickThemeIconButton(
   }
 }
 
+private val BADGE_SHAPE = RoundedCornerShape(8.dp)
+
 @Composable
 fun PriorityBadge(
   priority: TaskPriority,
   modifier: Modifier = Modifier,
 ) {
-  Surface(
-    color = priorityContainerColor(priority),
-    contentColor = priorityOnContainerColor(priority),
-    shape = RoundedCornerShape(8.dp),
-    modifier = modifier,
+  val contentColor = priorityOnContainerColor(priority)
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    modifier = modifier
+      .background(priorityContainerColor(priority), BADGE_SHAPE)
+      .padding(horizontal = 8.dp, vertical = 3.dp),
   ) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-    ) {
-      Icon(
-        imageVector = Icons.Rounded.Flag,
-        contentDescription = null,
-        modifier = Modifier.size(12.dp),
-      )
-      Spacer(modifier = Modifier.width(4.dp))
-      Text(
-        text = priority.label,
-        style = MaterialTheme.typography.labelMedium,
-      )
-    }
+    Icon(
+      imageVector = Icons.Rounded.Flag,
+      contentDescription = null,
+      tint = contentColor,
+      modifier = Modifier.size(12.dp),
+    )
+    Spacer(modifier = Modifier.width(4.dp))
+    Text(
+      text = priority.label,
+      style = MaterialTheme.typography.labelMedium,
+      color = contentColor,
+    )
   }
 }
 
@@ -224,21 +230,17 @@ fun CategoryBadge(
   category: String,
   modifier: Modifier = Modifier,
 ) {
-  Surface(
-    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    shape = RoundedCornerShape(8.dp),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = modifier,
-  ) {
-    Text(
-      text = category,
-      style = MaterialTheme.typography.labelMedium,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-    )
-  }
+  Text(
+    text = category,
+    style = MaterialTheme.typography.labelMedium,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+    modifier = modifier
+      .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), BADGE_SHAPE)
+      .border(1.dp, MaterialTheme.colorScheme.outlineVariant, BADGE_SHAPE)
+      .padding(horizontal = 8.dp, vertical = 3.dp),
+  )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -260,26 +262,35 @@ fun EditorialTaskCard(
     } else null
   }
 
-  val borderColor = if (isSelected) {
+  val haptic = LocalHapticFeedback.current
+  val targetBorderColor = if (isSelected) {
     MaterialTheme.colorScheme.primary
   } else {
     MaterialTheme.colorScheme.outlineVariant
   }
+  val borderColor by animateColorAsState(
+    targetValue = targetBorderColor,
+    animationSpec = tween(durationMillis = 150),
+    label = "taskBorderColor",
+  )
+  val targetContainerColor = if (task.completed) {
+    MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+  } else {
+    MaterialTheme.colorScheme.surfaceContainerLowest
+  }
+  val containerColor by animateColorAsState(
+    targetValue = targetContainerColor,
+    animationSpec = tween(durationMillis = 160),
+    label = "taskContainerColor",
+  )
 
   Card(
+    onClick = onClick,
     modifier = modifier
       .fillMaxWidth()
-      .testTag("task_card_${task.id}")
-      .clip(MaterialTheme.shapes.medium)
-      .clickable(onClick = onClick),
+      .testTag("task_card_${task.id}"),
     shape = MaterialTheme.shapes.medium,
-    colors = CardDefaults.cardColors(
-      containerColor = if (task.completed) {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
-      } else {
-        MaterialTheme.colorScheme.surfaceContainerLowest
-      },
-    ),
+    colors = CardDefaults.cardColors(containerColor = containerColor),
     border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
   ) {
@@ -295,29 +306,27 @@ fun EditorialTaskCard(
           .padding(top = 6.dp)
           .width(3.dp)
           .height(34.dp)
-          .clip(RoundedCornerShape(4.dp))
-          .background(if (task.completed) MaterialTheme.colorScheme.outline else accentColor),
+          .background(
+            color = if (task.completed) MaterialTheme.colorScheme.outline else accentColor,
+            shape = RoundedCornerShape(4.dp),
+          ),
       )
 
-      // Accessible >= 48dp checkbox target
+      // Accessible >= 48dp checkbox target with bouncy spring scale and haptic response
+      val checkProgress by animateFloatAsState(
+        targetValue = if (task.completed) 1f else 0f,
+        animationSpec = tween(durationMillis = 130),
+        label = "checkProgress",
+      )
       val checkScale by animateFloatAsState(
-        targetValue = if (task.completed) 1f else 0.92f,
+        targetValue = if (task.completed) 1f else 0.94f,
         animationSpec = spring(
           dampingRatio = Spring.DampingRatioMediumBouncy,
           stiffness = Spring.StiffnessMedium,
         ),
         label = "checkScale",
       )
-      val checkBg by animateColorAsState(
-        targetValue = if (task.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
-        animationSpec = tween(durationMillis = 120),
-        label = "checkBg",
-      )
-      val checkBorder by animateColorAsState(
-        targetValue = if (task.completed) MaterialTheme.colorScheme.primary else accentColor,
-        animationSpec = tween(durationMillis = 120),
-        label = "checkBorder",
-      )
+      val primaryColor = MaterialTheme.colorScheme.primary
 
       Box(
         contentAlignment = Alignment.Center,
@@ -326,7 +335,10 @@ fun EditorialTaskCard(
           .clip(CircleShape)
           .clickable(
             role = Role.Checkbox,
-            onClick = onToggleComplete,
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              onToggleComplete()
+            },
           )
           .semantics {
             contentDescription = if (task.completed) {
@@ -341,10 +353,25 @@ fun EditorialTaskCard(
           contentAlignment = Alignment.Center,
           modifier = Modifier
             .size(22.dp)
-            .scale(checkScale)
-            .clip(RoundedCornerShape(7.dp))
-            .background(checkBg)
-            .border(width = 2.dp, color = checkBorder, shape = RoundedCornerShape(7.dp)),
+            .graphicsLayer {
+              scaleX = checkScale
+              scaleY = checkScale
+            }
+            .drawBehind {
+              val corner = CornerRadius(7.dp.toPx(), 7.dp.toPx())
+              val border = lerp(accentColor, primaryColor, checkProgress)
+              if (checkProgress > 0.01f) {
+                drawRoundRect(
+                  color = primaryColor.copy(alpha = checkProgress),
+                  cornerRadius = corner,
+                )
+              }
+              drawRoundRect(
+                color = border,
+                cornerRadius = corner,
+                style = Stroke(width = 2.dp.toPx()),
+              )
+            },
         ) {
           if (task.completed) {
             Icon(
@@ -397,27 +424,26 @@ fun EditorialTaskCard(
           CategoryBadge(category = task.category)
 
           if (dailyTimeLabel != null) {
-            Surface(
-              color = MaterialTheme.colorScheme.primaryContainer,
-              contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-              shape = RoundedCornerShape(8.dp),
+            val dailyContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier
+                .background(MaterialTheme.colorScheme.primaryContainer, BADGE_SHAPE)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Outlined.Repeat,
-                  contentDescription = null,
-                  modifier = Modifier.size(12.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                  text = "Daily · $dailyTimeLabel",
-                  style = MaterialTheme.typography.labelMedium,
-                  maxLines = 1,
-                )
-              }
+              Icon(
+                imageVector = Icons.Outlined.Repeat,
+                contentDescription = null,
+                tint = dailyContentColor,
+                modifier = Modifier.size(12.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = "Daily · $dailyTimeLabel",
+                style = MaterialTheme.typography.labelMedium,
+                color = dailyContentColor,
+                maxLines = 1,
+              )
             }
           }
 

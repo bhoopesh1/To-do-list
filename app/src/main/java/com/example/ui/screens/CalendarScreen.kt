@@ -1,6 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -51,7 +51,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,6 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -79,12 +80,14 @@ import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.priorityAccentColor
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.TaskMetricsCalculator
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private val REUSABLE_DAY_CALENDAR = object : ThreadLocal<Calendar>() {
+  override fun initialValue(): Calendar = Calendar.getInstance()
+}
 
 private val FMT_MONTH_YEAR = object : ThreadLocal<SimpleDateFormat>() {
   override fun initialValue() = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
@@ -121,6 +124,10 @@ private val WEEKDAY_SHORT_LABELS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sa
 @Composable
 fun CalendarScreen(
   tasksState: UiState<List<TaskItem>>,
+  todayKey: CalendarDayKey,
+  tasksIndex: CalendarTasksIndex,
+  unscheduledActiveTasks: List<TaskItem>,
+  onRefreshToday: () -> Unit,
   isOnline: Boolean,
   hasPendingWrites: Boolean,
   isGuest: Boolean,
@@ -130,45 +137,13 @@ fun CalendarScreen(
   onNewTaskAt: (Long) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var todayKey by remember { mutableStateOf(dayKeyFromMillis(System.currentTimeMillis())) }
   var selectedRange by rememberSaveable { mutableStateOf(CalendarRange.ONE_MONTH) }
   var selectedDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
   var anchorDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
 
   LifecycleResumeEffect(Unit) {
-    val current = dayKeyFromMillis(System.currentTimeMillis())
-    if (current != todayKey) {
-      val wasOnToday = selectedDay == todayKey && anchorDay == todayKey
-      todayKey = current
-      if (wasOnToday) {
-        selectedDay = current
-        anchorDay = current
-      }
-    }
+    onRefreshToday()
     onPauseOrDispose {}
-  }
-
-  val allTasks = remember(tasksState) {
-    (tasksState as? UiState.Success)?.data.orEmpty()
-  }
-
-  val tasksIndex by produceState(
-    initialValue = CalendarTasksIndex(),
-    allTasks,
-    todayKey,
-  ) {
-    value = withContext(Dispatchers.Default) {
-      buildCalendarTasksIndex(allTasks, todayKey)
-    }
-  }
-
-  val unscheduledActiveTasks by produceState(
-    initialValue = emptyList(),
-    allTasks,
-  ) {
-    value = withContext(Dispatchers.Default) {
-      TaskMetricsCalculator.sortTasks(allTasks.filter { !it.completed && it.dueAtMillis == null })
-    }
   }
 
   fun shiftPeriod(direction: Int) {
@@ -327,14 +302,26 @@ fun CalendarScreen(
       ) {
         CalendarRange.entries.forEach { range ->
           val isSelected = selectedRange == range
+          val pillBg by animateColorAsState(
+            targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLowest,
+            animationSpec = tween(durationMillis = 140),
+            label = "rangeBg",
+          )
+          val pillContent by animateColorAsState(
+            targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            animationSpec = tween(durationMillis = 140),
+            label = "rangeContent",
+          )
+          val pillBorder by animateColorAsState(
+            targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+            animationSpec = tween(durationMillis = 140),
+            label = "rangeBorder",
+          )
           Surface(
-            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLowest,
-            contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = pillBg,
+            contentColor = pillContent,
             shape = MaterialTheme.shapes.small,
-            border = BorderStroke(
-              1.dp,
-              if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-            ),
+            border = BorderStroke(1.dp, pillBorder),
             modifier = Modifier
               .heightIn(min = 40.dp)
               .clip(MaterialTheme.shapes.small)
@@ -391,15 +378,12 @@ fun CalendarScreen(
       }
 
       is UiState.Success -> {
-        Crossfade(
-          targetState = selectedRange,
-          animationSpec = tween(durationMillis = 100),
-          label = "calendarRangeCrossfade",
+        Box(
           modifier = Modifier
             .fillMaxWidth()
             .weight(1f),
-        ) { range ->
-          when (range) {
+        ) {
+          when (selectedRange) {
             CalendarRange.ONE_DAY -> OneDayTimelineView(
               day = selectedDay,
               todayKey = todayKey,
@@ -549,7 +533,7 @@ private fun OneDayTimelineView(
 ) {
   val tasksByHour = remember(dayTasks, day) {
     val map = HashMap<Int, MutableList<TaskItem>>()
-    val cal = Calendar.getInstance()
+    val cal = REUSABLE_DAY_CALENDAR.get() ?: Calendar.getInstance()
     dayTasks.forEach { task ->
       val due = task.dueAtMillis
       val dueKey = due?.let { dayKeyFromMillis(it, cal) }
@@ -569,8 +553,17 @@ private fun OneDayTimelineView(
     map
   }
 
+  val currentHour = remember(day, todayKey) {
+    if (day == todayKey) {
+      val cal = (REUSABLE_DAY_CALENDAR.get() ?: Calendar.getInstance()).apply {
+        timeInMillis = System.currentTimeMillis()
+      }
+      cal.get(Calendar.HOUR_OF_DAY)
+    } else null
+  }
+
   val listState = key(day) {
-    val firstScheduledHour = tasksByHour.keys.minOrNull() ?: 8
+    val firstScheduledHour = tasksByHour.keys.minOrNull() ?: currentHour ?: 8
     val initialIndex = (firstScheduledHour - 1).coerceIn(0, 18)
     rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
   }
@@ -652,10 +645,15 @@ private fun OneDayTimelineView(
         .fillMaxWidth()
         .weight(1f),
     ) {
-      items(24, key = { it }) { hour ->
+      items(
+        count = 24,
+        key = { it },
+        contentType = { hour -> if (tasksByHour[hour].isNullOrEmpty()) "empty_hour" else "filled_hour" },
+      ) { hour ->
         val hourTasks = tasksByHour[hour].orEmpty()
         HourTimelineRow(
           hour = hour,
+          isCurrentHour = currentHour == hour,
           tasks = hourTasks,
           onSlotClick = { onAddTaskAtHour(hour) },
           onToggleTaskComplete = onToggleTaskComplete,
@@ -670,6 +668,7 @@ private fun OneDayTimelineView(
 @Composable
 private fun HourTimelineRow(
   hour: Int,
+  isCurrentHour: Boolean,
   tasks: List<TaskItem>,
   onSlotClick: () -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
@@ -693,18 +692,33 @@ private fun HourTimelineRow(
       .clickable(onClick = onSlotClick)
       .padding(vertical = 4.dp),
   ) {
-    Text(
-      text = hourLabel,
-      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-      textAlign = TextAlign.End,
+    Column(
+      horizontalAlignment = Alignment.End,
       modifier = Modifier
         .width(52.dp)
         .padding(top = 6.dp, end = 10.dp),
-    )
+    ) {
+      Text(
+        text = hourLabel,
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+        color = if (isCurrentHour) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = if (isCurrentHour) FontWeight.Bold else FontWeight.Medium,
+        textAlign = TextAlign.End,
+      )
+      if (isCurrentHour) {
+        Text(
+          text = "NOW",
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.Bold,
+        )
+      }
+    }
 
     Column(modifier = Modifier.weight(1f)) {
-      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      HorizontalDivider(
+        color = if (isCurrentHour) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+      )
       if (tasks.isEmpty()) {
         Box(
           contentAlignment = Alignment.CenterStart,
@@ -837,12 +851,14 @@ private fun MultiDayColumnsView(
               )
             } else {
               dayTasks.forEach { task ->
-                CompactSchedulePill(
-                  task = task,
-                  showTime = true,
-                  onToggleComplete = { onToggleTaskComplete(task) },
-                  onClick = { onEditTask(task) },
-                )
+                key(task.id) {
+                  CompactSchedulePill(
+                    task = task,
+                    showTime = true,
+                    onToggleComplete = { onToggleTaskComplete(task) },
+                    onClick = { onEditTask(task) },
+                  )
+                }
               }
             }
           }
@@ -903,14 +919,13 @@ private fun OneWeekCalendarView(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
           weekDays.forEachIndexed { idx, day ->
-            val dayTasks = tasksIndex.tasksFor(day)
             CalendarGridDayCell(
               day = day,
               weekdayLabel = WEEKDAY_SHORT_LABELS[idx],
               isCurrentMonth = true,
               isToday = day == todayKey,
               isSelected = day == selectedDay,
-              dayTasks = dayTasks,
+              daySummary = tasksIndex.byDay[day],
               onClick = { onSelectDay(day) },
               modifier = Modifier.weight(1f),
             )
@@ -1076,7 +1091,7 @@ private fun CalendarRowsBlock(
             isCurrentMonth = currentMonth == null || day.month == currentMonth,
             isToday = day == todayKey,
             isSelected = day == selectedDay,
-            dayTasks = tasksIndex.tasksFor(day),
+            daySummary = tasksIndex.byDay[day],
             onClick = { onSelectDay(day) },
             modifier = Modifier.weight(1f),
           )
@@ -1093,7 +1108,7 @@ private fun CalendarGridDayCell(
   isCurrentMonth: Boolean,
   isToday: Boolean,
   isSelected: Boolean,
-  dayTasks: List<TaskItem>,
+  daySummary: CalendarDaySummary?,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -1108,14 +1123,14 @@ private fun CalendarGridDayCell(
     isCurrentMonth -> MaterialTheme.colorScheme.onBackground
     else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
   }
+  val dayTasks = daySummary?.tasks.orEmpty()
 
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.Center,
     modifier = modifier
       .heightIn(min = 48.dp)
-      .clip(MaterialTheme.shapes.small)
-      .background(bg)
+      .background(bg, MaterialTheme.shapes.small)
       .then(
         if (isToday && !isSelected) {
           Modifier.border(1.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small)
@@ -1162,8 +1177,7 @@ private fun CalendarGridDayCell(
           Box(
             modifier = Modifier
               .size(5.dp)
-              .clip(CircleShape)
-              .background(dotColor),
+              .background(dotColor, CircleShape),
           )
         }
       }
@@ -1247,7 +1261,11 @@ private fun SelectedDayAgendaPane(
           .fillMaxWidth()
           .weight(1f),
       ) {
-        items(dayTasks, key = { it.id }) { task ->
+        items(
+          items = dayTasks,
+          key = { it.id },
+          contentType = { "task_card" },
+        ) { task ->
           EditorialTaskCard(
             task = task,
             onToggleComplete = { onToggleTaskComplete(task) },
@@ -1268,6 +1286,7 @@ private fun CompactSchedulePill(
   onToggleComplete: () -> Unit,
   onClick: () -> Unit,
 ) {
+  val haptic = LocalHapticFeedback.current
   val accent = priorityAccentColor(task.priorityTier)
   val timeText = remember(task.dueAtMillis, showTime) {
     if (!showTime || task.dueAtMillis == null) null
@@ -1278,6 +1297,7 @@ private fun CompactSchedulePill(
   }
 
   Surface(
+    onClick = onClick,
     color = if (task.completed) {
       MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
     } else {
@@ -1285,10 +1305,7 @@ private fun CompactSchedulePill(
     },
     shape = RoundedCornerShape(8.dp),
     border = BorderStroke(1.dp, accent.copy(alpha = if (task.completed) 0.25f else 0.55f)),
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(8.dp))
-      .clickable(onClick = onClick),
+    modifier = Modifier.fillMaxWidth(),
   ) {
     Row(
       verticalAlignment = Alignment.CenterVertically,
@@ -1305,7 +1322,10 @@ private fun CompactSchedulePill(
             if (task.completed) MaterialTheme.colorScheme.primary else accent,
             RoundedCornerShape(6.dp),
           )
-          .clickable(role = Role.Checkbox, onClick = onToggleComplete),
+          .clickable(role = Role.Checkbox) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onToggleComplete()
+          },
       ) {
         if (task.completed) {
           Icon(
@@ -1345,7 +1365,7 @@ private fun CompactSchedulePill(
   }
 }
 
-private fun buildCalendarTasksIndex(
+internal fun buildCalendarTasksIndex(
   allTasks: List<TaskItem>,
   todayKey: CalendarDayKey,
 ): CalendarTasksIndex {

@@ -63,9 +63,7 @@ import com.example.data.model.ThemeMode
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.IntervalNotificationMode
 import com.example.ui.components.IntervalNotificationCard
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
+import com.example.viewmodel.TaskMetricsCalculator
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,11 +98,10 @@ fun SettingsScreen(
   var authUpgradeError by remember { mutableStateOf<String?>(null) }
 
   val digestTimeLabel = remember(preferences.morningDigestHour, preferences.morningDigestMinute) {
-    val cal = Calendar.getInstance().apply {
-      set(Calendar.HOUR_OF_DAY, preferences.morningDigestHour)
-      set(Calendar.MINUTE, preferences.morningDigestMinute)
-    }
-    SimpleDateFormat("h:mm a", Locale.getDefault()).format(cal.time)
+    TaskMetricsCalculator.formatTimeOfDay(
+      preferences.morningDigestHour,
+      preferences.morningDigestMinute,
+    )
   }
 
   LazyColumn(
@@ -115,7 +112,7 @@ fun SettingsScreen(
       .fillMaxSize()
       .testTag("settings_screen"),
   ) {
-    item {
+    item(key = "settings_header", contentType = "header") {
       Column(
         modifier = Modifier
           .widthIn(max = 640.dp)
@@ -136,7 +133,7 @@ fun SettingsScreen(
     }
 
     // Appearance & Dark Mode Accessibility
-    item {
+    item(key = "settings_appearance", contentType = "section_card") {
       SettingsSectionCard(
         title = "Appearance & Accessibility",
         icon = Icons.Outlined.DarkMode,
@@ -166,7 +163,7 @@ fun SettingsScreen(
     }
 
     // Notifications & Morning Digest
-    item {
+    item(key = "settings_notifications", contentType = "section_card") {
       SettingsSectionCard(
         title = "Push Notifications & Morning Digest",
         icon = if (hasNotificationPermission) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
@@ -332,7 +329,7 @@ fun SettingsScreen(
     }
 
     // Interval Notifications (Random or Specified)
-    item {
+    item(key = "settings_interval", contentType = "interval_card") {
       IntervalNotificationCard(
         preferences = preferences,
         hasNotificationPermission = hasNotificationPermission,
@@ -347,7 +344,7 @@ fun SettingsScreen(
     }
 
     // Cloud Sync & Offline Cache
-    item {
+    item(key = "settings_sync", contentType = "section_card") {
       SettingsSectionCard(
         title = "Offline Storage & Sync",
         icon = if (isGuest || !isOnline) Icons.Outlined.CloudOff else Icons.Outlined.CloudDone,
@@ -367,7 +364,7 @@ fun SettingsScreen(
     }
 
     // Account Card (Guest upgrade or Google Account)
-    item {
+    item(key = "settings_account", contentType = "section_card") {
       SettingsSectionCard(
         title = if (isGuest) "Guest Session" else "Synced Account",
         icon = Icons.Rounded.AccountCircle,
@@ -476,7 +473,7 @@ fun SettingsScreen(
       }
     }
 
-    item { Spacer(modifier = Modifier.height(64.dp)) }
+    item(key = "settings_bottom_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(64.dp)) }
   }
 
   if (showDigestTimePicker) {

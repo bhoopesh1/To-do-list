@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -31,17 +33,20 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,9 +55,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
@@ -78,6 +90,8 @@ fun TasksScreen(
   isOnline: Boolean,
   hasPendingWrites: Boolean,
   isGuest: Boolean = false,
+  scopeCounts: Map<TaskFilterScope, Int> = emptyMap(),
+  onQuickAddTask: ((String) -> Unit)? = null,
   onFilterScopeChange: (TaskFilterScope) -> Unit,
   onTogglePriority: (TaskPriority?) -> Unit,
   onToggleCategory: (String?) -> Unit,
@@ -154,7 +168,7 @@ fun TasksScreen(
 
           Spacer(modifier = Modifier.height(10.dp))
 
-          // Scope Tabs
+          // Scope Tabs with live task counts
           Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -163,10 +177,12 @@ fun TasksScreen(
           ) {
             TaskFilterScope.entries.forEach { scope ->
               val selected = filterScope == scope
+              val count = scopeCounts[scope] ?: 0
+              val chipLabel = if (count > 0) "${scope.label} · $count" else scope.label
               FilterChip(
                 selected = selected,
                 onClick = { onFilterScopeChange(scope) },
-                label = { Text(scope.label) },
+                label = { Text(chipLabel, maxLines = 1) },
                 colors = FilterChipDefaults.filterChipColors(
                   selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                   selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -211,6 +227,14 @@ fun TasksScreen(
                 Text("Reset")
               }
             }
+          }
+
+          if (onQuickAddTask != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            QuickAddTaskBar(
+              targetScope = filterScope,
+              onSubmit = onQuickAddTask,
+            )
           }
         }
 
@@ -273,7 +297,11 @@ fun TasksScreen(
                   .weight(1f)
                   .testTag("tasks_lazy_column"),
               ) {
-                items(filteredTasks, key = { it.id }) { task ->
+                items(
+                  items = filteredTasks,
+                  key = { it.id },
+                  contentType = { "task_card" },
+                ) { task ->
                   EditorialTaskCard(
                     task = task,
                     isSelected = isExpandedListDetail && selectedTask?.id == task.id,
@@ -351,8 +379,8 @@ private fun TaskDetailPane(
   onDelete: () -> Unit,
   onClose: () -> Unit,
 ) {
-  val dueLabel = TaskMetricsCalculator.formatDueLabel(task.dueAtMillis)
-  val isOverdue = TaskMetricsCalculator.isOverdue(task)
+  val dueLabel = remember(task.dueAtMillis) { TaskMetricsCalculator.formatDueLabel(task.dueAtMillis) }
+  val isOverdue = remember(task.completed, task.dueAtMillis) { TaskMetricsCalculator.isOverdue(task) }
 
   Column(
     modifier = Modifier
@@ -523,6 +551,66 @@ private fun TaskDetailPane(
         Spacer(modifier = Modifier.width(6.dp))
         Text("Delete", maxLines = 1)
       }
+    }
+  }
+}
+
+@Composable
+private fun QuickAddTaskBar(
+  targetScope: TaskFilterScope,
+  onSubmit: (String) -> Unit,
+) {
+  var draft by remember { mutableStateOf("") }
+  val haptic = LocalHapticFeedback.current
+  val canSubmit = draft.isNotBlank()
+
+  val submit = {
+    val trimmed = draft.trim()
+    if (trimmed.isNotEmpty()) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+      onSubmit(trimmed)
+      draft = ""
+    }
+  }
+
+  val hint = if (targetScope == TaskFilterScope.UPCOMING) {
+    "Quick add for tomorrow..."
+  } else {
+    "Quick add a task..."
+  }
+
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    OutlinedTextField(
+      value = draft,
+      onValueChange = { if (it.length <= TaskItem.MAX_TITLE_LENGTH) draft = it },
+      placeholder = { Text(hint) },
+      singleLine = true,
+      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+      keyboardActions = KeyboardActions(onDone = { submit() }),
+      shape = MaterialTheme.shapes.medium,
+      modifier = Modifier
+        .weight(1f)
+        .testTag("quick_add_task_input"),
+    )
+    FilledIconButton(
+      onClick = submit,
+      enabled = canSubmit,
+      colors = IconButtonDefaults.filledIconButtonColors(
+        containerColor = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+      ),
+      modifier = Modifier
+        .size(48.dp)
+        .testTag("quick_add_submit_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Add,
+        contentDescription = "Quick add task",
+      )
     }
   }
 }

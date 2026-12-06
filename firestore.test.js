@@ -268,3 +268,124 @@ test("TimeBlocks: owner can create, combine/update, list, and delete; rejects in
     aliceBlocks.doc("block_bad_day").set(validTimeBlockPayload(ALICE_UID, { dayKey: "12/05/2026" }))
   );
 });
+
+function validJournalPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    dayKey: "2026-12-05",
+    title: "Quiet focus and a clear evening",
+    content: "Wrapped up the sprint without rushing and took a long walk before sunset.",
+    mood: "CALM",
+    energyLevel: 4,
+    gratitude: "Morning coffee, supportive teammate, cool breeze",
+    promptQuestion: "What gave you the most energy today?",
+    promptAnswer: "Starting the hardest work before checking messages.",
+    tags: ["Focus", "Gratitude"],
+    pinned: false,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("JournalEntries: owner can create, list, pin, edit, and delete; rejects invalid fields, ghost keys, and cross-user access", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceJournal = aliceDb.collection(`users/${ALICE_UID}/journalEntries`);
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/journalEntries`).get());
+  await assertFails(
+    unauthDb
+      .collection(`users/${ALICE_UID}/journalEntries`)
+      .doc("entry_unauth")
+      .set(validJournalPayload(ALICE_UID))
+  );
+
+  // Create valid journal entry
+  await assertSucceeds(
+    aliceJournal.doc("entry_1").set(validJournalPayload(ALICE_UID))
+  );
+
+  // List subcollection
+  await assertSucceeds(aliceJournal.get());
+
+  // Toggle pin partial update
+  await assertSucceeds(
+    aliceJournal.doc("entry_1").update({
+      pinned: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Edit content, mood, energyLevel, tags
+  await assertSucceeds(
+    aliceJournal.doc("entry_1").update({
+      title: "Clear evening & deep gratitude",
+      mood: "RADIANT",
+      energyLevel: 5,
+      tags: ["Focus", "Milestone"],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Cross-user denied
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/journalEntries`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/journalEntries`).doc("entry_1").get());
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/journalEntries`).doc("entry_1").update({
+      pinned: false,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/journalEntries`).doc("entry_1").delete());
+
+  // Rejects @DocumentId id key and ghost field
+  await assertFails(
+    aliceJournal.doc("entry_bad_id").set(validJournalPayload(ALICE_UID, { id: "entry_bad_id" }))
+  );
+  await assertFails(
+    aliceJournal.doc("entry_ghost").set(validJournalPayload(ALICE_UID, { extraFlag: true }))
+  );
+
+  // Rejects invalid mood, energyLevel out of bounds, invalid dayKey, blank title, oversized tags
+  await assertFails(
+    aliceJournal.doc("entry_bad_mood").set(validJournalPayload(ALICE_UID, { mood: "ECSTATIC" }))
+  );
+  await assertFails(
+    aliceJournal.doc("entry_bad_energy").set(validJournalPayload(ALICE_UID, { energyLevel: 6 }))
+  );
+  await assertFails(
+    aliceJournal.doc("entry_bad_day").set(validJournalPayload(ALICE_UID, { dayKey: "2026/12/05" }))
+  );
+  await assertFails(
+    aliceJournal.doc("entry_blank_title").set(validJournalPayload(ALICE_UID, { title: "" }))
+  );
+  await assertFails(
+    aliceJournal.doc("entry_too_many_tags").set(
+      validJournalPayload(ALICE_UID, {
+        tags: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
+      })
+    )
+  );
+
+  // Rejects mutating immutable createdAt or userId
+  await assertFails(
+    aliceJournal.doc("entry_1").update({
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    aliceJournal.doc("entry_1").update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(aliceJournal.doc("entry_1").delete());
+});
+

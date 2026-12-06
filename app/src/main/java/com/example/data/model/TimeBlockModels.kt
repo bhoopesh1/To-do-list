@@ -1,13 +1,16 @@
 package com.example.data.model
 
 import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class TimeBlockDuration(
   val minutes: Int,
@@ -43,6 +46,7 @@ enum class TimeBlockDuration(
   }
 }
 
+@Immutable
 @Keep
 @IgnoreExtraProperties
 data class TimeBlockItem(
@@ -85,28 +89,43 @@ object TimeBlockFormatters {
   private val timeFormatter = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
   }
+  private val reusableCalendar = object : ThreadLocal<Calendar>() {
+    override fun initialValue(): Calendar = Calendar.getInstance()
+  }
+  private val minuteLabelCache = ConcurrentHashMap<Long, String>(384)
 
   fun dayKeyForMillis(millis: Long = System.currentTimeMillis()): String {
     val fmt = dayKeyFormatter.get() ?: SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    return fmt.format(java.util.Date(millis))
+    return fmt.format(Date(millis))
   }
 
   fun dayKeyFor(year: Int, month: Int, dayOfMonth: Int): String {
-    return String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth)
+    return buildString(10) {
+      append(year)
+      append('-')
+      val m = month + 1
+      if (m < 10) append('0')
+      append(m)
+      append('-')
+      if (dayOfMonth < 10) append('0')
+      append(dayOfMonth)
+    }
   }
 
   fun parseDayKey(dayKey: String): Triple<Int, Int, Int>? {
-    val parts = dayKey.split("-")
-    if (parts.size != 3) return null
-    val y = parts[0].toIntOrNull() ?: return null
-    val m = parts[1].toIntOrNull()?.minus(1) ?: return null
-    val d = parts[2].toIntOrNull() ?: return null
+    if (dayKey.length < 8) return null
+    val firstDash = dayKey.indexOf('-')
+    val secondDash = if (firstDash >= 0) dayKey.indexOf('-', firstDash + 1) else -1
+    if (firstDash <= 0 || secondDash <= firstDash + 1) return null
+    val y = dayKey.substring(0, firstDash).toIntOrNull() ?: return null
+    val m = dayKey.substring(firstDash + 1, secondDash).toIntOrNull()?.minus(1) ?: return null
+    val d = dayKey.substring(secondDash + 1).toIntOrNull() ?: return null
     return Triple(y, m, d)
   }
 
   fun shiftDayKey(dayKey: String, deltaDays: Int): String {
     val parsed = parseDayKey(dayKey) ?: return dayKeyForMillis()
-    val cal = Calendar.getInstance().apply {
+    val cal = (reusableCalendar.get() ?: Calendar.getInstance()).apply {
       set(parsed.first, parsed.second, parsed.third, 12, 0, 0)
       set(Calendar.MILLISECOND, 0)
       add(Calendar.DAY_OF_YEAR, deltaDays)
@@ -120,7 +139,7 @@ object TimeBlockFormatters {
 
   fun formatDayTitle(dayKey: String, todayKey: String = dayKeyForMillis()): String {
     val parsed = parseDayKey(dayKey) ?: return dayKey
-    val cal = Calendar.getInstance().apply {
+    val cal = (reusableCalendar.get() ?: Calendar.getInstance()).apply {
       set(parsed.first, parsed.second, parsed.third, 12, 0, 0)
       set(Calendar.MILLISECOND, 0)
     }
@@ -131,13 +150,33 @@ object TimeBlockFormatters {
 
   fun formatMinuteOfDay(minuteOfDay: Int): String {
     val normalized = ((minuteOfDay % 1440) + 1440) % 1440
-    val cal = Calendar.getInstance().apply {
-      set(Calendar.HOUR_OF_DAY, normalized / 60)
-      set(Calendar.MINUTE, normalized % 60)
-      set(Calendar.SECOND, 0)
+    val locale = Locale.getDefault()
+    val cacheKey = (locale.toLanguageTag().hashCode().toLong() shl 16) or normalized.toLong()
+    minuteLabelCache[cacheKey]?.let { return it }
+
+    val formatted = if (locale.language == Locale.ENGLISH.language) {
+      val h24 = normalized / 60
+      val m = normalized % 60
+      val amPm = if (h24 < 12) "AM" else "PM"
+      val h12 = when {
+        h24 == 0 -> 12
+        h24 > 12 -> h24 - 12
+        else -> h24
+      }
+      if (m < 10) "$h12:0$m $amPm" else "$h12:$m $amPm"
+    } else {
+      val cal = (reusableCalendar.get() ?: Calendar.getInstance()).apply {
+        set(Calendar.HOUR_OF_DAY, normalized / 60)
+        set(Calendar.MINUTE, normalized % 60)
+        set(Calendar.SECOND, 0)
+      }
+      val fmt = timeFormatter.get() ?: SimpleDateFormat("h:mm a", locale)
+      fmt.format(cal.time)
     }
-    val fmt = timeFormatter.get() ?: SimpleDateFormat("h:mm a", Locale.getDefault())
-    return fmt.format(cal.time)
+    if (minuteLabelCache.size < 2880) {
+      minuteLabelCache.putIfAbsent(cacheKey, formatted)
+    }
+    return formatted
   }
 
   fun formatRange(startMinuteOfDay: Int, durationMinutes: Int): String {

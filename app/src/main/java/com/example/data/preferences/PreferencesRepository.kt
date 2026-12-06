@@ -1,6 +1,7 @@
 package com.example.data.preferences
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -31,6 +32,7 @@ enum class IntervalNotificationMode(val label: String) {
   }
 }
 
+@Immutable
 data class AppPreferences(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val taskRemindersEnabled: Boolean = true,

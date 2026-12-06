@@ -1,0 +1,385 @@
+package com.example.data.repository
+
+import android.content.Context
+import com.example.data.model.JournalEntryItem
+import com.example.data.model.JournalMood
+import com.google.firebase.Timestamp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Date
+import java.util.UUID
+
+interface JournalDataSource {
+  fun observeJournalEntries(): Flow<SyncedJournalSnapshot>
+
+  suspend fun createJournalEntry(
+    dayKey: String,
+    title: String,
+    content: String,
+    mood: JournalMood,
+    energyLevel: Int,
+    gratitude: String,
+    promptQuestion: String,
+    promptAnswer: String,
+    tags: List<String>,
+    pinned: Boolean,
+  ): Result<String>
+
+  suspend fun updateJournalEntry(
+    entryId: String,
+    dayKey: String,
+    title: String,
+    content: String,
+    mood: JournalMood,
+    energyLevel: Int,
+    gratitude: String,
+    promptQuestion: String,
+    promptAnswer: String,
+    tags: List<String>,
+    pinned: Boolean,
+  ): Result<Unit>
+
+  suspend fun togglePinned(entryId: String, pinned: Boolean): Result<Unit>
+
+  suspend fun deleteJournalEntry(entryId: String): Result<Unit>
+}
+
+class FirestoreJournalDataSource(
+  private val userId: String,
+  private val repository: JournalRepository,
+) : JournalDataSource {
+  override fun observeJournalEntries(): Flow<SyncedJournalSnapshot> =
+    repository.observeJournalEntries(userId)
+
+  override suspend fun createJournalEntry(
+    dayKey: String,
+    title: String,
+    content: String,
+    mood: JournalMood,
+    energyLevel: Int,
+    gratitude: String,
+    promptQuestion: String,
+    promptAnswer: String,
+    tags: List<String>,
+    pinned: Boolean,
+  ): Result<String> = repository.createJournalEntry(
+    userId = userId,
+    dayKey = dayKey,
+    title = title,
+    content = content,
+    mood = mood,
+    energyLevel = energyLevel,
+    gratitude = gratitude,
+    promptQuestion = promptQuestion,
+    promptAnswer = promptAnswer,
+    tags = tags,
+    pinned = pinned,
+  )
+
+  override suspend fun updateJournalEntry(
+    entryId: String,
+    dayKey: String,
+    title: String,
+    content: String,
+    mood: JournalMood,
+    energyLevel: Int,
+    gratitude: String,
+    promptQuestion: String,
+    promptAnswer: String,
+    tags: List<String>,
+    pinned: Boolean,
+  ): Result<Unit> = repository.updateJournalEntry(
+    userId = userId,
+    entryId = entryId,
+    dayKey = dayKey,
+    title = title,
+    content = content,
+    mood = mood,
+    energyLevel = energyLevel,
+    gratitude = gratitude,
+    promptQuestion = promptQuestion,
+    promptAnswer = promptAnswer,
+    tags = tags,
+    pinned = pinned,
+  )
+
+  override suspend fun togglePinned(entryId: String, pinned: Boolean): Result<Unit> =
+    repository.togglePinned(userId = userId, entryId = entryId, pinned = pinned)
+
+  override suspend fun deleteJournalEntry(entryId: String): Result<Unit> =
+    repository.deleteJournalEntry(userId = userId, entryId = entryId)
+}
+
+private class SharedGuestJournalStore(private val storageFile: File) {
+  val mutex = Mutex()
+  val entriesState = MutableStateFlow<List<JournalEntryItem>>(emptyList())
+  @Volatile private var loaded = false
+
+  suspend fun ensureLoaded(): List<JournalEntryItem> {
+    if (loaded) return entriesState.value
+    return mutex.withLock {
+      if (!loaded) {
+        entriesState.value = withContext(Dispatchers.IO) { readEntriesSync() }
+        loaded = true
+      }
+      entriesState.value
+    }
+  }
+
+  suspend fun readFresh(): List<JournalEntryItem> = mutex.withLock {
+    val fresh = withContext(Dispatchers.IO) { readEntriesSync() }
+    entriesState.value = fresh
+    loaded = true
+    fresh
+  }
+
+  suspend fun clearAll() {
+    mutex.withLock {
+      withContext(Dispatchers.IO) {
+        if (storageFile.exists()) storageFile.delete()
+      }
+      entriesState.value = emptyList()
+      loaded = true
+    }
+  }
+
+  suspend fun mutate(transform: (List<JournalEntryItem>) -> List<JournalEntryItem>) {
+    mutex.withLock {
+      if (!loaded) {
+        entriesState.value = withContext(Dispatchers.IO) { readEntriesSync() }
+        loaded = true
+      }
+      val updated = transform(entriesState.value)
+      withContext(Dispatchers.IO) { writeEntriesSync(updated) }
+      entriesState.value = updated
+    }
+  }
+
+  private fun readEntriesSync(): List<JournalEntryItem> {
+    if (!storageFile.exists()) return emptyList()
+    return try {
+      val raw = storageFile.readText()
+      if (raw.isBlank()) return emptyList()
+      val array = JSONArray(raw)
+      buildList {
+        for (i in 0 until array.length()) {
+          val obj = array.optJSONObject(i) ?: continue
+          val tagsArray = obj.optJSONArray("tags")
+          val tags = buildList {
+            if (tagsArray != null) {
+              for (t in 0 until tagsArray.length()) {
+                val tag = tagsArray.optString(t).trim()
+                if (tag.isNotEmpty()) add(tag)
+              }
+            }
+          }
+          val createdMillis = if (obj.has("createdAtMillis") && !obj.isNull("createdAtMillis")) {
+            obj.optLong("createdAtMillis")
+          } else null
+          val updatedMillis = if (obj.has("updatedAtMillis") && !obj.isNull("updatedAtMillis")) {
+            obj.optLong("updatedAtMillis")
+          } else null
+          add(
+            JournalEntryItem(
+              id = obj.optString("id"),
+              userId = obj.optString("userId", GUEST_USER_ID),
+              dayKey = obj.optString("dayKey"),
+              title = obj.optString("title"),
+              content = obj.optString("content"),
+              mood = obj.optString("mood", JournalMood.CALM.name),
+              energyLevel = obj.optInt("energyLevel", 3).coerceIn(1, 5),
+              gratitude = obj.optString("gratitude"),
+              promptQuestion = obj.optString("promptQuestion"),
+              promptAnswer = obj.optString("promptAnswer"),
+              tags = tags,
+              pinned = obj.optBoolean("pinned", false),
+              createdAt = createdMillis?.let { Timestamp(Date(it)) },
+              updatedAt = updatedMillis?.let { Timestamp(Date(it)) },
+            )
+          )
+        }
+      }
+    } catch (_: Exception) {
+      emptyList()
+    }
+  }
+
+  private fun writeEntriesSync(entries: List<JournalEntryItem>) {
+    val array = JSONArray()
+    entries.forEach { entry ->
+      val obj = JSONObject().apply {
+        put("id", entry.id)
+        put("userId", entry.userId)
+        put("dayKey", entry.dayKey)
+        put("title", entry.title)
+        put("content", entry.content)
+        put("mood", entry.mood)
+        put("energyLevel", entry.energyLevel)
+        put("gratitude", entry.gratitude)
+        put("promptQuestion", entry.promptQuestion)
+        put("promptAnswer", entry.promptAnswer)
+        put("tags", JSONArray(entry.tags))
+        put("pinned", entry.pinned)
+        entry.createdAt?.toDate()?.time?.let { put("createdAtMillis", it) }
+        entry.updatedAt?.toDate()?.time?.let { put("updatedAtMillis", it) }
+      }
+      array.put(obj)
+    }
+    storageFile.parentFile?.mkdirs()
+    val tmpFile = File(storageFile.parentFile, "${storageFile.name}.tmp")
+    tmpFile.writeText(array.toString())
+    if (!tmpFile.renameTo(storageFile)) {
+      storageFile.writeText(array.toString())
+      tmpFile.delete()
+    }
+  }
+
+  companion object {
+    const val GUEST_USER_ID = "guest_local"
+  }
+}
+
+class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
+  private val store = getStore(context.applicationContext)
+
+  override fun observeJournalEntries(): Flow<SyncedJournalSnapshot> = kotlinx.coroutines.flow.flow {
+    store.ensureLoaded()
+    store.entriesState.collect { entries ->
+      emit(
+        SyncedJournalSnapshot(
+          entries = entries,
+          hasPendingWrites = false,
+          isFromCache = true,
+        )
+      )
+    }
+  }
+
+  suspend fun getAllEntries(): List<JournalEntryItem> = store.readFresh()
+
+  suspend fun clearAllEntries() = store.clearAll()
+
+  override suspend fun createJournalEntry(
+    dayKey: String,
+    title: String,
+    content: String,
+    mood: JournalMood,
+    energyLevel: Int,
+    gratitude: String,
+    promptQuestion: String,
+    promptAnswer: String,
+    tags: List<String>,
+    pinned: Boolean,
+  ): Result<String> = runCatching {
+    val cleanTitle = title.trim()
+    require(cleanTitle.isNotEmpty() && cleanTitle.length <= JournalEntryItem.MAX_TITLE_LENGTH) {
+      "Headline must be between 1 and ${JournalEntryItem.MAX_TITLE_LENGTH} characters."
+    }
+    val now = Timestamp(Date())
+    val newId = "guest_jrn_${UUID.randomUUID()}"
+    val cleanTags = tags.asSequence()
+      .map { it.trim().take(JournalEntryItem.MAX_TAG_LENGTH) }
+      .filter { it.isNotEmpty() }
+      .distinct()
+      .take(JournalEntryItem.MAX_TAGS)
+      .toList()
+    val item = JournalEntryItem(
+      id = newId,
+      userId = SharedGuestJournalStore.GUEST_USER_ID,
+      dayKey = dayKey.trim(),
+      title = cleanTitle,
+      content = content.trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
+      mood = mood.name,
+      energyLevel = energyLevel.coerceIn(1, 5),
+      gratitude = gratitude.trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
+      promptQuestion = promptQuestion.trim().take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),
+      promptAnswer = promptAnswer.trim().take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
+      tags = cleanTags,
+      pinned = pinned,
+      createdAt = now,
+      updatedAt = now,
+    )
+    store.mutate { it + item }
+    newId
+  }
+
+  override suspend fun updateJournalEntry(
+    entryId: String,
+    dayKey: String,
+    title: String,
+    content: String,
+    mood: JournalMood,
+    energyLevel: Int,
+    gratitude: String,
+    promptQuestion: String,
+    promptAnswer: String,
+    tags: List<String>,
+    pinned: Boolean,
+  ): Result<Unit> = runCatching {
+    val cleanTitle = title.trim()
+    require(cleanTitle.isNotEmpty() && cleanTitle.length <= JournalEntryItem.MAX_TITLE_LENGTH) {
+      "Headline must be between 1 and ${JournalEntryItem.MAX_TITLE_LENGTH} characters."
+    }
+    val now = Timestamp(Date())
+    val cleanTags = tags.asSequence()
+      .map { it.trim().take(JournalEntryItem.MAX_TAG_LENGTH) }
+      .filter { it.isNotEmpty() }
+      .distinct()
+      .take(JournalEntryItem.MAX_TAGS)
+      .toList()
+    store.mutate { list ->
+      list.map { existing ->
+        if (existing.id == entryId) {
+          existing.copy(
+            dayKey = dayKey.trim(),
+            title = cleanTitle,
+            content = content.trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
+            mood = mood.name,
+            energyLevel = energyLevel.coerceIn(1, 5),
+            gratitude = gratitude.trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
+            promptQuestion = promptQuestion.trim().take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),
+            promptAnswer = promptAnswer.trim().take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
+            tags = cleanTags,
+            pinned = pinned,
+            updatedAt = now,
+          )
+        } else existing
+      }
+    }
+  }
+
+  override suspend fun togglePinned(entryId: String, pinned: Boolean): Result<Unit> = runCatching {
+    val now = Timestamp(Date())
+    store.mutate { list ->
+      list.map { existing ->
+        if (existing.id == entryId) existing.copy(pinned = pinned, updatedAt = now)
+        else existing
+      }
+    }
+  }
+
+  override suspend fun deleteJournalEntry(entryId: String): Result<Unit> = runCatching {
+    store.mutate { list -> list.filterNot { it.id == entryId } }
+  }
+
+  private companion object {
+    const val FILE_NAME = "guest_journal_entries.json"
+    private val storesLock = Any()
+    private val stores = mutableMapOf<String, SharedGuestJournalStore>()
+
+    fun getStore(appContext: Context): SharedGuestJournalStore {
+      val file = File(appContext.filesDir, FILE_NAME)
+      val key = file.absolutePath
+      synchronized(storesLock) {
+        return stores.getOrPut(key) { SharedGuestJournalStore(file) }
+      }
+    }
+  }
+}

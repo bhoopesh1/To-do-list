@@ -147,6 +147,83 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "A rich daily journal reflection entry with mood check-in, energy level, gratitude highlights, guided reflection prompt, long-form narrative, tags, and pin status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated Google user who owns this journal entry."
+        },
+        "dayKey": {
+          "type": "string",
+          "description": "Local date key in YYYY-MM-DD format."
+        },
+        "title": {
+          "type": "string",
+          "description": "Entry headline (1-140 characters)."
+        },
+        "content": {
+          "type": "string",
+          "description": "Free-form daily reflection body (0-5000 characters)."
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["RADIANT", "GOOD", "CALM", "REFLECTIVE", "TIRED", "STRESSED"],
+          "description": "Emotional state check-in for the journal entry."
+        },
+        "energyLevel": {
+          "type": "integer",
+          "description": "Energy level score from 1 (drained) to 5 (charged)."
+        },
+        "gratitude": {
+          "type": "string",
+          "description": "Gratitude notes or daily highlights (0-600 characters)."
+        },
+        "promptQuestion": {
+          "type": "string",
+          "description": "Optional guided reflection prompt text (0-220 characters)."
+        },
+        "promptAnswer": {
+          "type": "string",
+          "description": "User's response to the guided prompt (0-1500 characters)."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short topic tags."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the entry is pinned for quick revisit."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp submitted via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp submitted via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dayKey",
+        "title",
+        "content",
+        "mood",
+        "energyLevel",
+        "gratitude",
+        "promptQuestion",
+        "promptAnswer",
+        "tags",
+        "pinned",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -161,6 +238,12 @@
         "$ref": "#/entities/TimeBlock"
       },
       "description": "User-scoped daily time blocks subcollection isolated to the owning Google Sign-In UID."
+    },
+    "/users/{userId}/journalEntries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/JournalEntry"
+      },
+      "description": "User-scoped daily journal entries subcollection isolated to the owning Google Sign-In UID."
     }
   }
 }

@@ -58,6 +58,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val TRIGGER_TIME_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue(): SimpleDateFormat = SimpleDateFormat("EEE, h:mm a", Locale.getDefault())
+}
+
 private val SPECIFIED_PRESETS = listOf(15, 30, 45, 60, 120, 180, 240, 360)
 private val RANDOM_RANGE_PRESETS = listOf(
   15 to 45,
@@ -93,7 +97,8 @@ fun IntervalNotificationCard(
     if (!preferences.intervalNotificationsEnabled || trigger <= 0L) {
       null
     } else {
-      SimpleDateFormat("EEE, h:mm a", Locale.getDefault()).format(Date(trigger))
+      val fmt = TRIGGER_TIME_FORMAT.get() ?: SimpleDateFormat("EEE, h:mm a", Locale.getDefault())
+      fmt.format(Date(trigger))
     }
   }
 

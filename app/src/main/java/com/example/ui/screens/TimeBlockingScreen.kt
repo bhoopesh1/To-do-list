@@ -3,6 +3,10 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,14 +14,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -55,7 +58,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,7 +68,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -71,7 +83,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.model.TimeBlockDuration
@@ -83,6 +94,8 @@ import com.example.ui.components.PriorityBadge
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.priorityAccentColor
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import java.util.Calendar
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -118,13 +131,28 @@ fun TimeBlockingScreen(
   }
 
   var todayKey by remember { mutableStateOf(TimeBlockFormatters.dayKeyForMillis()) }
+  var currentMinuteOfDay by remember { mutableIntStateOf(currentMinuteOfDayNow()) }
 
   LifecycleResumeEffect(Unit) {
     val current = TimeBlockFormatters.dayKeyForMillis()
     if (current != todayKey) {
       todayKey = current
     }
+    currentMinuteOfDay = currentMinuteOfDayNow()
     onPauseOrDispose {}
+  }
+
+  val isViewingToday = selectedDayKey == todayKey
+  LaunchedEffect(isViewingToday) {
+    if (!isViewingToday) return@LaunchedEffect
+    while (true) {
+      delay(60_000L)
+      currentMinuteOfDay = currentMinuteOfDayNow()
+      val current = TimeBlockFormatters.dayKeyForMillis()
+      if (current != todayKey) {
+        todayKey = current
+      }
+    }
   }
 
   val selectedBlocksForCombine = remember(selectedDayBlocks, combineSelectedIds) {
@@ -146,25 +174,52 @@ fun TimeBlockingScreen(
       .takeWhile { it < safeDayEnd }
       .toList()
   }
-  val blocksBySlot = remember(selectedDayBlocks, slotStarts) {
+  val slotTimeLabels = remember(slotStarts) {
+    slotStarts.map { TimeBlockFormatters.formatMinuteOfDay(it) }
+  }
+  val currentSlotStart = if (isViewingToday && currentMinuteOfDay in safeDayStart until safeDayEnd) {
+    safeDayStart + ((currentMinuteOfDay - safeDayStart) / safeSlotMinutes) * safeSlotMinutes
+  } else {
+    null
+  }
+  val currentSlotIndex = if (currentSlotStart != null && slotStarts.isNotEmpty()) {
+    ((currentSlotStart - safeDayStart) / safeSlotMinutes).coerceIn(0, slotStarts.lastIndex)
+  } else {
+    null
+  }
+
+  val blocksBySlot = remember(selectedDayBlocks, safeSlotMinutes, safeDayStart, safeDayEnd) {
     val map = mutableMapOf<Int, MutableList<TimeBlockItem>>()
     selectedDayBlocks.forEach { block ->
       if (block.startMinuteOfDay in safeDayStart until safeDayEnd) {
-        val targetSlot = slotStarts.lastOrNull { it <= block.startMinuteOfDay } ?: slotStarts.first()
+        val targetSlot = safeDayStart + ((block.startMinuteOfDay - safeDayStart) / safeSlotMinutes) * safeSlotMinutes
         map.getOrPut(targetSlot) { mutableListOf() }.add(block)
       }
     }
     map
   }
-  val coveringBlockBySlot = remember(selectedDayBlocks, slotStarts) {
-    buildMap<Int, TimeBlockItem> {
-      slotStarts.forEach { slotStart ->
-        val covering = selectedDayBlocks.firstOrNull { block ->
-          slotStart > block.startMinuteOfDay &&
-            slotStart < (block.startMinuteOfDay + block.durationMinutes).coerceAtMost(1440)
-        }
-        if (covering != null) {
-          put(slotStart, covering)
+  val combineOrderById = remember(combineSelectedIds) {
+    if (combineSelectedIds.isEmpty()) emptyMap()
+    else buildMap(combineSelectedIds.size) {
+      combineSelectedIds.forEachIndexed { idx, id -> put(id, idx + 1) }
+    }
+  }
+  val coveringBlockBySlot = remember(selectedDayBlocks, safeSlotMinutes, safeDayStart, safeDayEnd) {
+    if (selectedDayBlocks.isEmpty()) {
+      emptyMap()
+    } else {
+      buildMap<Int, TimeBlockItem> {
+        selectedDayBlocks.forEach { block ->
+          val blockEnd = (block.startMinuteOfDay + block.durationMinutes).coerceAtMost(safeDayEnd)
+          if (blockEnd <= safeDayStart || block.startMinuteOfDay >= safeDayEnd) return@forEach
+          val firstCoveredOffset = ((block.startMinuteOfDay - safeDayStart).coerceAtLeast(0) / safeSlotMinutes + 1) * safeSlotMinutes
+          var slot = safeDayStart + firstCoveredOffset
+          while (slot < blockEnd) {
+            if (slot > block.startMinuteOfDay && slot !in this) {
+              put(slot, block)
+            }
+            slot += safeSlotMinutes
+          }
         }
       }
     }
@@ -173,9 +228,31 @@ fun TimeBlockingScreen(
     selectedDayBlocks.filter { it.startMinuteOfDay !in safeDayStart until safeDayEnd }
   }
   val headerItemCount = if (outsideWindowBlocks.isNotEmpty()) 1 + outsideWindowBlocks.size else 0
+  val daySummaryLabel = remember(selectedDayBlocks) {
+    if (selectedDayBlocks.isEmpty()) {
+      null
+    } else {
+      val totalMinutes = selectedDayBlocks.sumOf { it.durationMinutes }
+      val doneCount = selectedDayBlocks.count { it.completed }
+      val countLabel = if (selectedDayBlocks.size == 1) "1 block" else "${selectedDayBlocks.size} blocks"
+      "$countLabel · ${TimeBlockDuration.formatMinutes(totalMinutes)} planned · $doneCount done"
+    }
+  }
 
   val listState = rememberLazyListState()
   val scope = rememberCoroutineScope()
+  val blocksLoaded = blocksState is UiState.Success
+  LaunchedEffect(selectedDayKey, safeSlotMinutes, blocksLoaded) {
+    if (!blocksLoaded || slotStarts.size <= 6) return@LaunchedEffect
+    val focusMinute = selectedDayBlocks
+      .firstOrNull { it.startMinuteOfDay in safeDayStart until safeDayEnd }
+      ?.startMinuteOfDay
+      ?: currentSlotStart
+      ?: 480.coerceIn(safeDayStart, (safeDayEnd - safeSlotMinutes).coerceAtLeast(safeDayStart))
+    val focusIndex = ((focusMinute - safeDayStart) / safeSlotMinutes).coerceIn(0, slotStarts.lastIndex)
+    val scrollTarget = (headerItemCount + focusIndex - 1).coerceAtLeast(0)
+    listState.scrollToItem(scrollTarget)
+  }
 
   Column(
     modifier = modifier
@@ -325,9 +402,19 @@ fun TimeBlockingScreen(
         .widthIn(max = 920.dp)
         .align(Alignment.CenterHorizontally),
     ) {
+      if (daySummaryLabel != null) {
+        Text(
+          text = daySummaryLabel,
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.padding(bottom = 6.dp),
+        )
+      }
+
       if (slotStarts.size > 12) {
         QuickJumpHourRow(
           slotStarts = slotStarts,
+          currentSlotIndex = currentSlotIndex,
           onJumpToSlot = { targetIndex ->
             scope.launch { listState.animateScrollToItem(headerItemCount + targetIndex) }
           },
@@ -337,13 +424,15 @@ fun TimeBlockingScreen(
 
       TimeBlockSlotsList(
         slotStarts = slotStarts,
+        slotTimeLabels = slotTimeLabels,
         slotMinutes = safeSlotMinutes,
+        currentSlotStart = currentSlotStart,
         blocksBySlot = blocksBySlot,
         coveringBlockBySlot = coveringBlockBySlot,
         outsideWindowBlocks = outsideWindowBlocks,
         nextBlockMap = nextBlockMap,
         combineModeActive = combineModeActive,
-        combineSelectedIds = combineSelectedIds,
+        combineOrderById = combineOrderById,
         listState = listState,
         onNewBlockAtSlot = { slotStart -> onNewBlockAt(slotStart, safeSlotMinutes) },
         onToggleCompleted = onToggleCompleted,
@@ -359,6 +448,7 @@ fun TimeBlockingScreen(
 @Composable
 private fun QuickJumpHourRow(
   slotStarts: List<Int>,
+  currentSlotIndex: Int?,
   onJumpToSlot: (Int) -> Unit,
 ) {
   val targets = remember(slotStarts) {
@@ -376,7 +466,7 @@ private fun QuickJumpHourRow(
       } else null
     }
   }
-  if (targets.isEmpty()) return
+  if (targets.isEmpty() && currentSlotIndex == null) return
 
   Row(
     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -390,6 +480,25 @@ private fun QuickJumpHourRow(
       style = MaterialTheme.typography.labelSmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    if (currentSlotIndex != null) {
+      Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier
+          .clip(RoundedCornerShape(8.dp))
+          .clickable { onJumpToSlot(currentSlotIndex) }
+          .testTag("jump_now_chip"),
+      ) {
+        Text(
+          text = "Now",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onPrimaryContainer,
+          fontWeight = FontWeight.SemiBold,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+      }
+    }
     targets.forEach { (label, slotIndex) ->
       Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -471,13 +580,15 @@ private fun CombineBlocksBanner(
 @Composable
 private fun TimeBlockSlotsList(
   slotStarts: List<Int>,
+  slotTimeLabels: List<String>,
   slotMinutes: Int,
+  currentSlotStart: Int?,
   blocksBySlot: Map<Int, List<TimeBlockItem>>,
   coveringBlockBySlot: Map<Int, TimeBlockItem>,
   outsideWindowBlocks: List<TimeBlockItem>,
   nextBlockMap: Map<String, TimeBlockItem>,
   combineModeActive: Boolean,
-  combineSelectedIds: List<String>,
+  combineOrderById: Map<String, Int>,
   listState: androidx.compose.foundation.lazy.LazyListState,
   onNewBlockAtSlot: (Int) -> Unit,
   onToggleCompleted: (TimeBlockItem) -> Unit,
@@ -486,6 +597,19 @@ private fun TimeBlockSlotsList(
   onToggleSelectForCombine: (String) -> Unit,
   onCombineNext: (TimeBlockItem, TimeBlockItem) -> Unit,
 ) {
+  val emptySlotLabel = remember(slotMinutes) {
+    if (slotMinutes == 1440) "Full day block (1d)" else "Open ${TimeBlockDuration.formatMinutes(slotMinutes)} slot"
+  }
+
+  val slotShape = MaterialTheme.shapes.medium
+  val primaryColor = MaterialTheme.colorScheme.primary
+  val coveringBg = primaryColor.copy(alpha = 0.22f)
+  val nowSlotBg = primaryColor.copy(alpha = 0.08f)
+  val emptyBg = MaterialTheme.colorScheme.surface
+  val coveringBorder = primaryColor.copy(alpha = 0.35f)
+  val nowSlotBorder = primaryColor.copy(alpha = 0.7f)
+  val emptyBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+
   LazyColumn(
     state = listState,
     contentPadding = PaddingValues(bottom = 88.dp),
@@ -494,7 +618,7 @@ private fun TimeBlockSlotsList(
   ) {
 
     if (outsideWindowBlocks.isNotEmpty()) {
-      item(key = "outside_window_header") {
+      item(key = "outside_window_header", contentType = "section_header") {
         Text(
           text = "Scheduled outside day window",
           style = MaterialTheme.typography.labelLarge,
@@ -502,136 +626,160 @@ private fun TimeBlockSlotsList(
           modifier = Modifier.padding(top = 4.dp),
         )
       }
-      outsideWindowBlocks.forEach { block ->
-        item(key = "outside_${block.id}") {
-          val combineIndex = combineSelectedIds.indexOf(block.id)
-          val nextBlock = nextBlockMap[block.id]
-          TimeBlockCard(
-            block = block,
-            combineModeActive = combineModeActive,
-            combineSelectionOrder = if (combineIndex >= 0) combineIndex + 1 else null,
-            nextBlock = nextBlock,
-            onToggleCompleted = { onToggleCompleted(block) },
-            onClick = {
-              if (combineModeActive) onToggleSelectForCombine(block.id) else onEditBlock(block)
-            },
-            onDelete = { onDeleteBlock(block) },
-            onCombineWithNext = {
-              if (nextBlock != null) onCombineNext(block, nextBlock)
-            },
-          )
-        }
+      items(
+        items = outsideWindowBlocks,
+        key = { "outside_${it.id}" },
+        contentType = { "block_card" },
+      ) { block ->
+        val nextBlock = nextBlockMap[block.id]
+        TimeBlockCard(
+          block = block,
+          combineModeActive = combineModeActive,
+          combineSelectionOrder = combineOrderById[block.id],
+          nextBlock = nextBlock,
+          onToggleCompleted = onToggleCompleted,
+          onEditBlock = onEditBlock,
+          onToggleSelectForCombine = onToggleSelectForCombine,
+          onDeleteBlock = onDeleteBlock,
+          onCombineWithNext = onCombineNext,
+          modifier = Modifier.animateItem(),
+        )
       }
     }
 
     itemsIndexed(
       items = slotStarts,
       key = { _, slotStart -> "slot_${slotMinutes}_$slotStart" },
-    ) { _, slotStart ->
+      contentType = { _, slotStart ->
+        if (blocksBySlot[slotStart].isNullOrEmpty()) "empty_slot" else "filled_slot"
+      },
+    ) { index, slotStart ->
       val slotBlocks = blocksBySlot[slotStart].orEmpty()
       val coveringBlock = if (slotBlocks.isEmpty()) coveringBlockBySlot[slotStart] else null
+      val isCurrentSlot = slotStart == currentSlotStart
+      val slotTimeText = slotTimeLabels[index]
+
       Row(
         verticalAlignment = Alignment.Top,
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Text(
-          text = TimeBlockFormatters.formatMinuteOfDay(slotStart),
-          style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-          color = when {
-            slotBlocks.isNotEmpty() -> MaterialTheme.colorScheme.primary
-            coveringBlock != null -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-          },
+        Column(
           modifier = Modifier
             .width(74.dp)
             .padding(top = 14.dp, end = 6.dp),
-          maxLines = 1,
-        )
+        ) {
+          Text(
+            text = slotTimeText,
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+            color = when {
+              isCurrentSlot || slotBlocks.isNotEmpty() -> primaryColor
+              coveringBlock != null -> primaryColor.copy(alpha = 0.7f)
+              else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            fontWeight = if (isCurrentSlot) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+          )
+          if (isCurrentSlot) {
+            Text(
+              text = "NOW",
+              style = MaterialTheme.typography.labelSmall,
+              color = primaryColor,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
 
         if (slotBlocks.isEmpty()) {
-          Surface(
-            color = if (coveringBlock != null) {
-              MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+          EmptyTimeSlotRow(
+            slotStart = slotStart,
+            slotTimeText = slotTimeText,
+            label = if (coveringBlock != null) {
+              "During \"${coveringBlock.title}\" · tap to overlap"
             } else {
-              MaterialTheme.colorScheme.surface
+              emptySlotLabel
             },
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(
-              1.dp,
-              if (coveringBlock != null) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-              } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-              },
-            ),
-            modifier = Modifier
-              .weight(1f)
-              .heightIn(min = 52.dp)
-              .clip(MaterialTheme.shapes.medium)
-              .clickable(enabled = !combineModeActive) { onNewBlockAtSlot(slotStart) }
-              .testTag("empty_slot_$slotStart"),
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            ) {
-              Text(
-                text = when {
-                  coveringBlock != null -> "During \"${coveringBlock.title}\" · tap to overlap"
-                  slotMinutes == 1440 -> "Full day block (1d)"
-                  else -> "Open ${TimeBlockDuration.formatMinutes(slotMinutes)} slot"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                  .weight(1f)
-                  .padding(end = 8.dp),
-              )
-              if (!combineModeActive) {
-                Icon(
-                  imageVector = Icons.Rounded.Add,
-                  contentDescription = "Add block at ${TimeBlockFormatters.formatMinuteOfDay(slotStart)}",
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(18.dp),
-                )
-              }
-            }
-          }
+            backgroundColor = when {
+              coveringBlock != null -> coveringBg
+              isCurrentSlot -> nowSlotBg
+              else -> emptyBg
+            },
+            borderColor = when {
+              isCurrentSlot -> nowSlotBorder
+              coveringBlock != null -> coveringBorder
+              else -> emptyBorder
+            },
+            shape = slotShape,
+            combineModeActive = combineModeActive,
+            onClick = { onNewBlockAtSlot(slotStart) },
+            modifier = Modifier.weight(1f),
+          )
         } else {
           Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.weight(1f),
           ) {
             slotBlocks.forEach { block ->
-              val combineIndex = combineSelectedIds.indexOf(block.id)
               val nextBlock = nextBlockMap[block.id]
               TimeBlockCard(
                 block = block,
                 combineModeActive = combineModeActive,
-                combineSelectionOrder = if (combineIndex >= 0) combineIndex + 1 else null,
+                combineSelectionOrder = combineOrderById[block.id],
                 nextBlock = nextBlock,
-                onToggleCompleted = { onToggleCompleted(block) },
-                onClick = {
-                  if (combineModeActive) {
-                    onToggleSelectForCombine(block.id)
-                  } else {
-                    onEditBlock(block)
-                  }
-                },
-                onDelete = { onDeleteBlock(block) },
-                onCombineWithNext = {
-                  if (nextBlock != null) onCombineNext(block, nextBlock)
-                },
+                onToggleCompleted = onToggleCompleted,
+                onEditBlock = onEditBlock,
+                onToggleSelectForCombine = onToggleSelectForCombine,
+                onDeleteBlock = onDeleteBlock,
+                onCombineWithNext = onCombineNext,
               )
             }
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun EmptyTimeSlotRow(
+  slotStart: Int,
+  slotTimeText: String,
+  label: String,
+  backgroundColor: Color,
+  borderColor: Color,
+  shape: androidx.compose.ui.graphics.Shape,
+  combineModeActive: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+    modifier = modifier
+      .heightIn(min = 52.dp)
+      .clip(shape)
+      .background(backgroundColor, shape)
+      .border(1.dp, borderColor, shape)
+      .clickable(enabled = !combineModeActive, onClick = onClick)
+      .padding(horizontal = 12.dp, vertical = 14.dp)
+      .testTag("empty_slot_$slotStart"),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier
+        .weight(1f)
+        .padding(end = 8.dp),
+    )
+    if (!combineModeActive) {
+      Icon(
+        imageVector = Icons.Rounded.Add,
+        contentDescription = "Add block at $slotTimeText",
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(18.dp),
+      )
     }
   }
 }
@@ -643,29 +791,44 @@ private fun TimeBlockCard(
   combineModeActive: Boolean,
   combineSelectionOrder: Int?,
   nextBlock: TimeBlockItem?,
-  onToggleCompleted: () -> Unit,
-  onClick: () -> Unit,
-  onDelete: () -> Unit,
-  onCombineWithNext: () -> Unit,
+  onToggleCompleted: (TimeBlockItem) -> Unit,
+  onEditBlock: (TimeBlockItem) -> Unit,
+  onToggleSelectForCombine: (String) -> Unit,
+  onDeleteBlock: (TimeBlockItem) -> Unit,
+  onCombineWithNext: (TimeBlockItem, TimeBlockItem) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
+  val haptic = LocalHapticFeedback.current
   val accentColor = priorityAccentColor(block.priorityTier)
   val isSelected = combineSelectionOrder != null
-  val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+  val borderColor by animateColorAsState(
+    targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+    animationSpec = tween(durationMillis = 150),
+    label = "blockBorderColor",
+  )
+  val containerColor by animateColorAsState(
+    targetValue = when {
+      isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+      block.completed -> MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+      else -> MaterialTheme.colorScheme.surfaceContainerLowest
+    },
+    animationSpec = tween(durationMillis = 160),
+    label = "blockContainerColor",
+  )
+  val primaryColor = MaterialTheme.colorScheme.primary
+  val rangeText = remember(block.startMinuteOfDay, block.durationMinutes) {
+    "${TimeBlockDuration.formatMinutes(block.durationMinutes)} · ${TimeBlockFormatters.formatRange(block.startMinuteOfDay, block.durationMinutes)}"
+  }
 
   Card(
-    colors = CardDefaults.cardColors(
-      containerColor = when {
-        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-        block.completed -> MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLowest
-      },
-    ),
+    onClick = {
+      if (combineModeActive) onToggleSelectForCombine(block.id) else onEditBlock(block)
+    },
+    colors = CardDefaults.cardColors(containerColor = containerColor),
     border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor),
     shape = MaterialTheme.shapes.medium,
-    modifier = Modifier
+    modifier = modifier
       .fillMaxWidth()
-      .clip(MaterialTheme.shapes.medium)
-      .clickable(onClick = onClick)
       .testTag("time_block_card_${block.id}"),
   ) {
     Column(modifier = Modifier.padding(12.dp)) {
@@ -678,14 +841,24 @@ private fun TimeBlockCard(
             .padding(top = 6.dp)
             .width(3.dp)
             .height(34.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (block.completed) MaterialTheme.colorScheme.outline else accentColor),
+            .background(
+              color = if (block.completed) MaterialTheme.colorScheme.outline else accentColor,
+              shape = RoundedCornerShape(4.dp),
+            ),
         )
 
-        val checkBg by animateColorAsState(
-          targetValue = if (block.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
-          animationSpec = tween(durationMillis = 120),
-          label = "blockCheckBg",
+        val checkProgress by animateFloatAsState(
+          targetValue = if (block.completed) 1f else 0f,
+          animationSpec = tween(durationMillis = 130),
+          label = "blockCheckProgress",
+        )
+        val checkScale by animateFloatAsState(
+          targetValue = if (block.completed) 1f else 0.94f,
+          animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+          ),
+          label = "blockCheckScale",
         )
         Box(
           contentAlignment = Alignment.Center,
@@ -695,7 +868,10 @@ private fun TimeBlockCard(
             .clickable(
               enabled = !combineModeActive,
               role = Role.Checkbox,
-              onClick = onToggleCompleted,
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggleCompleted(block)
+              },
             )
             .semantics { contentDescription = "Toggle completion for ${block.title}" }
             .testTag("time_block_checkbox_${block.id}"),
@@ -704,13 +880,25 @@ private fun TimeBlockCard(
             contentAlignment = Alignment.Center,
             modifier = Modifier
               .size(22.dp)
-              .clip(RoundedCornerShape(7.dp))
-              .background(checkBg)
-              .border(
-                width = 2.dp,
-                color = if (block.completed) MaterialTheme.colorScheme.primary else accentColor,
-                shape = RoundedCornerShape(7.dp),
-              ),
+              .graphicsLayer {
+                scaleX = checkScale
+                scaleY = checkScale
+              }
+              .drawBehind {
+                val corner = CornerRadius(7.dp.toPx(), 7.dp.toPx())
+                val border = lerp(accentColor, primaryColor, checkProgress)
+                if (checkProgress > 0.01f) {
+                  drawRoundRect(
+                    color = primaryColor.copy(alpha = checkProgress),
+                    cornerRadius = corner,
+                  )
+                }
+                drawRoundRect(
+                  color = border,
+                  cornerRadius = corner,
+                  style = Stroke(width = 2.dp.toPx()),
+                )
+              },
           ) {
             if (block.completed) {
               Icon(
@@ -790,7 +978,7 @@ private fun TimeBlockCard(
                 Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(12.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                  text = "${TimeBlockDuration.formatMinutes(block.durationMinutes)} · ${TimeBlockFormatters.formatRange(block.startMinuteOfDay, block.durationMinutes)}",
+                  text = rangeText,
                   style = MaterialTheme.typography.labelMedium,
                   maxLines = 1,
                 )
@@ -803,7 +991,7 @@ private fun TimeBlockCard(
 
         if (!combineModeActive) {
           IconButton(
-            onClick = onDelete,
+            onClick = { onDeleteBlock(block) },
             modifier = Modifier
               .minimumInteractiveComponentSize()
               .testTag("time_block_delete_${block.id}"),
@@ -820,7 +1008,7 @@ private fun TimeBlockCard(
       if (!combineModeActive && nextBlock != null) {
         Spacer(modifier = Modifier.height(6.dp))
         OutlinedButton(
-          onClick = onCombineWithNext,
+          onClick = { onCombineWithNext(block, nextBlock) },
           shape = MaterialTheme.shapes.small,
           contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
           modifier = Modifier
@@ -838,4 +1026,15 @@ private fun TimeBlockCard(
       }
     }
   }
+}
+
+private val TIME_BLOCK_NOW_CALENDAR = object : ThreadLocal<Calendar>() {
+  override fun initialValue(): Calendar = Calendar.getInstance()
+}
+
+private fun currentMinuteOfDayNow(): Int {
+  val cal = (TIME_BLOCK_NOW_CALENDAR.get() ?: Calendar.getInstance()).apply {
+    timeInMillis = System.currentTimeMillis()
+  }
+  return cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
 }

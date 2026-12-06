@@ -5,8 +5,6 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -19,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dashboard
@@ -73,19 +73,22 @@ import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOut
 import com.example.data.firebase.FirestoreProvider
 import com.example.data.model.AppDestination
+import com.example.data.model.JournalEntryItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.ThemeMode
+import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
 import com.example.data.model.UiState
-import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.ConnectivityObserver
-import com.example.data.preferences.IntervalNotificationMode
 import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.FirestoreJournalDataSource
 import com.example.data.repository.FirestoreTaskDataSource
 import com.example.data.repository.FirestoreTimeBlockDataSource
+import com.example.data.repository.GuestJournalLocalDataSource
 import com.example.data.repository.GuestTaskLocalDataSource
 import com.example.data.repository.GuestTimeBlockLocalDataSource
+import com.example.data.repository.JournalRepository
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TimeBlockRepository
 import com.example.notifications.NotificationHelper
@@ -93,6 +96,8 @@ import com.example.notifications.ReminderScheduler
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.JournalEditorSheet
+import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TaskEditorSheet
 import com.example.ui.screens.TasksScreen
@@ -100,6 +105,8 @@ import com.example.ui.screens.TimeBlockEditorSheet
 import com.example.ui.screens.TimeBlockSettingsSheet
 import com.example.ui.screens.TimeBlockingScreen
 import com.example.ui.theme.CadenceTheme
+import com.example.viewmodel.JournalEvent
+import com.example.viewmodel.JournalViewModel
 import com.example.viewmodel.PlannerEvent
 import com.example.viewmodel.PreferencesViewModel
 import com.example.viewmodel.ReminderSyncBridge
@@ -133,8 +140,8 @@ fun CadenceApp(
     },
   )
 
-  val prefsOrNull by preferencesViewModel.preferencesOrNull.collectAsStateWithLifecycle()
-  val prefs = prefsOrNull ?: AppPreferences()
+  val themeMode by preferencesViewModel.themeMode.collectAsStateWithLifecycle()
+  val isGuestModeOrNull by preferencesViewModel.isGuestModeOrNull.collectAsStateWithLifecycle()
 
   val scope = rememberCoroutineScope()
   val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -149,9 +156,9 @@ fun CadenceApp(
     onDispose { Firebase.auth.removeAuthStateListener(listener) }
   }
 
-  val prefsLoaded = prefsOrNull != null
+  val prefsLoaded = isGuestModeOrNull != null
   LaunchedEffect(prefsLoaded) {
-    if (prefsLoaded && prefsOrNull?.isGuestMode == false) {
+    if (isGuestModeOrNull == false) {
       attemptAutoSignIn(
         context = context,
         credentialManager = credentialManager,
@@ -226,30 +233,60 @@ fun CadenceApp(
         guestBlockStore.clearAllBlocks()
       }
     }
-  }
 
-  fun cycleThemeMode() {
-    val next = when (prefs.themeMode) {
-      ThemeMode.SYSTEM -> ThemeMode.DARK
-      ThemeMode.DARK -> ThemeMode.LIGHT
-      ThemeMode.LIGHT -> ThemeMode.SYSTEM
+    val guestJournalStore = GuestJournalLocalDataSource(appContext)
+    val guestJournalEntries = guestJournalStore.getAllEntries()
+    if (guestJournalEntries.isNotEmpty()) {
+      val journalRepo = JournalRepository(FirestoreProvider.getInstance(appContext))
+      var migratedAllEntries = true
+      guestJournalEntries.forEach { entry ->
+        val createResult = journalRepo.createJournalEntry(
+          userId = uid,
+          dayKey = entry.dayKey,
+          title = entry.title,
+          content = entry.content,
+          mood = entry.moodTier,
+          energyLevel = entry.energyLevel,
+          gratitude = entry.gratitude,
+          promptQuestion = entry.promptQuestion,
+          promptAnswer = entry.promptAnswer,
+          tags = entry.tags,
+          pinned = entry.pinned,
+        )
+        createResult.onFailure {
+          migratedAllEntries = false
+        }
+      }
+      if (migratedAllEntries) {
+        guestJournalStore.clearAllEntries()
+      }
     }
-    preferencesViewModel.setThemeMode(next)
   }
 
-  CadenceTheme(themeMode = prefs.themeMode) {
-    val loadedPrefs = prefsOrNull
-    if (loadedPrefs == null) {
+  val cycleThemeMode = remember(preferencesViewModel) {
+    {
+      val next = when (preferencesViewModel.themeMode.value) {
+        ThemeMode.SYSTEM -> ThemeMode.DARK
+        ThemeMode.DARK -> ThemeMode.LIGHT
+        ThemeMode.LIGHT -> ThemeMode.SYSTEM
+      }
+      preferencesViewModel.setThemeMode(next)
+    }
+  }
+
+  CadenceTheme(themeMode = themeMode) {
+    val loadedGuestMode = isGuestModeOrNull
+    if (loadedGuestMode == null) {
       Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
       ) {}
     } else {
       val user = currentUser
-      if (user == null && !loadedPrefs.isGuestMode) {
+      if (user == null && !loadedGuestMode) {
         AuthScreen(
-          themeMode = loadedPrefs.themeMode,
-          onCycleTheme = ::cycleThemeMode,
+          themeMode = themeMode,
+          onCycleTheme = cycleThemeMode,
           onAuthSuccess = {
             preferencesViewModel.setGuestMode(false)
             currentUser = Firebase.auth.currentUser
@@ -266,9 +303,8 @@ fun CadenceApp(
             sessionKey = sessionKey,
             user = user,
             isGuest = isGuest,
-            preferences = loadedPrefs,
             preferencesViewModel = preferencesViewModel,
-            onCycleTheme = ::cycleThemeMode,
+            onCycleTheme = cycleThemeMode,
             onGoogleUpgradeSuccess = {
               preferencesViewModel.setGuestMode(false)
               currentUser = Firebase.auth.currentUser
@@ -300,11 +336,32 @@ private enum class PendingNotificationTest {
 }
 
 @Composable
+private fun NotificationScheduleSyncEffect(
+  preferencesViewModel: PreferencesViewModel,
+) {
+  val context = LocalContext.current
+  val digestPrefs by preferencesViewModel.digestSchedulePrefs.collectAsStateWithLifecycle()
+  val intervalEnabled by preferencesViewModel.intervalNotificationsEnabled.collectAsStateWithLifecycle()
+
+  LaunchedEffect(digestPrefs.enabled, digestPrefs.hour, digestPrefs.minute) {
+    ReminderScheduler.scheduleMorningDigest(
+      context = context,
+      enabled = digestPrefs.enabled,
+      hour = digestPrefs.hour,
+      minute = digestPrefs.minute,
+    )
+  }
+
+  LaunchedEffect(intervalEnabled) {
+    preferencesViewModel.ensureIntervalScheduleUpToDate()
+  }
+}
+
+@Composable
 private fun AuthenticatedCadenceShell(
   sessionKey: String,
   user: FirebaseUser?,
   isGuest: Boolean,
-  preferences: AppPreferences,
   preferencesViewModel: PreferencesViewModel,
   onCycleTheme: () -> Unit,
   onGoogleUpgradeSuccess: () -> Unit,
@@ -363,6 +420,28 @@ private fun AuthenticatedCadenceShell(
     },
   )
 
+  val journalViewModel: JournalViewModel = viewModel(
+    key = "${sessionKey}_journal",
+    factory = viewModelFactory {
+      initializer {
+        val app = checkNotNull(this[APPLICATION_KEY])
+        val appContext = app.applicationContext
+        val dataSource = if (user != null) {
+          FirestoreJournalDataSource(
+            userId = user.uid,
+            repository = JournalRepository(FirestoreProvider.getInstance(appContext)),
+          )
+        } else {
+          GuestJournalLocalDataSource(appContext)
+        }
+        JournalViewModel(
+          dataSource = dataSource,
+          isGuest = isGuest,
+        )
+      }
+    },
+  )
+
   var currentDestination by rememberSaveable { mutableStateOf(AppDestination.DASHBOARD) }
   var showEditorSheet by remember { mutableStateOf(false) }
   var editingTask by remember { mutableStateOf<TaskItem?>(null) }
@@ -372,6 +451,11 @@ private fun AuthenticatedCadenceShell(
   var editingBlock by remember { mutableStateOf<TimeBlockItem?>(null) }
   var blockEditorInitialStartMinute by remember { mutableStateOf(540) }
   var blockEditorInitialDuration by remember { mutableStateOf(60) }
+
+  var showJournalEditorSheet by remember { mutableStateOf(false) }
+  var editingJournalEntry by remember { mutableStateOf<JournalEntryItem?>(null) }
+  var journalInitialDayKey by remember { mutableStateOf(TimeBlockFormatters.dayKeyForMillis()) }
+  var journalInitialPrompt by remember { mutableStateOf<String?>(null) }
 
   var hasNotificationPermission by remember {
     mutableStateOf(NotificationHelper.hasNotificationPermission(context))
@@ -431,22 +515,7 @@ private fun AuthenticatedCadenceShell(
     }
   }
 
-  LaunchedEffect(
-    preferences.morningDigestEnabled,
-    preferences.morningDigestHour,
-    preferences.morningDigestMinute,
-  ) {
-    ReminderScheduler.scheduleMorningDigest(
-      context = context,
-      enabled = preferences.morningDigestEnabled,
-      hour = preferences.morningDigestHour,
-      minute = preferences.morningDigestMinute,
-    )
-  }
-
-  LaunchedEffect(preferences.intervalNotificationsEnabled) {
-    preferencesViewModel.ensureIntervalScheduleUpToDate()
-  }
+  NotificationScheduleSyncEffect(preferencesViewModel = preferencesViewModel)
 
   LaunchedEffect(deepLinkDestination, deepLinkTaskId) {
     if (deepLinkDestination != null) {
@@ -495,56 +564,85 @@ private fun AuthenticatedCadenceShell(
     }
   }
 
+  LaunchedEffect(journalViewModel) {
+    journalViewModel.events.collect { event ->
+      when (event) {
+        is JournalEvent.ShowMessage -> {
+          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Short)
+        }
+        is JournalEvent.ShowError -> {
+          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Long)
+        }
+        is JournalEvent.EntryDeleted -> {
+          val result = snackbarHostState.showSnackbar(
+            message = "Deleted \"${event.entry.title}\"",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Long,
+          )
+          if (result == SnackbarResult.ActionPerformed) {
+            journalViewModel.restoreDeletedEntry(event.entry)
+          }
+        }
+      }
+    }
+  }
+
   if (currentDestination != AppDestination.DASHBOARD) {
     BackHandler { currentDestination = AppDestination.DASHBOARD }
   }
 
-  val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
-  val metrics by plannerViewModel.dashboardMetrics.collectAsStateWithLifecycle()
-  val filteredTasks by plannerViewModel.filteredTasks.collectAsStateWithLifecycle()
-  val selectedTask by plannerViewModel.selectedTask.collectAsStateWithLifecycle()
-  val filterScope by plannerViewModel.filterScope.collectAsStateWithLifecycle()
-  val selectedPriority by plannerViewModel.selectedPriority.collectAsStateWithLifecycle()
-  val selectedCategory by plannerViewModel.selectedCategory.collectAsStateWithLifecycle()
-  val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
-  val searchQuery by plannerViewModel.searchQuery.collectAsStateWithLifecycle()
-  val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
-  val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
-
-  val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
-  val selectedDayKey by timeBlockViewModel.selectedDayKey.collectAsStateWithLifecycle()
-  val selectedDayBlocks by timeBlockViewModel.selectedDayBlocks.collectAsStateWithLifecycle()
-  val combineModeActive by timeBlockViewModel.combineModeActive.collectAsStateWithLifecycle()
-  val combineSelectedIds by timeBlockViewModel.combineSelectedIds.collectAsStateWithLifecycle()
   var showBlockSettingsSheet by remember { mutableStateOf(false) }
 
-  fun openNewTaskEditor(initialDueAtMillis: Long? = null) {
-    editingTask = null
-    editorInitialDueAtMillis = initialDueAtMillis
-    showEditorSheet = true
+  val openNewTaskEditor = remember {
+    { initialDueAtMillis: Long? ->
+      editingTask = null
+      editorInitialDueAtMillis = initialDueAtMillis
+      showEditorSheet = true
+    }
   }
 
-  fun openEditTaskEditor(task: TaskItem) {
-    editingTask = task
-    editorInitialDueAtMillis = null
-    showEditorSheet = true
+  val openEditTaskEditor = remember {
+    { task: TaskItem ->
+      editingTask = task
+      editorInitialDueAtMillis = null
+      showEditorSheet = true
+    }
   }
 
-  fun openNewBlockEditor(
-    startMinuteOfDay: Int = preferences.timeBlockDefaultStartMinute,
-    durationMinutes: Int = preferences.timeBlockSlotMinutes,
-  ) {
-    editingBlock = null
-    blockEditorInitialStartMinute = startMinuteOfDay
-    blockEditorInitialDuration = durationMinutes
-    showBlockEditorSheet = true
+  val openNewBlockEditor = remember {
+    { startMinuteOfDay: Int, durationMinutes: Int ->
+      editingBlock = null
+      blockEditorInitialStartMinute = startMinuteOfDay
+      blockEditorInitialDuration = durationMinutes
+      showBlockEditorSheet = true
+    }
   }
 
-  fun openEditBlockEditor(block: TimeBlockItem) {
-    editingBlock = block
-    blockEditorInitialStartMinute = block.startMinuteOfDay
-    blockEditorInitialDuration = block.durationMinutes
-    showBlockEditorSheet = true
+  val openEditBlockEditor = remember {
+    { block: TimeBlockItem ->
+      editingBlock = block
+      blockEditorInitialStartMinute = block.startMinuteOfDay
+      blockEditorInitialDuration = block.durationMinutes
+      showBlockEditorSheet = true
+    }
+  }
+
+  val openNewJournalEditor = remember {
+    { dayKey: String?, prompt: String? ->
+      editingJournalEntry = null
+      journalInitialDayKey = dayKey ?: TimeBlockFormatters.dayKeyForMillis()
+      journalInitialPrompt = prompt
+      showJournalEditorSheet = true
+    }
+  }
+
+  val openEditJournalEditor = remember {
+    { entry: JournalEntryItem ->
+      editingJournalEntry = entry
+      journalInitialDayKey = entry.dayKey
+      journalInitialPrompt = entry.promptQuestion
+      showJournalEditorSheet = true
+    }
   }
 
   val renderDestinationContent: @Composable () -> Unit = {
@@ -552,52 +650,15 @@ private fun AuthenticatedCadenceShell(
       destination = currentDestination,
       user = user,
       isGuest = isGuest,
-      preferences = preferences,
       hasNotificationPermission = hasNotificationPermission,
-      tasksState = tasksState,
-      metrics = metrics,
-      filteredTasks = filteredTasks,
-      selectedTask = selectedTask,
-      filterScope = filterScope,
-      selectedPriority = selectedPriority,
-      selectedCategory = selectedCategory,
-      availableCategories = availableCategories,
-      searchQuery = searchQuery,
-      isOnline = isOnline,
-      hasPendingWrites = hasPendingWrites,
+      plannerViewModel = plannerViewModel,
+      timeBlockViewModel = timeBlockViewModel,
+      journalViewModel = journalViewModel,
+      preferencesViewModel = preferencesViewModel,
+      onNavigateToDestination = { currentDestination = it },
       onCycleTheme = onCycleTheme,
-      onNavigateToTasksWithPriority = { priority ->
-        plannerViewModel.clearFilters()
-        plannerViewModel.setFilterScope(TaskFilterScope.TODAY)
-        if (priority != null) plannerViewModel.togglePriorityFilter(priority)
-        currentDestination = AppDestination.TASKS
-      },
-      onNavigateToOverdue = {
-        plannerViewModel.clearFilters()
-        plannerViewModel.setFilterScope(TaskFilterScope.OVERDUE)
-        currentDestination = AppDestination.TASKS
-      },
-      onNewTask = { openNewTaskEditor() },
-      onNewTaskAt = { dueMillis -> openNewTaskEditor(dueMillis) },
-      onEditTask = ::openEditTaskEditor,
-      onSelectTask = { plannerViewModel.selectTask(it.id) },
-      onClearSelectedTask = { plannerViewModel.selectTask(null) },
-      onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
-      onDeleteTask = plannerViewModel::deleteTask,
-      onFilterScopeChange = plannerViewModel::setFilterScope,
-      onTogglePriority = plannerViewModel::togglePriorityFilter,
-      onToggleCategory = plannerViewModel::toggleCategoryFilter,
-      onSearchQueryChange = plannerViewModel::setSearchQuery,
-      onClearFilters = plannerViewModel::clearFilters,
-      onThemeModeChange = preferencesViewModel::setThemeMode,
-      onTaskRemindersChange = preferencesViewModel::setTaskRemindersEnabled,
-      onMorningDigestChange = preferencesViewModel::setMorningDigestEnabled,
-      onMorningDigestTimeChange = preferencesViewModel::setMorningDigestTime,
-      onIntervalNotificationsChange = preferencesViewModel::setIntervalNotificationsEnabled,
-      onIntervalModeChange = preferencesViewModel::setIntervalNotificationMode,
-      onSpecifiedIntervalChange = preferencesViewModel::setSpecifiedIntervalMinutes,
-      onRandomIntervalRangeChange = preferencesViewModel::setRandomIntervalRange,
-      onIntervalPauseOvernightChange = preferencesViewModel::setIntervalPauseOvernight,
+      onNewTaskAt = openNewTaskEditor,
+      onEditTask = openEditTaskEditor,
       onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() },
       onSendTestNotification = {
         requestNotificationPermissionIfNeeded(onTestPending = PendingNotificationTest.DIGEST)
@@ -608,23 +669,11 @@ private fun AuthenticatedCadenceShell(
       onGoogleUpgradeSuccess = onGoogleUpgradeSuccess,
       onExitGuestMode = onExitGuestMode,
       onSignOut = onSignOut,
-      blocksState = blocksState,
-      selectedDayKey = selectedDayKey,
-      selectedDayBlocks = selectedDayBlocks,
-      combineModeActive = combineModeActive,
-      combineSelectedIds = combineSelectedIds,
-      onPreviousBlockDay = { timeBlockViewModel.shiftDay(-1) },
-      onNextBlockDay = { timeBlockViewModel.shiftDay(1) },
-      onJumpBlockToday = timeBlockViewModel::jumpToToday,
       onOpenBlockSettings = { showBlockSettingsSheet = true },
-      onToggleCombineMode = timeBlockViewModel::toggleCombineMode,
-      onClearCombineMode = timeBlockViewModel::clearCombineSelection,
-      onToggleSelectForCombine = timeBlockViewModel::toggleBlockForCombine,
-      onCombineBlocks = timeBlockViewModel::combineTwoBlocks,
-      onToggleBlockCompleted = timeBlockViewModel::toggleCompleted,
-      onEditBlock = ::openEditBlockEditor,
-      onDeleteBlock = timeBlockViewModel::deleteTimeBlock,
-      onNewBlockAt = ::openNewBlockEditor,
+      onEditBlock = openEditBlockEditor,
+      onNewBlockAt = openNewBlockEditor,
+      onNewJournalEntry = openNewJournalEditor,
+      onEditJournalEntry = openEditJournalEditor,
     )
   }
 
@@ -643,10 +692,16 @@ private fun AuthenticatedCadenceShell(
             Spacer(modifier = Modifier.height(8.dp))
             FloatingActionButton(
               onClick = {
-                if (currentDestination == AppDestination.TIME_BLOCKS) {
-                  openNewBlockEditor()
-                } else {
-                  openNewTaskEditor()
+                when (currentDestination) {
+                  AppDestination.TIME_BLOCKS -> {
+                    val tbPrefs = preferencesViewModel.timeBlockPrefs.value
+                    openNewBlockEditor(
+                      tbPrefs.defaultStartMinute,
+                      tbPrefs.slotMinutes,
+                    )
+                  }
+                  AppDestination.JOURNAL -> openNewJournalEditor(null, null)
+                  else -> openNewTaskEditor(null)
                 }
               },
               containerColor = MaterialTheme.colorScheme.primary,
@@ -655,10 +710,10 @@ private fun AuthenticatedCadenceShell(
             ) {
               Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = if (currentDestination == AppDestination.TIME_BLOCKS) {
-                  "New block"
-                } else {
-                  stringResource(R.string.action_new_task)
+                contentDescription = when (currentDestination) {
+                  AppDestination.TIME_BLOCKS -> "New block"
+                  AppDestination.JOURNAL -> stringResource(R.string.action_new_journal)
+                  else -> stringResource(R.string.action_new_task)
                 },
               )
             }
@@ -709,31 +764,58 @@ private fun AuthenticatedCadenceShell(
                 selected = selected,
                 onClick = { currentDestination = destination },
                 icon = { DestinationIcon(destination = destination, selected = selected) },
-                label = { Text(destination.label, maxLines = 1, softWrap = false) },
+                label = {
+                  Text(
+                    text = destination.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                  )
+                },
                 modifier = Modifier.testTag("nav_bar_${destination.name.lowercase()}"),
               )
             }
           }
         },
         floatingActionButton = {
-          if (currentDestination == AppDestination.TIME_BLOCKS) {
-            ExtendedFloatingActionButton(
-              onClick = { openNewBlockEditor() },
-              icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-              text = { Text("New block") },
-              containerColor = MaterialTheme.colorScheme.primary,
-              contentColor = MaterialTheme.colorScheme.onPrimary,
-              modifier = Modifier.testTag("new_block_fab"),
-            )
-          } else if (currentDestination != AppDestination.SETTINGS) {
-            ExtendedFloatingActionButton(
-              onClick = { openNewTaskEditor() },
-              icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-              text = { Text(stringResource(R.string.action_new_task)) },
-              containerColor = MaterialTheme.colorScheme.primary,
-              contentColor = MaterialTheme.colorScheme.onPrimary,
-              modifier = Modifier.testTag("new_task_fab"),
-            )
+          when (currentDestination) {
+            AppDestination.TIME_BLOCKS -> {
+              ExtendedFloatingActionButton(
+                onClick = {
+                  val tbPrefs = preferencesViewModel.timeBlockPrefs.value
+                  openNewBlockEditor(
+                    tbPrefs.defaultStartMinute,
+                    tbPrefs.slotMinutes,
+                  )
+                },
+                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                text = { Text("New block") },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("new_block_fab"),
+              )
+            }
+            AppDestination.JOURNAL -> {
+              ExtendedFloatingActionButton(
+                onClick = { openNewJournalEditor(null, null) },
+                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                text = { Text(stringResource(R.string.action_new_journal)) },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("new_journal_fab"),
+              )
+            }
+            AppDestination.SETTINGS -> Unit
+            else -> {
+              ExtendedFloatingActionButton(
+                onClick = { openNewTaskEditor(null) },
+                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                text = { Text(stringResource(R.string.action_new_task)) },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("new_task_fab"),
+              )
+            }
           }
         },
       ) { innerPadding ->
@@ -749,6 +831,7 @@ private fun AuthenticatedCadenceShell(
   }
 
   if (showEditorSheet) {
+    val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
     TaskEditorSheet(
       editingTask = editingTask,
       availableCategories = availableCategories,
@@ -778,6 +861,9 @@ private fun AuthenticatedCadenceShell(
   }
 
   if (showBlockEditorSheet) {
+    val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
+    val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
+    val selectedDayKey by timeBlockViewModel.selectedDayKey.collectAsStateWithLifecycle()
     TimeBlockEditorSheet(
       editingBlock = editingBlock,
       dayKey = selectedDayKey,
@@ -809,16 +895,49 @@ private fun AuthenticatedCadenceShell(
   }
 
   if (showBlockSettingsSheet) {
+    val tbPrefs by preferencesViewModel.timeBlockPrefs.collectAsStateWithLifecycle()
     TimeBlockSettingsSheet(
-      slotMinutes = preferences.timeBlockSlotMinutes,
-      defaultStartMinute = preferences.timeBlockDefaultStartMinute,
-      dayStartMinute = preferences.timeBlockDayStartMinute,
-      dayEndMinute = preferences.timeBlockDayEndMinute,
+      slotMinutes = tbPrefs.slotMinutes,
+      defaultStartMinute = tbPrefs.defaultStartMinute,
+      dayStartMinute = tbPrefs.dayStartMinute,
+      dayEndMinute = tbPrefs.dayEndMinute,
       onSlotMinutesChange = preferencesViewModel::setTimeBlockSlotMinutes,
       onDefaultStartMinuteChange = preferencesViewModel::setTimeBlockDefaultStartMinute,
       onDayWindowChange = preferencesViewModel::setTimeBlockDayWindow,
       onResetDefaults = preferencesViewModel::resetTimeBlockSettings,
       onDismiss = { showBlockSettingsSheet = false },
+    )
+  }
+
+  if (showJournalEditorSheet) {
+    JournalEditorSheet(
+      editingEntry = editingJournalEntry,
+      initialDayKey = journalInitialDayKey,
+      initialPrompt = journalInitialPrompt,
+      onDismiss = {
+        showJournalEditorSheet = false
+        editingJournalEntry = null
+        journalInitialPrompt = null
+      },
+      onSave = { dayKey, title, content, mood, energyLevel, gratitude, promptQuestion, promptAnswer, tags, pinned ->
+        journalViewModel.saveEntry(
+          editingEntry = editingJournalEntry,
+          dayKey = dayKey,
+          title = title,
+          content = content,
+          mood = mood,
+          energyLevel = energyLevel,
+          gratitude = gratitude,
+          promptQuestion = promptQuestion,
+          promptAnswer = promptAnswer,
+          tags = tags,
+          pinned = pinned,
+        )
+        showJournalEditorSheet = false
+        editingJournalEntry = null
+        journalInitialPrompt = null
+      },
+      onDelete = journalViewModel::deleteEntry,
     )
   }
 }
@@ -830,6 +949,7 @@ private fun DestinationIcon(destination: AppDestination, selected: Boolean) {
     AppDestination.TASKS -> if (selected) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle
     AppDestination.CALENDAR -> if (selected) Icons.Filled.CalendarMonth else Icons.Outlined.CalendarMonth
     AppDestination.TIME_BLOCKS -> if (selected) Icons.Filled.ViewDay else Icons.Outlined.ViewDay
+    AppDestination.JOURNAL -> if (selected) Icons.AutoMirrored.Filled.MenuBook else Icons.AutoMirrored.Outlined.MenuBook
     AppDestination.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
   }
   Icon(imageVector = icon, contentDescription = destination.label)
@@ -840,179 +960,232 @@ private fun DestinationContent(
   destination: AppDestination,
   user: FirebaseUser?,
   isGuest: Boolean,
-  preferences: AppPreferences,
   hasNotificationPermission: Boolean,
-  tasksState: com.example.data.model.UiState<List<TaskItem>>,
-  metrics: com.example.data.model.DashboardMetrics,
-  filteredTasks: List<TaskItem>,
-  selectedTask: TaskItem?,
-  filterScope: TaskFilterScope,
-  selectedPriority: com.example.data.model.TaskPriority?,
-  selectedCategory: String?,
-  availableCategories: List<String>,
-  searchQuery: String,
-  isOnline: Boolean,
-  hasPendingWrites: Boolean,
+  plannerViewModel: TaskPlannerViewModel,
+  timeBlockViewModel: TimeBlockViewModel,
+  journalViewModel: JournalViewModel,
+  preferencesViewModel: PreferencesViewModel,
+  onNavigateToDestination: (AppDestination) -> Unit,
   onCycleTheme: () -> Unit,
-  onNavigateToTasksWithPriority: (com.example.data.model.TaskPriority?) -> Unit,
-  onNavigateToOverdue: () -> Unit,
-  onNewTask: () -> Unit,
-  onNewTaskAt: (Long) -> Unit,
+  onNewTaskAt: (Long?) -> Unit,
   onEditTask: (TaskItem) -> Unit,
-  onSelectTask: (TaskItem) -> Unit,
-  onClearSelectedTask: () -> Unit,
-  onToggleTaskComplete: (TaskItem) -> Unit,
-  onDeleteTask: (TaskItem) -> Unit,
-  onFilterScopeChange: (TaskFilterScope) -> Unit,
-  onTogglePriority: (com.example.data.model.TaskPriority?) -> Unit,
-  onToggleCategory: (String?) -> Unit,
-  onSearchQueryChange: (String) -> Unit,
-  onClearFilters: () -> Unit,
-  onThemeModeChange: (ThemeMode) -> Unit,
-  onTaskRemindersChange: (Boolean) -> Unit,
-  onMorningDigestChange: (Boolean) -> Unit,
-  onMorningDigestTimeChange: (Int, Int) -> Unit,
-  onIntervalNotificationsChange: (Boolean) -> Unit,
-  onIntervalModeChange: (IntervalNotificationMode) -> Unit,
-  onSpecifiedIntervalChange: (Int) -> Unit,
-  onRandomIntervalRangeChange: (Int, Int) -> Unit,
-  onIntervalPauseOvernightChange: (Boolean) -> Unit,
   onRequestNotificationPermission: () -> Unit,
   onSendTestNotification: () -> Unit,
   onSendTestIntervalNotification: () -> Unit,
   onGoogleUpgradeSuccess: () -> Unit,
   onExitGuestMode: () -> Unit,
   onSignOut: () -> Unit,
-  blocksState: UiState<List<TimeBlockItem>>,
-  selectedDayKey: String,
-  selectedDayBlocks: List<TimeBlockItem>,
-  combineModeActive: Boolean,
-  combineSelectedIds: List<String>,
-  onPreviousBlockDay: () -> Unit,
-  onNextBlockDay: () -> Unit,
-  onJumpBlockToday: () -> Unit,
   onOpenBlockSettings: () -> Unit,
-  onToggleCombineMode: () -> Unit,
-  onClearCombineMode: () -> Unit,
-  onToggleSelectForCombine: (String) -> Unit,
-  onCombineBlocks: (TimeBlockItem, TimeBlockItem) -> Unit,
-  onToggleBlockCompleted: (TimeBlockItem) -> Unit,
   onEditBlock: (TimeBlockItem) -> Unit,
-  onDeleteBlock: (TimeBlockItem) -> Unit,
   onNewBlockAt: (Int, Int) -> Unit,
+  onNewJournalEntry: (String?, String?) -> Unit,
+  onEditJournalEntry: (JournalEntryItem) -> Unit,
 ) {
   val saveableStateHolder = rememberSaveableStateHolder()
-  Crossfade(
-    targetState = destination,
-    animationSpec = tween(durationMillis = 130),
-    label = "destinationCrossfade",
-  ) { current ->
-    saveableStateHolder.SaveableStateProvider(current.name) {
-      when (current) {
-      AppDestination.DASHBOARD -> DashboardScreen(
-        userDisplayName = if (isGuest) "Guest" else user?.displayName,
-        tasksState = tasksState,
-        metrics = metrics,
-        isOnline = isOnline,
-        hasPendingWrites = hasPendingWrites,
-        isGuest = isGuest,
-        themeMode = preferences.themeMode,
-        onCycleTheme = onCycleTheme,
-        onToggleTaskComplete = onToggleTaskComplete,
-        onTaskClick = onEditTask,
-        onNavigateToTasksWithPriority = onNavigateToTasksWithPriority,
-        onNavigateToOverdue = onNavigateToOverdue,
-        onNewTaskClick = onNewTask,
-      )
+  saveableStateHolder.SaveableStateProvider(destination.name) {
+    when (destination) {
+      AppDestination.DASHBOARD -> {
+        val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
+        val metrics by plannerViewModel.dashboardMetrics.collectAsStateWithLifecycle()
+        val journalMetrics by journalViewModel.journalMetrics.collectAsStateWithLifecycle()
+        val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
+        val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        val themeMode by preferencesViewModel.themeMode.collectAsStateWithLifecycle()
+        DashboardScreen(
+          userDisplayName = if (isGuest) "Guest" else user?.displayName,
+          tasksState = tasksState,
+          metrics = metrics,
+          journalMetrics = journalMetrics,
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          isGuest = isGuest,
+          themeMode = themeMode,
+          onCycleTheme = onCycleTheme,
+          onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
+          onTaskClick = onEditTask,
+          onNavigateToTasksWithPriority = { priority ->
+            plannerViewModel.clearFilters()
+            plannerViewModel.setFilterScope(TaskFilterScope.TODAY)
+            if (priority != null) plannerViewModel.togglePriorityFilter(priority)
+            onNavigateToDestination(AppDestination.TASKS)
+          },
+          onNavigateToOverdue = {
+            plannerViewModel.clearFilters()
+            plannerViewModel.setFilterScope(TaskFilterScope.OVERDUE)
+            onNavigateToDestination(AppDestination.TASKS)
+          },
+          onNavigateToJournal = { onNavigateToDestination(AppDestination.JOURNAL) },
+          onNewJournalEntry = {
+            onNavigateToDestination(AppDestination.JOURNAL)
+            onNewJournalEntry(null, null)
+          },
+          onNewTaskClick = { onNewTaskAt(null) },
+        )
+      }
 
-      AppDestination.TASKS -> TasksScreen(
-        tasksState = tasksState,
-        filteredTasks = filteredTasks,
-        selectedTask = selectedTask,
-        filterScope = filterScope,
-        selectedPriority = selectedPriority,
-        selectedCategory = selectedCategory,
-        availableCategories = availableCategories,
-        searchQuery = searchQuery,
-        isOnline = isOnline,
-        hasPendingWrites = hasPendingWrites,
-        isGuest = isGuest,
-        onFilterScopeChange = onFilterScopeChange,
-        onTogglePriority = onTogglePriority,
-        onToggleCategory = onToggleCategory,
-        onSearchQueryChange = onSearchQueryChange,
-        onClearFilters = onClearFilters,
-        onSelectTask = onSelectTask,
-        onClearSelectedTask = onClearSelectedTask,
-        onEditTask = onEditTask,
-        onToggleTaskComplete = onToggleTaskComplete,
-        onDeleteTask = onDeleteTask,
-        onNewTaskClick = onNewTask,
-      )
+      AppDestination.TASKS -> {
+        val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
+        val filteredTasks by plannerViewModel.filteredTasks.collectAsStateWithLifecycle()
+        val selectedTask by plannerViewModel.selectedTask.collectAsStateWithLifecycle()
+        val filterScope by plannerViewModel.filterScope.collectAsStateWithLifecycle()
+        val selectedPriority by plannerViewModel.selectedPriority.collectAsStateWithLifecycle()
+        val selectedCategory by plannerViewModel.selectedCategory.collectAsStateWithLifecycle()
+        val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
+        val searchQuery by plannerViewModel.searchQuery.collectAsStateWithLifecycle()
+        val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
+        val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        val scopeCounts by plannerViewModel.scopeCounts.collectAsStateWithLifecycle()
+        TasksScreen(
+          tasksState = tasksState,
+          filteredTasks = filteredTasks,
+          selectedTask = selectedTask,
+          filterScope = filterScope,
+          selectedPriority = selectedPriority,
+          selectedCategory = selectedCategory,
+          availableCategories = availableCategories,
+          searchQuery = searchQuery,
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          isGuest = isGuest,
+          scopeCounts = scopeCounts,
+          onQuickAddTask = plannerViewModel::quickAddTask,
+          onFilterScopeChange = plannerViewModel::setFilterScope,
+          onTogglePriority = plannerViewModel::togglePriorityFilter,
+          onToggleCategory = plannerViewModel::toggleCategoryFilter,
+          onSearchQueryChange = plannerViewModel::setSearchQuery,
+          onClearFilters = plannerViewModel::clearFilters,
+          onSelectTask = { plannerViewModel.selectTask(it.id) },
+          onClearSelectedTask = { plannerViewModel.selectTask(null) },
+          onEditTask = onEditTask,
+          onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
+          onDeleteTask = plannerViewModel::deleteTask,
+          onNewTaskClick = { onNewTaskAt(null) },
+        )
+      }
 
-      AppDestination.CALENDAR -> CalendarScreen(
-        tasksState = tasksState,
-        isOnline = isOnline,
-        hasPendingWrites = hasPendingWrites,
-        isGuest = isGuest,
-        onToggleTaskComplete = onToggleTaskComplete,
-        onEditTask = onEditTask,
-        onDeleteTask = onDeleteTask,
-        onNewTaskAt = onNewTaskAt,
-      )
+      AppDestination.CALENDAR -> {
+        val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
+        val todayKey by plannerViewModel.calendarTodayKey.collectAsStateWithLifecycle()
+        val tasksIndex by plannerViewModel.calendarTasksIndex.collectAsStateWithLifecycle()
+        val unscheduledActiveTasks by plannerViewModel.unscheduledActiveTasks.collectAsStateWithLifecycle()
+        val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
+        val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        CalendarScreen(
+          tasksState = tasksState,
+          todayKey = todayKey,
+          tasksIndex = tasksIndex,
+          unscheduledActiveTasks = unscheduledActiveTasks,
+          onRefreshToday = plannerViewModel::refreshCalendarTodayKey,
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          isGuest = isGuest,
+          onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
+          onEditTask = onEditTask,
+          onDeleteTask = plannerViewModel::deleteTask,
+          onNewTaskAt = { dueMillis -> onNewTaskAt(dueMillis) },
+        )
+      }
 
-      AppDestination.TIME_BLOCKS -> TimeBlockingScreen(
-        blocksState = blocksState,
-        selectedDayKey = selectedDayKey,
-        selectedDayBlocks = selectedDayBlocks,
-        slotMinutes = preferences.timeBlockSlotMinutes,
-        dayStartMinute = preferences.timeBlockDayStartMinute,
-        dayEndMinute = preferences.timeBlockDayEndMinute,
-        combineModeActive = combineModeActive,
-        combineSelectedIds = combineSelectedIds,
-        isOnline = isOnline,
-        hasPendingWrites = hasPendingWrites,
-        isGuest = isGuest,
-        onPreviousDay = onPreviousBlockDay,
-        onNextDay = onNextBlockDay,
-        onJumpToday = onJumpBlockToday,
-        onOpenSettings = onOpenBlockSettings,
-        onToggleCombineMode = onToggleCombineMode,
-        onClearCombineMode = onClearCombineMode,
-        onToggleSelectForCombine = onToggleSelectForCombine,
-        onCombineSelected = onCombineBlocks,
-        onCombineNext = onCombineBlocks,
-        onToggleCompleted = onToggleBlockCompleted,
-        onEditBlock = onEditBlock,
-        onDeleteBlock = onDeleteBlock,
-        onNewBlockAt = onNewBlockAt,
-      )
+      AppDestination.TIME_BLOCKS -> {
+        val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
+        val selectedDayKey by timeBlockViewModel.selectedDayKey.collectAsStateWithLifecycle()
+        val selectedDayBlocks by timeBlockViewModel.selectedDayBlocks.collectAsStateWithLifecycle()
+        val combineModeActive by timeBlockViewModel.combineModeActive.collectAsStateWithLifecycle()
+        val combineSelectedIds by timeBlockViewModel.combineSelectedIds.collectAsStateWithLifecycle()
+        val tbPrefs by preferencesViewModel.timeBlockPrefs.collectAsStateWithLifecycle()
+        val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
+        val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        TimeBlockingScreen(
+          blocksState = blocksState,
+          selectedDayKey = selectedDayKey,
+          selectedDayBlocks = selectedDayBlocks,
+          slotMinutes = tbPrefs.slotMinutes,
+          dayStartMinute = tbPrefs.dayStartMinute,
+          dayEndMinute = tbPrefs.dayEndMinute,
+          combineModeActive = combineModeActive,
+          combineSelectedIds = combineSelectedIds,
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          isGuest = isGuest,
+          onPreviousDay = { timeBlockViewModel.shiftDay(-1) },
+          onNextDay = { timeBlockViewModel.shiftDay(1) },
+          onJumpToday = timeBlockViewModel::jumpToToday,
+          onOpenSettings = onOpenBlockSettings,
+          onToggleCombineMode = timeBlockViewModel::toggleCombineMode,
+          onClearCombineMode = timeBlockViewModel::clearCombineSelection,
+          onToggleSelectForCombine = timeBlockViewModel::toggleBlockForCombine,
+          onCombineSelected = timeBlockViewModel::combineTwoBlocks,
+          onCombineNext = timeBlockViewModel::combineTwoBlocks,
+          onToggleCompleted = timeBlockViewModel::toggleCompleted,
+          onEditBlock = onEditBlock,
+          onDeleteBlock = timeBlockViewModel::deleteTimeBlock,
+          onNewBlockAt = onNewBlockAt,
+        )
+      }
 
-      AppDestination.SETTINGS -> SettingsScreen(
-        userDisplayName = user?.displayName,
-        userEmail = user?.email,
-        userPhotoUrl = user?.photoUrl?.toString(),
-        isGuest = isGuest,
-        preferences = preferences,
-        hasNotificationPermission = hasNotificationPermission,
-        isOnline = isOnline,
-        hasPendingWrites = hasPendingWrites,
-        onThemeModeChange = onThemeModeChange,
-        onTaskRemindersChange = onTaskRemindersChange,
-        onMorningDigestChange = onMorningDigestChange,
-        onMorningDigestTimeChange = onMorningDigestTimeChange,
-        onIntervalNotificationsChange = onIntervalNotificationsChange,
-        onIntervalModeChange = onIntervalModeChange,
-        onSpecifiedIntervalChange = onSpecifiedIntervalChange,
-        onRandomIntervalRangeChange = onRandomIntervalRangeChange,
-        onIntervalPauseOvernightChange = onIntervalPauseOvernightChange,
-        onRequestNotificationPermission = onRequestNotificationPermission,
-        onSendTestNotification = onSendTestNotification,
-        onSendTestIntervalNotification = onSendTestIntervalNotification,
-        onGoogleUpgradeSuccess = onGoogleUpgradeSuccess,
-        onExitGuestMode = onExitGuestMode,
-        onSignOut = onSignOut,
-      )
+      AppDestination.JOURNAL -> {
+        val entriesState by journalViewModel.entriesUiState.collectAsStateWithLifecycle()
+        val filteredEntries by journalViewModel.filteredEntries.collectAsStateWithLifecycle()
+        val selectedEntry by journalViewModel.selectedEntry.collectAsStateWithLifecycle()
+        val metrics by journalViewModel.journalMetrics.collectAsStateWithLifecycle()
+        val selectedMoodFilter by journalViewModel.selectedMoodFilter.collectAsStateWithLifecycle()
+        val pinnedOnly by journalViewModel.pinnedOnly.collectAsStateWithLifecycle()
+        val searchQuery by journalViewModel.searchQuery.collectAsStateWithLifecycle()
+        val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
+        val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        JournalScreen(
+          entriesState = entriesState,
+          filteredEntries = filteredEntries,
+          selectedEntry = selectedEntry,
+          metrics = metrics,
+          selectedMoodFilter = selectedMoodFilter,
+          pinnedOnly = pinnedOnly,
+          searchQuery = searchQuery,
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          isGuest = isGuest,
+          onToggleMoodFilter = journalViewModel::toggleMoodFilter,
+          onTogglePinnedOnly = journalViewModel::togglePinnedOnly,
+          onSearchQueryChange = journalViewModel::setSearchQuery,
+          onClearFilters = journalViewModel::clearFilters,
+          onSelectEntry = { journalViewModel.selectEntry(it.id) },
+          onClearSelectedEntry = { journalViewModel.selectEntry(null) },
+          onTogglePinned = journalViewModel::togglePinned,
+          onEditEntry = onEditJournalEntry,
+          onDeleteEntry = journalViewModel::deleteEntry,
+          onNewEntry = onNewJournalEntry,
+        )
+      }
+
+      AppDestination.SETTINGS -> {
+        val preferences by preferencesViewModel.preferences.collectAsStateWithLifecycle()
+        val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
+        val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        SettingsScreen(
+          userDisplayName = if (isGuest) "Guest" else user?.displayName,
+          userEmail = user?.email,
+          userPhotoUrl = user?.photoUrl?.toString(),
+          isGuest = isGuest,
+          preferences = preferences,
+          hasNotificationPermission = hasNotificationPermission,
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          onThemeModeChange = preferencesViewModel::setThemeMode,
+          onTaskRemindersChange = preferencesViewModel::setTaskRemindersEnabled,
+          onMorningDigestChange = preferencesViewModel::setMorningDigestEnabled,
+          onMorningDigestTimeChange = preferencesViewModel::setMorningDigestTime,
+          onIntervalNotificationsChange = preferencesViewModel::setIntervalNotificationsEnabled,
+          onIntervalModeChange = preferencesViewModel::setIntervalNotificationMode,
+          onSpecifiedIntervalChange = preferencesViewModel::setSpecifiedIntervalMinutes,
+          onRandomIntervalRangeChange = preferencesViewModel::setRandomIntervalRange,
+          onIntervalPauseOvernightChange = preferencesViewModel::setIntervalPauseOvernight,
+          onRequestNotificationPermission = onRequestNotificationPermission,
+          onSendTestNotification = onSendTestNotification,
+          onSendTestIntervalNotification = onSendTestIntervalNotification,
+          onGoogleUpgradeSuccess = onGoogleUpgradeSuccess,
+          onExitGuestMode = onExitGuestMode,
+          onSignOut = onSignOut,
+        )
       }
     }
   }

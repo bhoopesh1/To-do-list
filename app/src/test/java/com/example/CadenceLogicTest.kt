@@ -197,5 +197,101 @@ class CadenceLogicTest {
       nowMillis = now,
     )
     assertEquals(listOf("today-med"), workSearch.map { it.id })
+
+    val counts = TaskMetricsCalculator.computeScopeCounts(tasks, now)
+    assertEquals(2, counts[TaskFilterScope.TODAY])
+    assertEquals(1, counts[TaskFilterScope.UPCOMING])
+    assertEquals(1, counts[TaskFilterScope.OVERDUE])
+    assertEquals(4, counts[TaskFilterScope.ALL])
+    assertEquals(1, counts[TaskFilterScope.COMPLETED])
+  }
+
+  @Test
+  fun timeBlockFormatters_formatsAndParsesAccurately() {
+    val previousLocale = java.util.Locale.getDefault()
+    try {
+      java.util.Locale.setDefault(java.util.Locale.US)
+      val key = com.example.data.model.TimeBlockFormatters.dayKeyFor(2026, Calendar.DECEMBER, 5)
+      assertEquals("2026-12-05", key)
+      assertEquals(
+        Triple(2026, Calendar.DECEMBER, 5),
+        com.example.data.model.TimeBlockFormatters.parseDayKey(key),
+      )
+      assertEquals(
+        "2026-12-06",
+        com.example.data.model.TimeBlockFormatters.shiftDayKey(key, 1),
+      )
+      assertEquals(
+        "2026-11-30",
+        com.example.data.model.TimeBlockFormatters.shiftDayKey(key, -5),
+      )
+      assertEquals(null, com.example.data.model.TimeBlockFormatters.parseDayKey("bad"))
+
+      assertEquals("12:00 AM", com.example.data.model.TimeBlockFormatters.formatMinuteOfDay(0))
+      assertEquals("9:00 AM", com.example.data.model.TimeBlockFormatters.formatMinuteOfDay(540))
+      assertEquals("12:00 PM", com.example.data.model.TimeBlockFormatters.formatMinuteOfDay(720))
+      assertEquals("11:55 PM", com.example.data.model.TimeBlockFormatters.formatMinuteOfDay(1435))
+      assertEquals("9:00 AM – 10:00 AM", com.example.data.model.TimeBlockFormatters.formatRange(540, 60))
+      assertEquals("11:00 PM – 12:00 AM (+1d)", com.example.data.model.TimeBlockFormatters.formatRange(23 * 60, 60))
+    } finally {
+      java.util.Locale.setDefault(previousLocale)
+    }
+  }
+
+  @Test
+  fun journalMetricsCalculator_computesStreaksAndFiltersProperly() {
+    val entries = listOf(
+      com.example.data.model.JournalEntryItem(
+        id = "j-today",
+        dayKey = "2026-12-05",
+        title = "Clear evening",
+        content = "Deep focus and quiet walk",
+        mood = com.example.data.model.JournalMood.CALM.name,
+        energyLevel = 4,
+        gratitude = "Warm tea",
+        tags = listOf("Focus", "Evening"),
+        pinned = false,
+      ),
+      com.example.data.model.JournalEntryItem(
+        id = "j-yesterday",
+        dayKey = "2026-12-04",
+        title = "Shipped milestone",
+        content = "Smooth launch day",
+        mood = com.example.data.model.JournalMood.RADIANT.name,
+        energyLevel = 5,
+        tags = listOf("Wins"),
+        pinned = true,
+      ),
+      com.example.data.model.JournalEntryItem(
+        id = "j-older",
+        dayKey = "2026-12-01",
+        title = "Reset mindset",
+        content = "Slow start but recovered",
+        mood = com.example.data.model.JournalMood.TIRED.name,
+        energyLevel = 2,
+      ),
+    )
+
+    val metrics = com.example.data.model.JournalMetricsCalculator.computeMetrics(
+      entries = entries,
+      todayKey = "2026-12-05",
+    )
+    assertEquals(3, metrics.totalEntries)
+    assertEquals(2, metrics.currentStreak)
+    assertEquals(2, metrics.longestStreak)
+    assertEquals(3, metrics.entriesThisWeek)
+    assertEquals(true, metrics.hasTodayEntry)
+    assertEquals(1, metrics.pinnedCount)
+    assertEquals(1, metrics.moodCounts[com.example.data.model.JournalMood.RADIANT])
+
+    val sortedAll = com.example.data.model.JournalMetricsCalculator.filterAndSortEntries(entries)
+    assertEquals("j-yesterday", sortedAll.first().id)
+
+    val searchCalm = com.example.data.model.JournalMetricsCalculator.filterAndSortEntries(
+      entries = entries,
+      selectedMood = com.example.data.model.JournalMood.CALM,
+      searchQuery = "tea",
+    )
+    assertEquals(listOf("j-today"), searchCalm.map { it.id })
   }
 }

@@ -21,9 +21,15 @@ object TaskMetricsCalculator {
   private val dateTimeFormat = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault())
   }
+  private val reusableCalendar = object : ThreadLocal<Calendar>() {
+    override fun initialValue(): Calendar = Calendar.getInstance()
+  }
+  private val secondaryCalendar = object : ThreadLocal<Calendar>() {
+    override fun initialValue(): Calendar = Calendar.getInstance()
+  }
 
   fun startOfDayMillis(timeMillis: Long = System.currentTimeMillis()): Long {
-    val cal = Calendar.getInstance().apply {
+    val cal = (reusableCalendar.get() ?: Calendar.getInstance()).apply {
       this.timeInMillis = timeMillis
       set(Calendar.HOUR_OF_DAY, 0)
       set(Calendar.MINUTE, 0)
@@ -34,7 +40,7 @@ object TaskMetricsCalculator {
   }
 
   fun endOfDayMillis(timeMillis: Long = System.currentTimeMillis()): Long {
-    val cal = Calendar.getInstance().apply {
+    val cal = (reusableCalendar.get() ?: Calendar.getInstance()).apply {
       this.timeInMillis = timeMillis
       set(Calendar.HOUR_OF_DAY, 23)
       set(Calendar.MINUTE, 59)
@@ -91,10 +97,10 @@ object TaskMetricsCalculator {
     val medActive = activeTasks.count { it.priorityTier == TaskPriority.MEDIUM }
     val lowActive = activeTasks.count { it.priorityTier == TaskPriority.LOW }
 
-    // Build 7-day completion trend ending today using reused Calendar instances
+    // Build 7-day completion trend ending today using reused ThreadLocal Calendar instances
     val dayFormat = dayShortFormat.get() ?: SimpleDateFormat("EEE", Locale.getDefault())
-    val dayCal = Calendar.getInstance()
-    val endCal = Calendar.getInstance()
+    val dayCal = reusableCalendar.get() ?: Calendar.getInstance()
+    val endCal = secondaryCalendar.get() ?: Calendar.getInstance()
     val weeklySeries = (6 downTo 0).map { daysAgo ->
       dayCal.timeInMillis = todayStart
       dayCal.add(Calendar.DAY_OF_YEAR, -daysAgo)
@@ -106,7 +112,7 @@ object TaskMetricsCalculator {
       endCal.set(Calendar.MILLISECOND, 999)
       val dayEnd = endCal.timeInMillis
       val count = completedTasks.count { task ->
-        val completedAt = task.completedAtMillis ?: task.updatedAt?.toDate()?.time
+        val completedAt = task.completedAtMillis ?: task.updatedAt?.seconds?.times(1000L)
         completedAt != null && completedAt in dayStart..dayEnd
       }
       DailyCompletionPoint(
@@ -116,13 +122,14 @@ object TaskMetricsCalculator {
       )
     }
 
-    // Top Focus tasks: overdue or due today or high priority, sorted by priority then due date
-    val focusTasks = sortTasks(activeTasks)
+    // Top Focus tasks: overdue or due today or high priority, sorted in a single pass
+    val focusTasks = activeTasks
       .sortedWith(
         compareBy<TaskItem>(
-          { if (isOverdue(it, nowMillis) || isToday(it.dueAtMillis, nowMillis)) 0 else 1 },
+          { if (it.dueAtMillis != null && (it.dueAtMillis < nowMillis || it.dueAtMillis in todayStart..todayEnd)) 0 else 1 },
           { it.priorityTier.sortRank },
           { it.dueAtMillis ?: Long.MAX_VALUE },
+          { -(it.createdAt?.seconds ?: 0L) },
         )
       )
       .take(4)
@@ -149,7 +156,7 @@ object TaskMetricsCalculator {
     searchQuery: String,
     nowMillis: Long = System.currentTimeMillis(),
   ): List<TaskItem> {
-    val trimmedQuery = searchQuery.trim().lowercase(Locale.getDefault())
+    val trimmedQuery = searchQuery.trim()
     val todayEnd = endOfDayMillis(nowMillis)
     val todayStart = startOfDayMillis(nowMillis)
 
@@ -171,9 +178,9 @@ object TaskMetricsCalculator {
       val matchesCategory = selectedCategory.isNullOrBlank() ||
         task.category.equals(selectedCategory, ignoreCase = true)
       val matchesSearch = trimmedQuery.isEmpty() ||
-        task.title.lowercase(Locale.getDefault()).contains(trimmedQuery) ||
-        task.notes.lowercase(Locale.getDefault()).contains(trimmedQuery) ||
-        task.category.lowercase(Locale.getDefault()).contains(trimmedQuery)
+        task.title.contains(trimmedQuery, ignoreCase = true) ||
+        task.notes.contains(trimmedQuery, ignoreCase = true) ||
+        task.category.contains(trimmedQuery, ignoreCase = true)
 
       matchesScope && matchesPriority && matchesCategory && matchesSearch
     }
@@ -181,13 +188,53 @@ object TaskMetricsCalculator {
     return sortTasks(scoped)
   }
 
+  fun computeScopeCounts(
+    tasks: List<TaskItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Map<TaskFilterScope, Int> {
+    if (tasks.isEmpty()) return emptyMap()
+    val todayEnd = endOfDayMillis(nowMillis)
+    val todayStart = startOfDayMillis(nowMillis)
+
+    var todayCount = 0
+    var upcomingCount = 0
+    var overdueCount = 0
+    var completedCount = 0
+
+    tasks.forEach { task ->
+      if (task.completed) {
+        completedCount++
+      } else {
+        val due = task.dueAtMillis
+        if (task.dailyReminderEnabled || due == null || due in todayStart..todayEnd || due < nowMillis) {
+          todayCount++
+        }
+        if (due != null && due > todayEnd) {
+          upcomingCount++
+        }
+        if (due != null && due < nowMillis) {
+          overdueCount++
+        }
+      }
+    }
+
+    return mapOf(
+      TaskFilterScope.TODAY to todayCount,
+      TaskFilterScope.UPCOMING to upcomingCount,
+      TaskFilterScope.OVERDUE to overdueCount,
+      TaskFilterScope.ALL to tasks.size,
+      TaskFilterScope.COMPLETED to completedCount,
+    )
+  }
+
   fun sortTasks(tasks: List<TaskItem>): List<TaskItem> {
+    if (tasks.size <= 1) return tasks
     return tasks.sortedWith(
       compareBy<TaskItem>(
         { if (it.completed) 1 else 0 },
         { it.priorityTier.sortRank },
         { it.dueAtMillis ?: Long.MAX_VALUE },
-        { -(it.createdAt?.toDate()?.time ?: 0L) },
+        { -(it.createdAt?.seconds ?: 0L) },
       )
     )
   }
@@ -209,7 +256,7 @@ object TaskMetricsCalculator {
   }
 
   fun formatTimeOfDay(hour: Int, minute: Int): String {
-    val cal = Calendar.getInstance().apply {
+    val cal = (reusableCalendar.get() ?: Calendar.getInstance()).apply {
       set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
       set(Calendar.MINUTE, minute.coerceIn(0, 59))
     }

@@ -71,7 +71,7 @@ class TimeBlockViewModel(
     }
     .stateIn(
       scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      started = SharingStarted.Lazily,
       initialValue = UiState.Loading,
     )
 
@@ -85,7 +85,7 @@ class TimeBlockViewModel(
     .flowOn(Dispatchers.Default)
     .stateIn(
       scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      started = SharingStarted.Lazily,
       initialValue = emptyList(),
     )
 
@@ -252,6 +252,5 @@ class TimeBlockViewModel(
 
   private companion object {
     const val TAG = "TimeBlockVM"
-    const val STOP_TIMEOUT_MILLIS = 5000L
   }
 }

@@ -2,7 +2,9 @@ package com.example.ui.screens
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -22,7 +24,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -32,10 +36,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyCompletionPoint
 import com.example.data.model.DashboardMetrics
+import com.example.data.model.JournalMetrics
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.ThemeMode
@@ -71,6 +78,7 @@ fun DashboardScreen(
   userDisplayName: String?,
   tasksState: UiState<List<TaskItem>>,
   metrics: DashboardMetrics,
+  journalMetrics: JournalMetrics = JournalMetrics(),
   isOnline: Boolean,
   hasPendingWrites: Boolean,
   isGuest: Boolean = false,
@@ -80,6 +88,8 @@ fun DashboardScreen(
   onTaskClick: (TaskItem) -> Unit,
   onNavigateToTasksWithPriority: (TaskPriority?) -> Unit,
   onNavigateToOverdue: () -> Unit,
+  onNavigateToJournal: () -> Unit = {},
+  onNewJournalEntry: () -> Unit = {},
   onNewTaskClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -105,7 +115,7 @@ fun DashboardScreen(
         .testTag("dashboard_list"),
     ) {
       // Editorial Greeting Header
-      item {
+      item(key = "header", contentType = "header") {
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -139,7 +149,7 @@ fun DashboardScreen(
 
       when (tasksState) {
         is UiState.Loading -> {
-          item {
+          item(key = "loading", contentType = "loading") {
             Box(
               contentAlignment = Alignment.Center,
               modifier = Modifier
@@ -152,7 +162,7 @@ fun DashboardScreen(
         }
 
         is UiState.Error -> {
-          item {
+          item(key = "error", contentType = "error") {
             Surface(
               color = MaterialTheme.colorScheme.errorContainer,
               contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -171,7 +181,7 @@ fun DashboardScreen(
         is UiState.Success -> {
           // Overdue nudge banner if needed
           if (metrics.overdueCount > 0) {
-            item {
+            item(key = "overdue_banner", contentType = "overdue_banner") {
               Surface(
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -208,7 +218,7 @@ fun DashboardScreen(
           }
 
           // Progress Ring + 7-Day Momentum Trend (side-by-side on medium/tablet, stacked on phone)
-          item {
+          item(key = "progress_and_momentum", contentType = "summary_cards") {
             if (isTwoColumn) {
               Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -236,7 +246,7 @@ fun DashboardScreen(
           }
 
           // Priority Tiers Breakdown Row
-          item {
+          item(key = "priority_breakdown", contentType = "priority_breakdown") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
               Text(
                 text = "Active by priority",
@@ -269,8 +279,17 @@ fun DashboardScreen(
             }
           }
 
+          // Daily Journal Quick Check-In Card
+          item(key = "daily_journal_callout", contentType = "journal_callout") {
+            DashboardJournalCard(
+              journalMetrics = journalMetrics,
+              onOpenJournal = onNavigateToJournal,
+              onWriteEntry = onNewJournalEntry,
+            )
+          }
+
           // Top Focus Tasks Section
-          item {
+          item(key = "focus_header", contentType = "section_header") {
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween,
@@ -299,7 +318,7 @@ fun DashboardScreen(
           }
 
           if (metrics.focusTasks.isEmpty()) {
-            item {
+            item(key = "focus_empty", contentType = "focus_empty") {
               if (tasksState.data.isEmpty()) {
                 EditorialEmptyState(
                   title = "Begin your daily cadence",
@@ -346,16 +365,21 @@ fun DashboardScreen(
               }
             }
           } else {
-            items(metrics.focusTasks, key = { it.id }) { task ->
+            items(
+              items = metrics.focusTasks,
+              key = { it.id },
+              contentType = { "task_card" },
+            ) { task ->
               EditorialTaskCard(
                 task = task,
                 onToggleComplete = { onToggleTaskComplete(task) },
                 onClick = { onTaskClick(task) },
+                modifier = Modifier.animateItem(),
               )
             }
           }
 
-          item { Spacer(modifier = Modifier.height(72.dp)) }
+          item(key = "bottom_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(72.dp)) }
         }
       }
     }
@@ -369,8 +393,13 @@ private fun TodayProgressCard(
 ) {
   val animatedSweep by animateFloatAsState(
     targetValue = metrics.todayProgress * 360f,
-    animationSpec = spring(stiffness = Spring.StiffnessLow),
+    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
     label = "progressSweep",
+  )
+  val animatedPercentage by animateIntAsState(
+    targetValue = metrics.todayPercentage,
+    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+    label = "progressPercentage",
   )
 
   val trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -422,7 +451,7 @@ private fun TodayProgressCard(
         }
 
         Text(
-          text = "${metrics.todayPercentage}%",
+          text = "$animatedPercentage%",
           style = MaterialTheme.typography.titleLarge.copy(
             fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
           ),
@@ -486,6 +515,13 @@ private fun WeeklyMomentumCard(
   val todayColor = MaterialTheme.colorScheme.primary
   val priorColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.72f)
   val emptyTrackColor = MaterialTheme.colorScheme.surfaceVariant
+  var chartRevealed by remember { mutableStateOf(false) }
+  LaunchedEffect(Unit) { chartRevealed = true }
+  val barRevealProgress by animateFloatAsState(
+    targetValue = if (chartRevealed) 1f else 0f,
+    animationSpec = spring(stiffness = Spring.StiffnessLow),
+    label = "momentumBarReveal",
+  )
 
   Card(
     modifier = modifier.fillMaxWidth(),
@@ -540,11 +576,12 @@ private fun WeeklyMomentumCard(
             )
 
             val fraction = (point.completedCount.toFloat() / maxCount.toFloat()).coerceIn(0f, 1f)
-            val barHeight = if (point.completedCount > 0) {
+            val targetBarHeight = if (point.completedCount > 0) {
               (size.height * fraction).coerceAtLeast(10.dp.toPx())
             } else {
               0f
             }
+            val barHeight = targetBarHeight * barRevealProgress.coerceIn(0f, 1f)
 
             if (barHeight > 0f) {
               drawRoundRect(
@@ -587,6 +624,11 @@ private fun PrioritySummaryTile(
   modifier: Modifier = Modifier,
 ) {
   val accent = priorityAccentColor(priority)
+  val animatedCount by animateIntAsState(
+    targetValue = count,
+    animationSpec = tween(durationMillis = 180),
+    label = "priorityCount",
+  )
   Card(
     modifier = modifier
       .clickable(onClick = onClick)
@@ -608,7 +650,7 @@ private fun PrioritySummaryTile(
       ) {}
       Spacer(modifier = Modifier.height(10.dp))
       Text(
-        text = count.toString(),
+        text = animatedCount.toString(),
         style = MaterialTheme.typography.headlineMedium.copy(
           fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
         ),
@@ -623,8 +665,89 @@ private fun PrioritySummaryTile(
   }
 }
 
+@Composable
+private fun DashboardJournalCard(
+  journalMetrics: JournalMetrics,
+  onOpenJournal: () -> Unit,
+  onWriteEntry: () -> Unit,
+) {
+  Card(
+    onClick = onOpenJournal,
+    shape = MaterialTheme.shapes.large,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("dashboard_journal_card"),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+      Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.size(44.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = if (journalMetrics.currentStreak > 0) {
+              Icons.Outlined.LocalFireDepartment
+            } else {
+              Icons.AutoMirrored.Outlined.MenuBook
+            },
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+      }
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "Daily Journal",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = when {
+            journalMetrics.hasTodayEntry -> {
+              "${journalMetrics.currentStreak}d streak · Today logged"
+            }
+            journalMetrics.currentStreak > 0 -> {
+              "${journalMetrics.currentStreak}d streak · Capture today's reflection"
+            }
+            else -> {
+              "Mood, gratitude & quiet daily reflections"
+            }
+          },
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Spacer(modifier = Modifier.width(8.dp))
+      OutlinedButton(
+        onClick = onWriteEntry,
+        shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        modifier = Modifier.testTag("dashboard_write_journal_button"),
+      ) {
+        Text(if (journalMetrics.hasTodayEntry) "Add" else "Reflect")
+      }
+    }
+  }
+}
+
+private val DASHBOARD_DATE_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue(): SimpleDateFormat = SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
+}
+
 private fun formatDashboardDateLabel(): String =
-  SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
+  (DASHBOARD_DATE_FORMAT.get() ?: SimpleDateFormat("EEEE, MMM d", Locale.getDefault())).format(Date())
 
 private fun computeGreeting(): String {
   val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)

@@ -13,6 +13,10 @@ import com.example.data.preferences.ConnectivityObserver
 import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.TaskDataSource
 import com.example.notifications.ReminderScheduler
+import com.example.ui.screens.CalendarDayKey
+import com.example.ui.screens.CalendarTasksIndex
+import com.example.ui.screens.buildCalendarTasksIndex
+import com.example.ui.screens.dayKeyFromMillis
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -100,7 +104,7 @@ class TaskPlannerViewModel(
   val isOnline: StateFlow<Boolean> = connectivityObserver.isOnline
     .stateIn(
       scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      started = SharingStarted.Lazily,
       initialValue = true,
     )
 
@@ -124,7 +128,7 @@ class TaskPlannerViewModel(
     }
     .stateIn(
       scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      started = SharingStarted.Lazily,
       initialValue = UiState.Loading,
     )
 
@@ -155,7 +159,7 @@ class TaskPlannerViewModel(
     .flowOn(Dispatchers.Default)
     .stateIn(
       scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      started = SharingStarted.Lazily,
       initialValue = DashboardMetrics(),
     )
 
@@ -170,8 +174,20 @@ class TaskPlannerViewModel(
     .flowOn(Dispatchers.Default)
     .stateIn(
       scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      started = SharingStarted.Lazily,
       initialValue = TaskItem.DEFAULT_CATEGORIES,
+    )
+
+  val scopeCounts: StateFlow<Map<TaskFilterScope, Int>> = tasksUiState
+    .map { state ->
+      val allTasks = (state as? UiState.Success)?.data.orEmpty()
+      TaskMetricsCalculator.computeScopeCounts(allTasks)
+    }
+    .flowOn(Dispatchers.Default)
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Lazily,
+      initialValue = emptyMap(),
     )
 
   val filteredTasks: StateFlow<List<TaskItem>> = combine(
@@ -193,7 +209,36 @@ class TaskPlannerViewModel(
     .flowOn(Dispatchers.Default)
     .stateIn(
       scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      started = SharingStarted.Lazily,
+      initialValue = emptyList(),
+    )
+
+  private val _calendarTodayKey = MutableStateFlow(dayKeyFromMillis(System.currentTimeMillis()))
+  val calendarTodayKey: StateFlow<CalendarDayKey> = _calendarTodayKey.asStateFlow()
+
+  val calendarTasksIndex: StateFlow<CalendarTasksIndex> = combine(
+    tasksUiState,
+    _calendarTodayKey,
+  ) { state, todayKey ->
+    val allTasks = (state as? UiState.Success)?.data.orEmpty()
+    buildCalendarTasksIndex(allTasks, todayKey)
+  }
+    .flowOn(Dispatchers.Default)
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Lazily,
+      initialValue = CalendarTasksIndex(),
+    )
+
+  val unscheduledActiveTasks: StateFlow<List<TaskItem>> = tasksUiState
+    .map { state ->
+      val allTasks = (state as? UiState.Success)?.data.orEmpty()
+      TaskMetricsCalculator.sortTasks(allTasks.filter { !it.completed && it.dueAtMillis == null })
+    }
+    .flowOn(Dispatchers.Default)
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Lazily,
       initialValue = emptyList(),
     )
 
@@ -205,9 +250,16 @@ class TaskPlannerViewModel(
     tasks.firstOrNull { it.id == id }
   }.stateIn(
     scope = viewModelScope,
-    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    started = SharingStarted.Lazily,
     initialValue = null,
   )
+
+  fun refreshCalendarTodayKey() {
+    val current = dayKeyFromMillis(System.currentTimeMillis())
+    if (_calendarTodayKey.value != current) {
+      _calendarTodayKey.value = current
+    }
+  }
 
   fun setFilterScope(scope: TaskFilterScope) {
     _filterScope.value = scope
@@ -233,6 +285,37 @@ class TaskPlannerViewModel(
     _selectedPriority.value = null
     _selectedCategory.value = null
     _searchQuery.value = ""
+  }
+
+  fun quickAddTask(rawTitle: String) {
+    val cleanTitle = rawTitle.trim().take(TaskItem.MAX_TITLE_LENGTH)
+    if (cleanTitle.isEmpty()) return
+
+    val targetPriority = _selectedPriority.value ?: TaskPriority.MEDIUM
+    val targetCategory = _selectedCategory.value ?: TaskItem.DEFAULT_CATEGORIES.first()
+    val dueAtMillis = if (_filterScope.value == TaskFilterScope.UPCOMING) {
+      TaskMetricsCalculator.endOfDayMillis() + 9L * 3_600_000L + 1L
+    } else {
+      null
+    }
+
+    if (_filterScope.value == TaskFilterScope.COMPLETED || _filterScope.value == TaskFilterScope.OVERDUE) {
+      _filterScope.value = TaskFilterScope.TODAY
+    }
+    if (_searchQuery.value.isNotBlank()) {
+      _searchQuery.value = ""
+    }
+
+    saveTask(
+      editingTask = null,
+      title = cleanTitle,
+      notes = "",
+      priority = targetPriority,
+      category = targetCategory,
+      dueAtMillis = dueAtMillis,
+      reminderEnabled = false,
+      dailyReminderEnabled = false,
+    )
   }
 
   fun saveTask(
@@ -349,6 +432,5 @@ class TaskPlannerViewModel(
 
   private companion object {
     const val TAG = "TaskPlannerVM"
-    const val STOP_TIMEOUT_MILLIS = 5000L
   }
 }
