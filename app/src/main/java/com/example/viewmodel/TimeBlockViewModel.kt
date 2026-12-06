@@ -11,6 +11,7 @@ import com.example.data.model.UiState
 import com.example.data.repository.TimeBlockDataSource
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -36,9 +38,6 @@ class TimeBlockViewModel(
 
   private val _selectedDayKey = MutableStateFlow(TimeBlockFormatters.dayKeyForMillis())
   val selectedDayKey: StateFlow<String> = _selectedDayKey.asStateFlow()
-
-  private val _gridBlockDuration = MutableStateFlow(TimeBlockDuration.H1)
-  val gridBlockDuration: StateFlow<TimeBlockDuration> = _gridBlockDuration.asStateFlow()
 
   private val _combineModeActive = MutableStateFlow(false)
   val combineModeActive: StateFlow<Boolean> = _combineModeActive.asStateFlow()
@@ -60,6 +59,7 @@ class TimeBlockViewModel(
       )
       UiState.Success(sorted)
     }
+    .flowOn(Dispatchers.Default)
     .catch { error ->
       val firestoreError = generateSequence(error) { it.cause }
         .filterIsInstance<FirebaseFirestoreException>()
@@ -81,11 +81,13 @@ class TimeBlockViewModel(
   ) { state, dayKey ->
     val all = (state as? UiState.Success)?.data.orEmpty()
     all.filter { it.dayKey == dayKey }
-  }.stateIn(
-    scope = viewModelScope,
-    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-    initialValue = emptyList(),
-  )
+  }
+    .flowOn(Dispatchers.Default)
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = emptyList(),
+    )
 
   fun setDayKey(dayKey: String) {
     _selectedDayKey.value = dayKey
@@ -98,10 +100,6 @@ class TimeBlockViewModel(
 
   fun jumpToToday() {
     setDayKey(TimeBlockFormatters.dayKeyForMillis())
-  }
-
-  fun setGridBlockDuration(duration: TimeBlockDuration) {
-    _gridBlockDuration.value = duration
   }
 
   fun toggleCombineMode() {

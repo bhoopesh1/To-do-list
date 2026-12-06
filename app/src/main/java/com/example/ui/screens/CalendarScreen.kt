@@ -1,10 +1,7 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,9 +48,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,8 +68,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.model.CalendarRange
 import com.example.data.model.TaskItem
+import com.example.data.model.TaskPriority
 import com.example.data.model.UiState
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
@@ -79,10 +79,37 @@ import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.priorityAccentColor
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.TaskMetricsCalculator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private val FMT_MONTH_YEAR = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue() = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+}
+private val FMT_SHORT_DATE = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue() = SimpleDateFormat("MMM d", Locale.getDefault())
+}
+private val FMT_SHORT_MONTH = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue() = SimpleDateFormat("MMM", Locale.getDefault())
+}
+private val FMT_SHORT_MONTH_YEAR = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue() = SimpleDateFormat("MMM yyyy", Locale.getDefault())
+}
+private val FMT_DAY_HEADER_SHORT = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue() = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+}
+private val FMT_DAY_HEADER_FULL = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue() = SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
+}
+private val FMT_DOW_SHORT = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue() = SimpleDateFormat("EEE", Locale.getDefault())
+}
+private val FMT_TIME = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue() = SimpleDateFormat("h:mm a", Locale.getDefault())
+}
 
 private val CalendarDayKeySaver: Saver<CalendarDayKey, IntArray> = Saver(
   save = { intArrayOf(it.year, it.month, it.dayOfMonth) },
@@ -103,54 +130,45 @@ fun CalendarScreen(
   onNewTaskAt: (Long) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val todayKey = remember { dayKeyFromMillis(System.currentTimeMillis()) }
+  var todayKey by remember { mutableStateOf(dayKeyFromMillis(System.currentTimeMillis())) }
   var selectedRange by rememberSaveable { mutableStateOf(CalendarRange.ONE_MONTH) }
   var selectedDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
   var anchorDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
+
+  LifecycleResumeEffect(Unit) {
+    val current = dayKeyFromMillis(System.currentTimeMillis())
+    if (current != todayKey) {
+      val wasOnToday = selectedDay == todayKey && anchorDay == todayKey
+      todayKey = current
+      if (wasOnToday) {
+        selectedDay = current
+        anchorDay = current
+      }
+    }
+    onPauseOrDispose {}
+  }
 
   val allTasks = remember(tasksState) {
     (tasksState as? UiState.Success)?.data.orEmpty()
   }
 
-  // Pre-index scheduled tasks and daily-reminded tasks by local CalendarDayKey for smooth rendering
-  val tasksByDay = remember(allTasks, todayKey) {
-    val grouped = HashMap<CalendarDayKey, MutableList<TaskItem>>()
-    allTasks.forEach { task ->
-      val due = task.dueAtMillis
-      val deadlineKey = due?.let { dayKeyFromMillis(it) }
-      if (deadlineKey != null) {
-        val list = grouped.getOrPut(deadlineKey) { mutableListOf() }
-        if (list.none { it.id == task.id }) list.add(task)
-      }
-
-      if (task.dailyReminderEnabled && !task.completed) {
-        val horizonKey = todayKey.shiftDays(60)
-        val endKey = if (deadlineKey != null && due < todayKey.toMillis(0, 0)) {
-          null
-        } else if (deadlineKey != null && deadlineKey.toMillis(0, 0) < horizonKey.toMillis(0, 0)) {
-          deadlineKey
-        } else {
-          horizonKey
-        }
-
-        if (endKey != null) {
-          var cursor = todayKey
-          var guard = 0
-          while (guard <= 60) {
-            val list = grouped.getOrPut(cursor) { mutableListOf() }
-            if (list.none { it.id == task.id }) list.add(task)
-            if (cursor == endKey) break
-            cursor = cursor.shiftDays(1)
-            guard++
-          }
-        }
-      }
+  val tasksIndex by produceState(
+    initialValue = CalendarTasksIndex(),
+    allTasks,
+    todayKey,
+  ) {
+    value = withContext(Dispatchers.Default) {
+      buildCalendarTasksIndex(allTasks, todayKey)
     }
-    grouped.mapValues { (_, list) -> TaskMetricsCalculator.sortTasks(list) }
   }
 
-  val unscheduledActiveTasks = remember(allTasks) {
-    TaskMetricsCalculator.sortTasks(allTasks.filter { !it.completed && it.dueAtMillis == null })
+  val unscheduledActiveTasks by produceState(
+    initialValue = emptyList(),
+    allTasks,
+  ) {
+    value = withContext(Dispatchers.Default) {
+      TaskMetricsCalculator.sortTasks(allTasks.filter { !it.completed && it.dueAtMillis == null })
+    }
   }
 
   fun shiftPeriod(direction: Int) {
@@ -177,12 +195,27 @@ fun CalendarScreen(
       }
       CalendarRange.THREE_MONTHS -> {
         anchorDay = anchorDay.shiftMonths(direction * 3)
+        selectedDay = if (anchorDay.year == todayKey.year && anchorDay.month == todayKey.month) {
+          todayKey
+        } else {
+          CalendarDayKey(anchorDay.year, anchorDay.month, 1)
+        }
       }
       CalendarRange.SIX_MONTHS -> {
         anchorDay = anchorDay.shiftMonths(direction * 6)
+        selectedDay = if (anchorDay.year == todayKey.year && anchorDay.month == todayKey.month) {
+          todayKey
+        } else {
+          CalendarDayKey(anchorDay.year, anchorDay.month, 1)
+        }
       }
       CalendarRange.ONE_YEAR -> {
         anchorDay = anchorDay.copy(year = anchorDay.year + direction)
+        selectedDay = if (anchorDay.year == todayKey.year) {
+          todayKey
+        } else {
+          CalendarDayKey(anchorDay.year, Calendar.JANUARY, 1)
+        }
       }
     }
   }
@@ -358,12 +391,10 @@ fun CalendarScreen(
       }
 
       is UiState.Success -> {
-        AnimatedContent(
+        Crossfade(
           targetState = selectedRange,
-          transitionSpec = {
-            fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(110))
-          },
-          label = "calendarRangeTransition",
+          animationSpec = tween(durationMillis = 100),
+          label = "calendarRangeCrossfade",
           modifier = Modifier
             .fillMaxWidth()
             .weight(1f),
@@ -372,7 +403,7 @@ fun CalendarScreen(
             CalendarRange.ONE_DAY -> OneDayTimelineView(
               day = selectedDay,
               todayKey = todayKey,
-              dayTasks = tasksByDay[selectedDay].orEmpty(),
+              dayTasks = tasksIndex.tasksFor(selectedDay),
               unscheduledTodayTasks = if (selectedDay == todayKey) unscheduledActiveTasks else emptyList(),
               onToggleTaskComplete = onToggleTaskComplete,
               onEditTask = onEditTask,
@@ -384,7 +415,7 @@ fun CalendarScreen(
               days = remember(anchorDay) { listOf(anchorDay, anchorDay.shiftDays(1), anchorDay.shiftDays(2)) },
               todayKey = todayKey,
               selectedDay = selectedDay,
-              tasksByDay = tasksByDay,
+              tasksIndex = tasksIndex,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
               onEditTask = onEditTask,
@@ -395,7 +426,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksByDay = tasksByDay,
+              tasksIndex = tasksIndex,
               onSelectDay = {
                 selectedDay = it
                 anchorDay = it
@@ -412,7 +443,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksByDay = tasksByDay,
+              tasksIndex = tasksIndex,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
               onEditTask = onEditTask,
@@ -425,7 +456,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksByDay = tasksByDay,
+              tasksIndex = tasksIndex,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
               onEditTask = onEditTask,
@@ -438,7 +469,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksByDay = tasksByDay,
+              tasksIndex = tasksIndex,
               onSelectDay = { selectedDay = it },
               onOpenMonth = { monthDay ->
                 anchorDay = monthDay
@@ -460,7 +491,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksByDay = tasksByDay,
+              tasksIndex = tasksIndex,
               onSelectDay = { selectedDay = it },
               onOpenMonth = { monthDay ->
                 anchorDay = monthDay
@@ -482,7 +513,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksByDay = tasksByDay,
+              tasksIndex = tasksIndex,
               onSelectDay = { selectedDay = it },
               onOpenMonth = { monthDay ->
                 anchorDay = monthDay
@@ -516,13 +547,12 @@ private fun OneDayTimelineView(
   onDeleteTask: (TaskItem) -> Unit,
   onAddTaskAtHour: (Int) -> Unit,
 ) {
-  val listState = rememberLazyListState()
   val tasksByHour = remember(dayTasks, day) {
     val map = HashMap<Int, MutableList<TaskItem>>()
     val cal = Calendar.getInstance()
     dayTasks.forEach { task ->
       val due = task.dueAtMillis
-      val dueKey = due?.let { dayKeyFromMillis(it) }
+      val dueKey = due?.let { dayKeyFromMillis(it, cal) }
       val hour = if (due != null && dueKey == day) {
         cal.timeInMillis = due
         cal.get(Calendar.HOUR_OF_DAY)
@@ -539,17 +569,14 @@ private fun OneDayTimelineView(
     map
   }
 
-  val firstScheduledHour = remember(tasksByHour) {
-    tasksByHour.keys.minOrNull() ?: 8
-  }
-
-  LaunchedEffect(day) {
-    val targetIndex = (firstScheduledHour - 1).coerceIn(0, 18)
-    listState.scrollToItem(targetIndex)
+  val listState = key(day) {
+    val firstScheduledHour = tasksByHour.keys.minOrNull() ?: 8
+    val initialIndex = (firstScheduledHour - 1).coerceIn(0, 18)
+    rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
   }
 
   val dayHeaderText = remember(day, todayKey) {
-    val fmt = SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
+    val fmt = FMT_DAY_HEADER_FULL.get() ?: SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
     val base = fmt.format(Date(day.toMillis()))
     if (day == todayKey) "Today · $base" else base
   }
@@ -715,14 +742,12 @@ private fun MultiDayColumnsView(
   days: List<CalendarDayKey>,
   todayKey: CalendarDayKey,
   selectedDay: CalendarDayKey,
-  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  tasksIndex: CalendarTasksIndex,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onEditTask: (TaskItem) -> Unit,
   onAddTaskForDay: (CalendarDayKey) -> Unit,
 ) {
-  val dowFormat = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
-
   Row(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     modifier = Modifier
@@ -732,8 +757,11 @@ private fun MultiDayColumnsView(
     days.forEach { day ->
       val isToday = day == todayKey
       val isSelected = day == selectedDay
-      val dayTasks = tasksByDay[day].orEmpty()
-      val dowLabel = remember(day) { dowFormat.format(Date(day.toMillis())) }
+      val dayTasks = tasksIndex.tasksFor(day)
+      val dowLabel = remember(day) {
+        val fmt = FMT_DOW_SHORT.get() ?: SimpleDateFormat("EEE", Locale.getDefault())
+        fmt.format(Date(day.toMillis()))
+      }
 
       Card(
         shape = MaterialTheme.shapes.medium,
@@ -844,7 +872,7 @@ private fun OneWeekCalendarView(
   anchorDay: CalendarDayKey,
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
-  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  tasksIndex: CalendarTasksIndex,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onEditTask: (TaskItem) -> Unit,
@@ -860,7 +888,7 @@ private fun OneWeekCalendarView(
         days = weekDays,
         todayKey = todayKey,
         selectedDay = selectedDay,
-        tasksByDay = tasksByDay,
+        tasksIndex = tasksIndex,
         onSelectDay = onSelectDay,
         onToggleTaskComplete = onToggleTaskComplete,
         onEditTask = onEditTask,
@@ -875,7 +903,7 @@ private fun OneWeekCalendarView(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
           weekDays.forEachIndexed { idx, day ->
-            val dayTasks = tasksByDay[day].orEmpty()
+            val dayTasks = tasksIndex.tasksFor(day)
             CalendarGridDayCell(
               day = day,
               weekdayLabel = WEEKDAY_SHORT_LABELS[idx],
@@ -892,7 +920,7 @@ private fun OneWeekCalendarView(
         SelectedDayAgendaPane(
           selectedDay = selectedDay,
           todayKey = todayKey,
-          dayTasks = tasksByDay[selectedDay].orEmpty(),
+          dayTasks = tasksIndex.tasksFor(selectedDay),
           onToggleTaskComplete = onToggleTaskComplete,
           onEditTask = onEditTask,
           onDeleteTask = onDeleteTask,
@@ -912,7 +940,7 @@ private fun TwoWeeksOrMonthGridView(
   anchorDay: CalendarDayKey,
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
-  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  tasksIndex: CalendarTasksIndex,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onEditTask: (TaskItem) -> Unit,
@@ -949,7 +977,7 @@ private fun TwoWeeksOrMonthGridView(
             currentMonth = if (isTwoWeeks) null else anchorDay.month,
             todayKey = todayKey,
             selectedDay = selectedDay,
-            tasksByDay = tasksByDay,
+            tasksIndex = tasksIndex,
             onSelectDay = onSelectDay,
           )
         }
@@ -966,7 +994,7 @@ private fun TwoWeeksOrMonthGridView(
           SelectedDayAgendaPane(
             selectedDay = selectedDay,
             todayKey = todayKey,
-            dayTasks = tasksByDay[selectedDay].orEmpty(),
+            dayTasks = tasksIndex.tasksFor(selectedDay),
             onToggleTaskComplete = onToggleTaskComplete,
             onEditTask = onEditTask,
             onDeleteTask = onDeleteTask,
@@ -989,7 +1017,7 @@ private fun TwoWeeksOrMonthGridView(
             currentMonth = if (isTwoWeeks) null else anchorDay.month,
             todayKey = todayKey,
             selectedDay = selectedDay,
-            tasksByDay = tasksByDay,
+            tasksIndex = tasksIndex,
             onSelectDay = onSelectDay,
           )
         }
@@ -997,7 +1025,7 @@ private fun TwoWeeksOrMonthGridView(
         SelectedDayAgendaPane(
           selectedDay = selectedDay,
           todayKey = todayKey,
-          dayTasks = tasksByDay[selectedDay].orEmpty(),
+          dayTasks = tasksIndex.tasksFor(selectedDay),
           onToggleTaskComplete = onToggleTaskComplete,
           onEditTask = onEditTask,
           onDeleteTask = onDeleteTask,
@@ -1032,7 +1060,7 @@ private fun CalendarRowsBlock(
   currentMonth: Int?,
   todayKey: CalendarDayKey,
   selectedDay: CalendarDayKey,
-  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  tasksIndex: CalendarTasksIndex,
   onSelectDay: (CalendarDayKey) -> Unit,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1048,7 +1076,7 @@ private fun CalendarRowsBlock(
             isCurrentMonth = currentMonth == null || day.month == currentMonth,
             isToday = day == todayKey,
             isSelected = day == selectedDay,
-            dayTasks = tasksByDay[day].orEmpty(),
+            dayTasks = tasksIndex.tasksFor(day),
             onClick = { onSelectDay(day) },
             modifier = Modifier.weight(1f),
           )
@@ -1156,9 +1184,9 @@ private fun SelectedDayAgendaPane(
   onAddTask: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val dayFormatter = remember { SimpleDateFormat("EEEE, MMM d", Locale.getDefault()) }
   val headerTitle = remember(selectedDay, todayKey) {
-    val base = dayFormatter.format(Date(selectedDay.toMillis()))
+    val fmt = FMT_DAY_HEADER_FULL.get() ?: SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
+    val base = fmt.format(Date(selectedDay.toMillis()))
     if (selectedDay == todayKey) "Today · $base" else base
   }
 
@@ -1243,7 +1271,10 @@ private fun CompactSchedulePill(
   val accent = priorityAccentColor(task.priorityTier)
   val timeText = remember(task.dueAtMillis, showTime) {
     if (!showTime || task.dueAtMillis == null) null
-    else SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(task.dueAtMillis))
+    else {
+      val fmt = FMT_TIME.get() ?: SimpleDateFormat("h:mm a", Locale.getDefault())
+      fmt.format(Date(task.dueAtMillis))
+    }
   }
 
   Surface(
@@ -1314,37 +1345,90 @@ private fun CompactSchedulePill(
   }
 }
 
-private fun buildWeekDays(anchor: CalendarDayKey): List<CalendarDayKey> {
-  val cal = Calendar.getInstance().apply {
-    set(anchor.year, anchor.month, anchor.dayOfMonth, 12, 0, 0)
-    set(Calendar.MILLISECOND, 0)
+private fun buildCalendarTasksIndex(
+  allTasks: List<TaskItem>,
+  todayKey: CalendarDayKey,
+): CalendarTasksIndex {
+  val grouped = HashMap<CalendarDayKey, MutableList<TaskItem>>()
+  val cal = Calendar.getInstance()
+  val horizonKey = todayKey.shiftDays(60)
+
+  allTasks.forEach { task ->
+    val due = task.dueAtMillis
+    val deadlineKey = due?.let { dayKeyFromMillis(it, cal) }
+    if (deadlineKey != null) {
+      val list = grouped.getOrPut(deadlineKey) { mutableListOf() }
+      if (list.none { it.id == task.id }) list.add(task)
+    }
+
+    if (task.dailyReminderEnabled && !task.completed) {
+      val endKey = when {
+        deadlineKey != null && deadlineKey < todayKey -> null
+        deadlineKey != null && deadlineKey < horizonKey -> deadlineKey
+        else -> horizonKey
+      }
+
+      if (endKey != null) {
+        var cursor = todayKey
+        var guard = 0
+        while (guard <= 60) {
+          val list = grouped.getOrPut(cursor) { mutableListOf() }
+          if (list.none { it.id == task.id }) list.add(task)
+          if (cursor == endKey) break
+          cursor = cursor.shiftDays(1)
+          guard++
+        }
+      }
+    }
   }
-  val dow = cal.get(Calendar.DAY_OF_WEEK)
-  val offsetToMonday = (dow - Calendar.MONDAY + 7) % 7
+
+  val summaries = HashMap<CalendarDayKey, CalendarDaySummary>(grouped.size)
+  grouped.forEach { (key, list) ->
+    val sorted = TaskMetricsCalculator.sortTasks(list)
+    var activeCount = 0
+    var highestPriority: TaskPriority? = null
+    sorted.forEach { item ->
+      if (!item.completed) {
+        activeCount++
+        val currentHighest = highestPriority
+        if (currentHighest == null || item.priorityTier.sortRank < currentHighest.sortRank) {
+          highestPriority = item.priorityTier
+        }
+      }
+    }
+    summaries[key] = CalendarDaySummary(
+      tasks = sorted,
+      activeCount = activeCount,
+      highestActivePriority = highestPriority,
+    )
+  }
+  return CalendarTasksIndex(byDay = summaries)
+}
+
+private fun buildWeekDays(anchor: CalendarDayKey): List<CalendarDayKey> {
+  val offsetToMonday = anchor.weekdayMondayFirst()
   val monday = anchor.shiftDays(-offsetToMonday)
   return (0 until 7).map { monday.shiftDays(it) }
 }
 
 private fun buildMonthGridDays(year: Int, month: Int): List<CalendarDayKey> {
-  val cal = Calendar.getInstance().apply {
-    set(year, month, 1, 12, 0, 0)
-    set(Calendar.MILLISECOND, 0)
-  }
-  val firstDow = cal.get(Calendar.DAY_OF_WEEK)
-  val leadingBlanks = (firstDow - Calendar.MONDAY + 7) % 7
-  val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-  val totalCells = ((leadingBlanks + daysInMonth + 6) / 7) * 7
   val firstMonthDay = CalendarDayKey(year, month, 1)
+  val leadingBlanks = firstMonthDay.weekdayMondayFirst()
+  val daysInMonth = CalendarDayKey.daysInMonth(year, month)
+  val totalCells = ((leadingBlanks + daysInMonth + 6) / 7) * 7
   val gridStart = firstMonthDay.shiftDays(-leadingBlanks)
   return (0 until totalCells).map { gridStart.shiftDays(it) }
 }
 
 private fun formatPeriodTitle(range: CalendarRange, anchor: CalendarDayKey): String {
-  val monthYearFmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
-  val shortDateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
-  val shortMonthFmt = SimpleDateFormat("MMM", Locale.getDefault())
+  val monthYearFmt = FMT_MONTH_YEAR.get() ?: SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+  val shortDateFmt = FMT_SHORT_DATE.get() ?: SimpleDateFormat("MMM d", Locale.getDefault())
+  val shortMonthFmt = FMT_SHORT_MONTH.get() ?: SimpleDateFormat("MMM", Locale.getDefault())
+  val shortMonthYearFmt = FMT_SHORT_MONTH_YEAR.get() ?: SimpleDateFormat("MMM yyyy", Locale.getDefault())
+  val dayHeaderFmt = FMT_DAY_HEADER_SHORT.get() ?: SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+
   return when (range) {
-    CalendarRange.ONE_DAY -> SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(anchor.toMillis()))
+    CalendarRange.ONE_DAY -> dayHeaderFmt.format(Date(anchor.toMillis()))
     CalendarRange.THREE_DAYS -> {
       val end = anchor.shiftDays(2)
       "${shortDateFmt.format(Date(anchor.toMillis()))} – ${shortDateFmt.format(Date(end.toMillis()))}"
@@ -1361,11 +1445,11 @@ private fun formatPeriodTitle(range: CalendarRange, anchor: CalendarDayKey): Str
     CalendarRange.ONE_MONTH -> monthYearFmt.format(Date(anchor.toMillis()))
     CalendarRange.THREE_MONTHS -> {
       val end = anchor.shiftMonths(2)
-      "${shortMonthFmt.format(Date(anchor.toMillis()))} – ${SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(Date(end.toMillis()))}"
+      "${shortMonthFmt.format(Date(anchor.toMillis()))} – ${shortMonthYearFmt.format(Date(end.toMillis()))}"
     }
     CalendarRange.SIX_MONTHS -> {
       val end = anchor.shiftMonths(5)
-      "${shortMonthFmt.format(Date(anchor.toMillis()))} – ${SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(Date(end.toMillis()))}"
+      "${shortMonthFmt.format(Date(anchor.toMillis()))} – ${shortMonthYearFmt.format(Date(end.toMillis()))}"
     }
     CalendarRange.ONE_YEAR -> anchor.year.toString()
   }

@@ -48,6 +48,10 @@ data class AppPreferences(
   val randomMaxIntervalMinutes: Int = 120,
   val intervalPauseOvernight: Boolean = false,
   val nextIntervalTriggerMillis: Long = 0L,
+  val timeBlockSlotMinutes: Int = 60,
+  val timeBlockDefaultStartMinute: Int = 540,
+  val timeBlockDayStartMinute: Int = 0,
+  val timeBlockDayEndMinute: Int = 1440,
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -60,6 +64,8 @@ class PreferencesRepository(private val context: Context) {
     .map { prefs ->
       val minRandom = (prefs[KEY_RANDOM_MIN_INTERVAL_MINUTES] ?: 30).coerceIn(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
       val maxRandom = (prefs[KEY_RANDOM_MAX_INTERVAL_MINUTES] ?: 120).coerceIn(minRandom, MAX_INTERVAL_MINUTES)
+      val tbDayStart = (prefs[KEY_TB_DAY_START_MINUTE] ?: 0).coerceIn(0, 1380)
+      val tbDayEnd = (prefs[KEY_TB_DAY_END_MINUTE] ?: 1440).coerceIn(tbDayStart + 60, 1440)
       AppPreferences(
         themeMode = ThemeMode.fromRaw(prefs[KEY_THEME_MODE]),
         taskRemindersEnabled = prefs[KEY_TASK_REMINDERS_ENABLED] ?: true,
@@ -77,6 +83,10 @@ class PreferencesRepository(private val context: Context) {
         randomMaxIntervalMinutes = maxRandom,
         intervalPauseOvernight = prefs[KEY_INTERVAL_PAUSE_OVERNIGHT] ?: false,
         nextIntervalTriggerMillis = prefs[KEY_NEXT_INTERVAL_TRIGGER_MILLIS] ?: 0L,
+        timeBlockSlotMinutes = (prefs[KEY_TB_SLOT_MINUTES] ?: 60).coerceIn(MIN_TIME_BLOCK_MINUTES, MAX_TIME_BLOCK_MINUTES),
+        timeBlockDefaultStartMinute = (prefs[KEY_TB_DEFAULT_START_MINUTE] ?: 540).coerceIn(0, 1439),
+        timeBlockDayStartMinute = tbDayStart,
+        timeBlockDayEndMinute = tbDayEnd,
       )
     }
 
@@ -136,21 +146,77 @@ class PreferencesRepository(private val context: Context) {
     dataStore.edit { it[KEY_NEXT_INTERVAL_TRIGGER_MILLIS] = triggerAtMillis.coerceAtLeast(0L) }
   }
 
+  suspend fun setTimeBlockSlotMinutes(minutes: Int) {
+    dataStore.edit {
+      it[KEY_TB_SLOT_MINUTES] = minutes.coerceIn(MIN_TIME_BLOCK_MINUTES, MAX_TIME_BLOCK_MINUTES)
+    }
+  }
+
+  suspend fun setTimeBlockDefaultStartMinute(minuteOfDay: Int) {
+    dataStore.edit {
+      it[KEY_TB_DEFAULT_START_MINUTE] = minuteOfDay.coerceIn(0, 1439)
+    }
+  }
+
+  suspend fun setTimeBlockDayWindow(startMinute: Int, endMinute: Int) {
+    val cleanStart = startMinute.coerceIn(0, 1380)
+    val cleanEnd = endMinute.coerceIn(cleanStart + 60, 1440)
+    dataStore.edit {
+      it[KEY_TB_DAY_START_MINUTE] = cleanStart
+      it[KEY_TB_DAY_END_MINUTE] = cleanEnd
+    }
+  }
+
+  suspend fun resetTimeBlockSettings() {
+    dataStore.edit {
+      it[KEY_TB_SLOT_MINUTES] = 60
+      it[KEY_TB_DEFAULT_START_MINUTE] = 540
+      it[KEY_TB_DAY_START_MINUTE] = 0
+      it[KEY_TB_DAY_END_MINUTE] = 1440
+    }
+  }
+
   suspend fun updateCachedDigestSummary(
     pendingCount: Int,
     highPriorityCount: Int,
     topTaskTitle: String,
   ) {
     dataStore.edit {
-      it[KEY_CACHED_PENDING_COUNT] = pendingCount
-      it[KEY_CACHED_HIGH_COUNT] = highPriorityCount
-      it[KEY_CACHED_TOP_TITLE] = topTaskTitle
+      if (it[KEY_CACHED_PENDING_COUNT] != pendingCount) {
+        it[KEY_CACHED_PENDING_COUNT] = pendingCount
+      }
+      if (it[KEY_CACHED_HIGH_COUNT] != highPriorityCount) {
+        it[KEY_CACHED_HIGH_COUNT] = highPriorityCount
+      }
+      if (it[KEY_CACHED_TOP_TITLE] != topTaskTitle) {
+        it[KEY_CACHED_TOP_TITLE] = topTaskTitle
+      }
+    }
+  }
+
+  suspend fun getScheduledTaskIds(): Set<String> {
+    return dataStore.data
+      .catch { exception ->
+        if (exception is IOException) emit(emptyPreferences()) else throw exception
+      }
+      .map { it[KEY_SCHEDULED_TASK_IDS].orEmpty() }
+      .first()
+  }
+
+  suspend fun setScheduledTaskIds(ids: Set<String>) {
+    dataStore.edit { prefs ->
+      val existing = prefs[KEY_SCHEDULED_TASK_IDS].orEmpty()
+      if (existing != ids) {
+        prefs[KEY_SCHEDULED_TASK_IDS] = ids
+      }
     }
   }
 
   companion object {
     const val MIN_INTERVAL_MINUTES = 5
     const val MAX_INTERVAL_MINUTES = 720
+    const val MIN_TIME_BLOCK_MINUTES = 5
+    const val MAX_TIME_BLOCK_MINUTES = 1440
 
     private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
     private val KEY_TASK_REMINDERS_ENABLED = booleanPreferencesKey("task_reminders_enabled")
@@ -168,5 +234,10 @@ class PreferencesRepository(private val context: Context) {
     private val KEY_RANDOM_MAX_INTERVAL_MINUTES = intPreferencesKey("random_max_interval_minutes")
     private val KEY_INTERVAL_PAUSE_OVERNIGHT = booleanPreferencesKey("interval_pause_overnight")
     private val KEY_NEXT_INTERVAL_TRIGGER_MILLIS = longPreferencesKey("next_interval_trigger_millis")
+    private val KEY_TB_SLOT_MINUTES = intPreferencesKey("tb_slot_minutes")
+    private val KEY_TB_DEFAULT_START_MINUTE = intPreferencesKey("tb_default_start_minute")
+    private val KEY_TB_DAY_START_MINUTE = intPreferencesKey("tb_day_start_minute")
+    private val KEY_TB_DAY_END_MINUTE = intPreferencesKey("tb_day_end_minute")
+    private val KEY_SCHEDULED_TASK_IDS = androidx.datastore.preferences.core.stringSetPreferencesKey("scheduled_task_ids")
   }
 }

@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -43,8 +42,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.auth.GoogleSignInButton
 import com.example.data.model.ThemeMode
@@ -84,8 +83,8 @@ fun AuthScreen(
           .padding(horizontal = 40.dp, vertical = 24.dp),
       ) {
         Box(modifier = Modifier.weight(1f)) {
-          Image(
-            painter = painterResource(id = R.drawable.img_welcome_editorial),
+          AsyncImage(
+            model = R.drawable.img_welcome_editorial,
             contentDescription = "Serene morning planner workspace illustration",
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -131,8 +130,8 @@ fun AuthScreen(
             QuickThemeIconButton(themeMode = themeMode, onCycleTheme = onCycleTheme)
           }
 
-          Image(
-            painter = painterResource(id = R.drawable.img_welcome_editorial),
+          AsyncImage(
+            model = R.drawable.img_welcome_editorial,
             contentDescription = "Serene morning planner workspace illustration",
             contentScale = ContentScale.Crop,
             modifier = Modifier

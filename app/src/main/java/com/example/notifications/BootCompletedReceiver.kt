@@ -42,6 +42,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         }
 
         val uid = Firebase.auth.currentUser?.uid
+        val previousIds = prefsRepo.getScheduledTaskIds()
         if (!uid.isNullOrBlank() && prefs.taskRemindersEnabled) {
           val db = FirestoreProvider.getInstance(context)
           val snapshot = db.collection("users")
@@ -53,10 +54,15 @@ class BootCompletedReceiver : BroadcastReceiver() {
             TaskItem::class.java,
             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
           )
-          ReminderScheduler.syncTaskReminders(context, cachedTasks, true)
+          val scheduled = ReminderScheduler.syncTaskReminders(context, cachedTasks, true, previousIds)
+          prefsRepo.setScheduledTaskIds(scheduled)
         } else if (prefs.isGuestMode && prefs.taskRemindersEnabled) {
           val guestTasks = GuestTaskLocalDataSource(context).getAllTasks()
-          ReminderScheduler.syncTaskReminders(context, guestTasks, true)
+          val scheduled = ReminderScheduler.syncTaskReminders(context, guestTasks, true, previousIds)
+          prefsRepo.setScheduledTaskIds(scheduled)
+        } else if (!prefs.taskRemindersEnabled && previousIds.isNotEmpty()) {
+          ReminderScheduler.cancelAllTaskReminders(context, previousIds)
+          prefsRepo.setScheduledTaskIds(emptySet())
         }
       } catch (_: Exception) {
         // Safe fallback: morning digest is already scheduled if prefs succeeded

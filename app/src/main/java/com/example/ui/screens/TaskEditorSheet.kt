@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -592,7 +593,12 @@ fun TaskEditorSheet(
                 )
                 set(Calendar.MILLISECOND, 0)
               }
+              val hadDeadline = dueAtMillis != null
               dueAtMillis = merged.timeInMillis
+              if (!hadDeadline) {
+                reminderEnabled = true
+                onRequestNotificationPermission()
+              }
             }
             showDatePicker = false
           },
@@ -628,7 +634,12 @@ fun TaskEditorSheet(
               set(Calendar.SECOND, 0)
               set(Calendar.MILLISECOND, 0)
             }
+            val hadDeadline = dueAtMillis != null
             dueAtMillis = cal.timeInMillis
+            if (!hadDeadline) {
+              reminderEnabled = true
+              onRequestNotificationPermission()
+            }
             showTimePicker = false
           },
         ) {
@@ -639,7 +650,11 @@ fun TaskEditorSheet(
         TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
       },
       title = { Text("Select deadline time") },
-      text = { TimePicker(state = timePickerState) },
+      text = {
+        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+          TimePicker(state = timePickerState)
+        }
+      },
     )
   }
 
@@ -665,7 +680,11 @@ fun TaskEditorSheet(
         TextButton(onClick = { showDailyTimePicker = false }) { Text("Cancel") }
       },
       title = { Text("Select daily reminder time") },
-      text = { TimePicker(state = dailyTimeState) },
+      text = {
+        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+          TimePicker(state = dailyTimeState)
+        }
+      },
     )
   }
 }

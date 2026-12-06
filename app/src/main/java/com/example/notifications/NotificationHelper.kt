@@ -76,6 +76,12 @@ object NotificationHelper {
     if (!hasNotificationPermission(context)) return
     ensureChannels(context)
 
+    val notificationId = if (isDailyReminder) {
+      (taskId.hashCode() and 0x3FFFFFFF) + 20000
+    } else {
+      (taskId.hashCode() and 0x3FFFFFFF) + 10000
+    }
+
     val intent = Intent(context, MainActivity::class.java).apply {
       flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
       putExtra(EXTRA_TASK_ID, taskId)
@@ -83,7 +89,7 @@ object NotificationHelper {
     }
     val pendingIntent = PendingIntent.getActivity(
       context,
-      taskId.hashCode(),
+      notificationId,
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -97,12 +103,6 @@ object NotificationHelper {
       }
     } else {
       "$priorityLabel priority · $category · Deadline due now"
-    }
-
-    val notificationId = if (isDailyReminder) {
-      (taskId.hashCode() and 0x3FFFFFFF) + 20000
-    } else {
-      taskId.hashCode() and 0x7FFFFFFF
     }
 
     val notification = NotificationCompat.Builder(context, CHANNEL_TASK_REMINDERS)

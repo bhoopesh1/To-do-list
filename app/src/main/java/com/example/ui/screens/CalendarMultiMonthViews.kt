@@ -32,7 +32,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,12 +57,45 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+private val SUMMARY_DAY_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+  override fun initialValue(): SimpleDateFormat =
+    SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
+}
+
 @Immutable
 data class CalendarDayKey(
   val year: Int,
-  val month: Int,
+  val month: Int, // 0-based (0 = January .. 11 = December)
   val dayOfMonth: Int,
-) {
+) : Comparable<CalendarDayKey> {
+
+  override fun compareTo(other: CalendarDayKey): Int {
+    if (year != other.year) return year.compareTo(other.year)
+    if (month != other.month) return month.compareTo(other.month)
+    return dayOfMonth.compareTo(other.dayOfMonth)
+  }
+
+  /**
+   * Days since 1970-01-01 using Howard Hinnant's O(1) proleptic Gregorian formula.
+   * Zero object allocations.
+   */
+  fun epochDay(): Long {
+    val m1 = month + 1
+    val y = year - (if (m1 <= 2) 1 else 0)
+    val era = if (y >= 0) y / 400 else (y - 399) / 400
+    val yoe = y - era * 400
+    val doy = (153 * (m1 + (if (m1 > 2) -3 else 9)) + 2) / 5 + dayOfMonth - 1
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era.toLong() * 146097L + doe.toLong() - 719468L
+  }
+
+  /** Monday = 0 .. Sunday = 6. */
+  fun weekdayMondayFirst(): Int {
+    // 1970-01-01 (epochDay 0) was a Thursday (index 3 in Mon=0..Sun=6).
+    val mod = (epochDay() + 3L) % 7L
+    return if (mod < 0L) (mod + 7L).toInt() else mod.toInt()
+  }
+
   fun toMillis(hour: Int = 9, minute: Int = 0): Long {
     return Calendar.getInstance().apply {
       set(year, month, dayOfMonth, hour, minute, 0)
@@ -72,41 +104,70 @@ data class CalendarDayKey(
   }
 
   fun shiftDays(delta: Int): CalendarDayKey {
-    val cal = Calendar.getInstance().apply {
-      set(year, month, dayOfMonth, 12, 0, 0)
-      set(Calendar.MILLISECOND, 0)
-      add(Calendar.DAY_OF_YEAR, delta)
-    }
-    return CalendarDayKey(
-      year = cal.get(Calendar.YEAR),
-      month = cal.get(Calendar.MONTH),
-      dayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
-    )
+    if (delta == 0) return this
+    return fromEpochDay(epochDay() + delta.toLong())
   }
 
   fun shiftMonths(delta: Int): CalendarDayKey {
-    val cal = Calendar.getInstance().apply {
-      set(year, month, 1, 12, 0, 0)
-      set(Calendar.MILLISECOND, 0)
-      add(Calendar.MONTH, delta)
-      val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
-      set(Calendar.DAY_OF_MONTH, dayOfMonth.coerceAtMost(maxDay))
-    }
+    if (delta == 0) return this
+    val totalMonths = year * 12 + month + delta
+    val newYear = if (totalMonths >= 0) totalMonths / 12 else (totalMonths - 11) / 12
+    val newMonth = ((totalMonths % 12) + 12) % 12
+    val maxDay = daysInMonth(newYear, newMonth)
     return CalendarDayKey(
-      year = cal.get(Calendar.YEAR),
-      month = cal.get(Calendar.MONTH),
-      dayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
+      year = newYear,
+      month = newMonth,
+      dayOfMonth = dayOfMonth.coerceAtMost(maxDay),
     )
+  }
+
+  companion object {
+    fun fromEpochDay(epochDay: Long): CalendarDayKey {
+      val z = epochDay + 719468L
+      val era = if (z >= 0L) z / 146097L else (z - 146096L) / 146097L
+      val doe = z - era * 146097L
+      val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+      val y = (yoe + era * 400L).toInt()
+      val doy = (doe - (365L * yoe + yoe / 4L - yoe / 100L)).toInt()
+      val mp = (5 * doy + 2) / 153
+      val d = doy - (153 * mp + 2) / 5 + 1
+      val m1 = mp + (if (mp < 10) 3 else -9)
+      val finalYear = y + (if (m1 <= 2) 1 else 0)
+      return CalendarDayKey(year = finalYear, month = m1 - 1, dayOfMonth = d)
+    }
+
+    fun isLeapYear(year: Int): Boolean =
+      (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+
+    fun daysInMonth(year: Int, month0: Int): Int = when (month0) {
+      Calendar.FEBRUARY -> if (isLeapYear(year)) 29 else 28
+      Calendar.APRIL, Calendar.JUNE, Calendar.SEPTEMBER, Calendar.NOVEMBER -> 30
+      else -> 31
+    }
   }
 }
 
-fun dayKeyFromMillis(millis: Long): CalendarDayKey {
-  val cal = Calendar.getInstance().apply { timeInMillis = millis }
+fun dayKeyFromMillis(millis: Long, reusableCalendar: Calendar? = null): CalendarDayKey {
+  val cal = (reusableCalendar ?: Calendar.getInstance()).apply { timeInMillis = millis }
   return CalendarDayKey(
     year = cal.get(Calendar.YEAR),
     month = cal.get(Calendar.MONTH),
     dayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
   )
+}
+
+@Immutable
+data class CalendarDaySummary(
+  val tasks: List<TaskItem> = emptyList(),
+  val activeCount: Int = 0,
+  val highestActivePriority: TaskPriority? = null,
+)
+
+@Immutable
+data class CalendarTasksIndex(
+  val byDay: Map<CalendarDayKey, CalendarDaySummary> = emptyMap(),
+) {
+  fun tasksFor(day: CalendarDayKey): List<TaskItem> = byDay[day]?.tasks.orEmpty()
 }
 
 @Immutable
@@ -126,7 +187,7 @@ fun MultiMonthOverviewGrid(
   anchorDay: CalendarDayKey,
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
-  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  tasksIndex: CalendarTasksIndex,
   onSelectDay: (CalendarDayKey) -> Unit,
   onOpenMonth: (CalendarDayKey) -> Unit,
   onOpenDayTimeline: (CalendarDayKey) -> Unit,
@@ -136,28 +197,20 @@ fun MultiMonthOverviewGrid(
   modifier: Modifier = Modifier,
 ) {
   val monthSpecs = remember(anchorDay.year, anchorDay.month, monthCount) {
-    val startYear: Int
-    val startMonth: Int
-    if (monthCount == 12) {
-      startYear = anchorDay.year
-      startMonth = Calendar.JANUARY
+    val startKey = if (monthCount == 12) {
+      CalendarDayKey(anchorDay.year, Calendar.JANUARY, 1)
     } else {
-      startYear = anchorDay.year
-      startMonth = anchorDay.month
+      CalendarDayKey(anchorDay.year, anchorDay.month, 1)
     }
-    val monthNames = DateFormatSymbols.getInstance(Locale.getDefault()).shortMonths
-    val fullMonthNames = DateFormatSymbols.getInstance(Locale.getDefault()).months
-    val cal = Calendar.getInstance()
+    val symbols = DateFormatSymbols.getInstance(Locale.getDefault())
+    val monthNames = symbols.shortMonths
+    val fullMonthNames = symbols.months
     (0 until monthCount).map { offset ->
-      cal.set(startYear, startMonth, 1, 12, 0, 0)
-      cal.set(Calendar.MILLISECOND, 0)
-      cal.add(Calendar.MONTH, offset)
-      val y = cal.get(Calendar.YEAR)
-      val m = cal.get(Calendar.MONTH)
-      val firstDow = cal.get(Calendar.DAY_OF_WEEK)
-      // Convert Calendar.DAY_OF_WEEK (Sun=1..Sat=7) into Monday-first offset (Mon=0..Sun=6)
-      val blanks = (firstDow - Calendar.MONDAY + 7) % 7
-      val days = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+      val firstOfMonth = startKey.shiftMonths(offset)
+      val y = firstOfMonth.year
+      val m = firstOfMonth.month
+      val blanks = firstOfMonth.weekdayMondayFirst()
+      val days = CalendarDayKey.daysInMonth(y, m)
       val title = if (monthCount <= 3) {
         "${fullMonthNames[m]} $y"
       } else {
@@ -173,8 +226,8 @@ fun MultiMonthOverviewGrid(
     }
   }
 
-  val selectedDayTasks = remember(selectedDay, tasksByDay) {
-    tasksByDay[selectedDay].orEmpty()
+  val selectedDayTasks = remember(selectedDay, tasksIndex) {
+    tasksIndex.tasksFor(selectedDay)
   }
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -216,7 +269,7 @@ fun MultiMonthOverviewGrid(
           spec = spec,
           selectedDay = selectedDay,
           todayKey = todayKey,
-          tasksByDay = tasksByDay,
+          tasksIndex = tasksIndex,
           compactDensity = monthCount >= 6,
           onSelectDay = onSelectDay,
           onOpenMonth = { onOpenMonth(CalendarDayKey(spec.year, spec.month, 1)) },
@@ -231,7 +284,7 @@ private fun MiniMonthCard(
   spec: MiniMonthSpec,
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
-  tasksByDay: Map<CalendarDayKey, List<TaskItem>>,
+  tasksIndex: CalendarTasksIndex,
   compactDensity: Boolean,
   onSelectDay: (CalendarDayKey) -> Unit,
   onOpenMonth: () -> Unit,
@@ -302,15 +355,12 @@ private fun MiniMonthCard(
                 Spacer(modifier = Modifier.weight(1f).height(cellHeight))
               } else {
                 val cellKey = CalendarDayKey(spec.year, spec.month, dayNum)
-                val dayTasks = tasksByDay[cellKey]
+                val summary = tasksIndex.byDay[cellKey]
                 val isToday = cellKey == todayKey
                 val isSelected = cellKey == selectedDay
-                val activeCount = dayTasks?.count { !it.completed } ?: 0
-                val hasTasks = !dayTasks.isNullOrEmpty()
-                val highestPriority = dayTasks
-                  ?.filter { !it.completed }
-                  ?.minByOrNull { it.priorityTier.sortRank }
-                  ?.priorityTier
+                val activeCount = summary?.activeCount ?: 0
+                val hasTasks = summary != null && summary.tasks.isNotEmpty()
+                val highestPriority = summary?.highestActivePriority
 
                 val cellBg = when {
                   isSelected -> MaterialTheme.colorScheme.primary
@@ -394,9 +444,9 @@ private fun SelectedDayQuickSummaryCard(
   onToggleTaskComplete: (TaskItem) -> Unit,
   onEditTask: (TaskItem) -> Unit,
 ) {
-  val dayFormatter = remember { SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault()) }
-  val dateText = remember(selectedDay) {
-    val label = dayFormatter.format(Date(selectedDay.toMillis()))
+  val dateText = remember(selectedDay, todayKey) {
+    val fmt = SUMMARY_DAY_FORMAT.get() ?: SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
+    val label = fmt.format(Date(selectedDay.toMillis()))
     if (selectedDay == todayKey) "Today · $label" else label
   }
 

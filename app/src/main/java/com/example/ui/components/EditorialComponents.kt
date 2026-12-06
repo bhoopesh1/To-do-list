@@ -4,8 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,8 +59,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import coil.compose.AsyncImage
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
@@ -302,15 +302,20 @@ fun EditorialTaskCard(
       // Accessible >= 48dp checkbox target
       val checkScale by animateFloatAsState(
         targetValue = if (task.completed) 1f else 0.92f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioMediumBouncy,
+          stiffness = Spring.StiffnessMedium,
+        ),
         label = "checkScale",
       )
       val checkBg by animateColorAsState(
         targetValue = if (task.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = tween(durationMillis = 120),
         label = "checkBg",
       )
       val checkBorder by animateColorAsState(
         targetValue = if (task.completed) MaterialTheme.colorScheme.primary else accentColor,
+        animationSpec = tween(durationMillis = 120),
         label = "checkBorder",
       )
 
@@ -476,8 +481,8 @@ fun EditorialEmptyState(
       .fillMaxWidth()
       .padding(horizontal = 24.dp, vertical = 28.dp),
   ) {
-    Image(
-      painter = painterResource(id = R.drawable.img_empty_tasks),
+    AsyncImage(
+      model = R.drawable.img_empty_tasks,
       contentDescription = "Calm editorial empty task illustration",
       contentScale = ContentScale.Crop,
       modifier = Modifier

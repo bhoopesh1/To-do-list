@@ -37,8 +37,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -80,17 +83,15 @@ fun DashboardScreen(
   onNewTaskClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val dateLabel = remember {
-    SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
+  var dateLabel by remember { mutableStateOf(formatDashboardDateLabel()) }
+  var greeting by remember { mutableStateOf(computeGreeting()) }
+
+  LifecycleResumeEffect(Unit) {
+    dateLabel = formatDashboardDateLabel()
+    greeting = computeGreeting()
+    onPauseOrDispose {}
   }
-  val greeting = remember {
-    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    when {
-      hour < 12 -> "Good morning"
-      hour < 17 -> "Good afternoon"
-      else -> "Good evening"
-    }
-  }
+
   val firstName = userDisplayName?.trim()?.substringBefore(" ")?.takeIf { it.isNotEmpty() }
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -619,5 +620,17 @@ private fun PrioritySummaryTile(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }
+  }
+}
+
+private fun formatDashboardDateLabel(): String =
+  SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
+
+private fun computeGreeting(): String {
+  val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+  return when {
+    hour < 12 -> "Good morning"
+    hour < 17 -> "Good afternoon"
+    else -> "Good evening"
   }
 }

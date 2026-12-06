@@ -33,12 +33,17 @@ object ReminderScheduler {
     context: Context,
     tasks: List<TaskItem>,
     remindersEnabled: Boolean,
-  ) {
+    previouslyScheduledIds: Set<String> = emptySet(),
+  ): Set<String> {
     val now = System.currentTimeMillis()
+    val newlyScheduledIds = HashSet<String>()
+
     tasks.forEach { task ->
+      var anyScheduled = false
       val dueAt = task.dueAtMillis
       if (remindersEnabled && task.reminderEnabled && !task.completed && dueAt != null && dueAt > now) {
         scheduleTaskReminder(context, task)
+        anyScheduled = true
       } else {
         cancelDeadlineTaskReminder(context, task.id)
       }
@@ -46,10 +51,27 @@ object ReminderScheduler {
       val beforeDeadline = dueAt == null || now <= dueAt
       if (remindersEnabled && task.dailyReminderEnabled && !task.completed && beforeDeadline) {
         scheduleDailyTaskReminder(context, task)
+        anyScheduled = true
       } else {
         cancelDailyTaskReminder(context, task.id)
       }
+
+      if (anyScheduled) {
+        newlyScheduledIds.add(task.id)
+      }
     }
+
+    previouslyScheduledIds.forEach { oldId ->
+      if (oldId !in newlyScheduledIds) {
+        cancelTaskReminder(context, oldId)
+      }
+    }
+
+    return newlyScheduledIds
+  }
+
+  fun cancelAllTaskReminders(context: Context, taskIds: Set<String>) {
+    taskIds.forEach { id -> cancelTaskReminder(context, id) }
   }
 
   fun scheduleTaskReminder(context: Context, task: TaskItem) {
@@ -359,11 +381,11 @@ object ReminderScheduler {
     )
   }
 
-  private fun taskRequestCode(taskId: String): Int =
-    (taskId.hashCode() and 0x0FFFFFFF) + 10000
+  fun taskRequestCode(taskId: String): Int =
+    (taskId.hashCode() and 0x0FFFFFFF) + 10_000
 
-  private fun dailyTaskRequestCode(taskId: String): Int =
-    (taskId.hashCode() and 0x0FFFFFFF) + 200000000
+  fun dailyTaskRequestCode(taskId: String): Int =
+    0x40000000 or (taskId.hashCode() and 0x0FFFFFFF)
 
   private fun ACTION_TASK_REMINDERS_KEY(taskId: String): String =
     "$ACTION_TASK_REMINDER.$taskId"

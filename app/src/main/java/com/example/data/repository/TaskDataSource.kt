@@ -117,168 +117,48 @@ class FirestoreTaskDataSource(
     repository.deleteTask(userId = userId, taskId = taskId)
 }
 
-class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
-  private val storageFile = File(context.applicationContext.filesDir, FILE_NAME)
-  private val mutex = Mutex()
-  private val tasksState = MutableStateFlow(readTasksSync())
+private class SharedGuestTaskStore(private val storageFile: File) {
+  val mutex = Mutex()
+  val tasksState = MutableStateFlow<List<TaskItem>>(emptyList())
+  @Volatile private var loaded = false
 
-  override fun observeTasks(): Flow<SyncedTasksSnapshot> =
-    tasksState.map { tasks ->
-      SyncedTasksSnapshot(
-        tasks = tasks,
-        hasPendingWrites = false,
-        isFromCache = true,
-      )
+  suspend fun ensureLoaded(): List<TaskItem> {
+    if (loaded) return tasksState.value
+    return mutex.withLock {
+      if (!loaded) {
+        val initial = withContext(Dispatchers.IO) { readTasksSync() }
+        tasksState.value = initial
+        loaded = true
+      }
+      tasksState.value
     }
-
-  suspend fun getAllTasks(): List<TaskItem> = mutex.withLock {
-    readTasksSync()
   }
 
-  suspend fun clearAllTasks() {
+  suspend fun readFresh(): List<TaskItem> = mutex.withLock {
+    val fresh = withContext(Dispatchers.IO) { readTasksSync() }
+    tasksState.value = fresh
+    loaded = true
+    fresh
+  }
+
+  suspend fun clearAll() {
     mutex.withLock {
       withContext(Dispatchers.IO) {
         if (storageFile.exists()) storageFile.delete()
       }
       tasksState.value = emptyList()
+      loaded = true
     }
   }
 
-  override suspend fun createTask(
-    title: String,
-    notes: String,
-    priority: TaskPriority,
-    category: String,
-    dueAtMillis: Long?,
-    reminderEnabled: Boolean,
-    dailyReminderEnabled: Boolean,
-    dailyReminderHour: Int,
-    dailyReminderMinute: Int,
-  ): Result<String> = runCatching {
-    val cleanTitle = title.trim()
-    val cleanNotes = notes.trim()
-    val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
-    val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
-    val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
-    require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
-      "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
-    }
-    require(cleanNotes.length <= TaskItem.MAX_NOTES_LENGTH) {
-      "Notes must be ${TaskItem.MAX_NOTES_LENGTH} characters or fewer."
-    }
-    require(cleanCategory.length <= TaskItem.MAX_CATEGORY_LENGTH) {
-      "Category must be ${TaskItem.MAX_CATEGORY_LENGTH} characters or fewer."
-    }
-
-    val now = Timestamp(Date())
-    val newId = "guest_${UUID.randomUUID()}"
-    val newTask = TaskItem(
-      id = newId,
-      userId = GUEST_USER_ID,
-      title = cleanTitle,
-      notes = cleanNotes,
-      priority = priority.name,
-      category = cleanCategory,
-      dueAtMillis = dueAtMillis,
-      reminderEnabled = reminderEnabled && dueAtMillis != null,
-      dailyReminderEnabled = dailyReminderEnabled,
-      dailyReminderHour = safeDailyHour,
-      dailyReminderMinute = safeDailyMinute,
-      completed = false,
-      completedAtMillis = null,
-      createdAt = now,
-      updatedAt = now,
-    )
-
+  suspend fun mutate(transform: (List<TaskItem>) -> List<TaskItem>) {
     mutex.withLock {
-      val updated = tasksState.value + newTask
-      writeTasksSync(updated)
-      tasksState.value = updated
-    }
-    newId
-  }
-
-  override suspend fun updateTask(
-    taskId: String,
-    title: String,
-    notes: String,
-    priority: TaskPriority,
-    category: String,
-    dueAtMillis: Long?,
-    reminderEnabled: Boolean,
-    dailyReminderEnabled: Boolean,
-    dailyReminderHour: Int,
-    dailyReminderMinute: Int,
-    completed: Boolean,
-    existingCompletedAtMillis: Long?,
-  ): Result<Unit> = runCatching {
-    val cleanTitle = title.trim()
-    val cleanNotes = notes.trim()
-    val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
-    val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
-    val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
-    require(taskId.isNotBlank()) { "Task ID must not be blank." }
-    require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
-      "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
-    }
-    require(cleanNotes.length <= TaskItem.MAX_NOTES_LENGTH) {
-      "Notes must be ${TaskItem.MAX_NOTES_LENGTH} characters or fewer."
-    }
-    require(cleanCategory.length <= TaskItem.MAX_CATEGORY_LENGTH) {
-      "Category must be ${TaskItem.MAX_CATEGORY_LENGTH} characters or fewer."
-    }
-
-    val now = Timestamp(Date())
-    mutex.withLock {
-      val updated = tasksState.value.map { existing ->
-        if (existing.id == taskId) {
-          existing.copy(
-            title = cleanTitle,
-            notes = cleanNotes,
-            priority = priority.name,
-            category = cleanCategory,
-            dueAtMillis = dueAtMillis,
-            reminderEnabled = reminderEnabled && dueAtMillis != null && !completed,
-            dailyReminderEnabled = dailyReminderEnabled,
-            dailyReminderHour = safeDailyHour,
-            dailyReminderMinute = safeDailyMinute,
-            completed = completed,
-            completedAtMillis = if (completed) existingCompletedAtMillis ?: System.currentTimeMillis() else null,
-            updatedAt = now,
-          )
-        } else {
-          existing
-        }
+      if (!loaded) {
+        tasksState.value = withContext(Dispatchers.IO) { readTasksSync() }
+        loaded = true
       }
-      writeTasksSync(updated)
-      tasksState.value = updated
-    }
-  }
-
-  override suspend fun toggleTaskCompletion(taskId: String, completed: Boolean): Result<Unit> =
-    runCatching {
-      val now = Timestamp(Date())
-      mutex.withLock {
-        val updated = tasksState.value.map { existing ->
-          if (existing.id == taskId) {
-            existing.copy(
-              completed = completed,
-              completedAtMillis = if (completed) System.currentTimeMillis() else null,
-              updatedAt = now,
-            )
-          } else {
-            existing
-          }
-        }
-        writeTasksSync(updated)
-        tasksState.value = updated
-      }
-    }
-
-  override suspend fun deleteTask(taskId: String): Result<Unit> = runCatching {
-    mutex.withLock {
-      val updated = tasksState.value.filterNot { it.id == taskId }
-      writeTasksSync(updated)
+      val updated = transform(tasksState.value)
+      withContext(Dispatchers.IO) { writeTasksSync(updated) }
       tasksState.value = updated
     }
   }
@@ -351,7 +231,7 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
       array.put(obj)
     }
     storageFile.parentFile?.mkdirs()
-    val tmpFile = File(storageFile.parentFile, "$FILE_NAME.tmp")
+    val tmpFile = File(storageFile.parentFile, "${storageFile.name}.tmp")
     tmpFile.writeText(array.toString())
     if (!tmpFile.renameTo(storageFile)) {
       storageFile.writeText(array.toString())
@@ -359,8 +239,169 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     }
   }
 
+  companion object {
+    const val GUEST_USER_ID = "guest_local"
+  }
+}
+
+class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
+  private val store = getStore(context.applicationContext)
+
+  override fun observeTasks(): Flow<SyncedTasksSnapshot> = kotlinx.coroutines.flow.flow {
+    store.ensureLoaded()
+    store.tasksState.collect { tasks ->
+      emit(
+        SyncedTasksSnapshot(
+          tasks = tasks,
+          hasPendingWrites = false,
+          isFromCache = true,
+        )
+      )
+    }
+  }
+
+  suspend fun getAllTasks(): List<TaskItem> = store.readFresh()
+
+  suspend fun clearAllTasks() = store.clearAll()
+
+  override suspend fun createTask(
+    title: String,
+    notes: String,
+    priority: TaskPriority,
+    category: String,
+    dueAtMillis: Long?,
+    reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean,
+    dailyReminderHour: Int,
+    dailyReminderMinute: Int,
+  ): Result<String> = runCatching {
+    val cleanTitle = title.trim()
+    val cleanNotes = notes.trim()
+    val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+    val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
+    val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
+    require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
+      "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
+    }
+    require(cleanNotes.length <= TaskItem.MAX_NOTES_LENGTH) {
+      "Notes must be ${TaskItem.MAX_NOTES_LENGTH} characters or fewer."
+    }
+    require(cleanCategory.length <= TaskItem.MAX_CATEGORY_LENGTH) {
+      "Category must be ${TaskItem.MAX_CATEGORY_LENGTH} characters or fewer."
+    }
+
+    val now = Timestamp(Date())
+    val newId = "guest_${UUID.randomUUID()}"
+    val newTask = TaskItem(
+      id = newId,
+      userId = SharedGuestTaskStore.GUEST_USER_ID,
+      title = cleanTitle,
+      notes = cleanNotes,
+      priority = priority.name,
+      category = cleanCategory,
+      dueAtMillis = dueAtMillis,
+      reminderEnabled = reminderEnabled && dueAtMillis != null,
+      dailyReminderEnabled = dailyReminderEnabled,
+      dailyReminderHour = safeDailyHour,
+      dailyReminderMinute = safeDailyMinute,
+      completed = false,
+      completedAtMillis = null,
+      createdAt = now,
+      updatedAt = now,
+    )
+
+    store.mutate { it + newTask }
+    newId
+  }
+
+  override suspend fun updateTask(
+    taskId: String,
+    title: String,
+    notes: String,
+    priority: TaskPriority,
+    category: String,
+    dueAtMillis: Long?,
+    reminderEnabled: Boolean,
+    dailyReminderEnabled: Boolean,
+    dailyReminderHour: Int,
+    dailyReminderMinute: Int,
+    completed: Boolean,
+    existingCompletedAtMillis: Long?,
+  ): Result<Unit> = runCatching {
+    val cleanTitle = title.trim()
+    val cleanNotes = notes.trim()
+    val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+    val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
+    val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
+    require(taskId.isNotBlank()) { "Task ID must not be blank." }
+    require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
+      "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
+    }
+    require(cleanNotes.length <= TaskItem.MAX_NOTES_LENGTH) {
+      "Notes must be ${TaskItem.MAX_NOTES_LENGTH} characters or fewer."
+    }
+    require(cleanCategory.length <= TaskItem.MAX_CATEGORY_LENGTH) {
+      "Category must be ${TaskItem.MAX_CATEGORY_LENGTH} characters or fewer."
+    }
+
+    val now = Timestamp(Date())
+    store.mutate { list ->
+      list.map { existing ->
+        if (existing.id == taskId) {
+          existing.copy(
+            title = cleanTitle,
+            notes = cleanNotes,
+            priority = priority.name,
+            category = cleanCategory,
+            dueAtMillis = dueAtMillis,
+            reminderEnabled = reminderEnabled && dueAtMillis != null && !completed,
+            dailyReminderEnabled = dailyReminderEnabled,
+            dailyReminderHour = safeDailyHour,
+            dailyReminderMinute = safeDailyMinute,
+            completed = completed,
+            completedAtMillis = if (completed) existingCompletedAtMillis ?: System.currentTimeMillis() else null,
+            updatedAt = now,
+          )
+        } else {
+          existing
+        }
+      }
+    }
+  }
+
+  override suspend fun toggleTaskCompletion(taskId: String, completed: Boolean): Result<Unit> =
+    runCatching {
+      val now = Timestamp(Date())
+      store.mutate { list ->
+        list.map { existing ->
+          if (existing.id == taskId) {
+            existing.copy(
+              completed = completed,
+              completedAtMillis = if (completed) System.currentTimeMillis() else null,
+              updatedAt = now,
+            )
+          } else {
+            existing
+          }
+        }
+      }
+    }
+
+  override suspend fun deleteTask(taskId: String): Result<Unit> = runCatching {
+    store.mutate { list -> list.filterNot { it.id == taskId } }
+  }
+
   private companion object {
     const val FILE_NAME = "guest_tasks.json"
-    const val GUEST_USER_ID = "guest_local"
+    private val storesLock = Any()
+    private val stores = mutableMapOf<String, SharedGuestTaskStore>()
+
+    fun getStore(appContext: Context): SharedGuestTaskStore {
+      val file = File(appContext.filesDir, FILE_NAME)
+      val key = file.absolutePath
+      synchronized(storesLock) {
+        return stores.getOrPut(key) { SharedGuestTaskStore(file) }
+      }
+    }
   }
 }

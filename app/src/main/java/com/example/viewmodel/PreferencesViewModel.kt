@@ -11,6 +11,7 @@ import com.example.notifications.NotificationHelper
 import com.example.notifications.ReminderScheduler
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -19,10 +20,18 @@ class PreferencesViewModel(
   private val preferencesRepository: PreferencesRepository,
 ) : ViewModel() {
 
-  val preferences: StateFlow<AppPreferences> = preferencesRepository.preferences
+  val preferencesOrNull: StateFlow<AppPreferences?> = preferencesRepository.preferences
     .stateIn(
       scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(5000L),
+      started = SharingStarted.Eagerly,
+      initialValue = null,
+    )
+
+  val preferences: StateFlow<AppPreferences> = preferencesOrNull
+    .map { it ?: AppPreferences() }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
       initialValue = AppPreferences(),
     )
 
@@ -105,6 +114,30 @@ class PreferencesViewModel(
     }
   }
 
+  fun setTimeBlockSlotMinutes(minutes: Int) {
+    viewModelScope.launch {
+      preferencesRepository.setTimeBlockSlotMinutes(minutes)
+    }
+  }
+
+  fun setTimeBlockDefaultStartMinute(minuteOfDay: Int) {
+    viewModelScope.launch {
+      preferencesRepository.setTimeBlockDefaultStartMinute(minuteOfDay)
+    }
+  }
+
+  fun setTimeBlockDayWindow(startMinute: Int, endMinute: Int) {
+    viewModelScope.launch {
+      preferencesRepository.setTimeBlockDayWindow(startMinute, endMinute)
+    }
+  }
+
+  fun resetTimeBlockSettings() {
+    viewModelScope.launch {
+      preferencesRepository.resetTimeBlockSettings()
+    }
+  }
+
   fun ensureIntervalScheduleUpToDate() {
     viewModelScope.launch {
       val current = preferencesRepository.getCurrentPreferences()
@@ -151,5 +184,15 @@ class PreferencesViewModel(
       isRandomMode = current.intervalNotificationMode == IntervalNotificationMode.RANDOM,
     )
     return true
+  }
+
+  fun clearTaskRemindersOnSignOut() {
+    viewModelScope.launch {
+      val scheduledIds = preferencesRepository.getScheduledTaskIds()
+      if (scheduledIds.isNotEmpty()) {
+        ReminderScheduler.cancelAllTaskReminders(appContext, scheduledIds)
+        preferencesRepository.setScheduledTaskIds(emptySet())
+      }
+    }
   }
 }

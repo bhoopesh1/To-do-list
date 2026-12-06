@@ -180,6 +180,12 @@ class TimeBlockRepository(
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TimeBlockItem.MAX_TITLE_LENGTH} characters."
       }
+      require(cleanNotes.length <= TimeBlockItem.MAX_NOTES_LENGTH) {
+        "Notes must be ${TimeBlockItem.MAX_NOTES_LENGTH} characters or fewer."
+      }
+      require(cleanCategory.length <= TimeBlockItem.MAX_CATEGORY_LENGTH) {
+        "Category must be ${TimeBlockItem.MAX_CATEGORY_LENGTH} characters or fewer."
+      }
       require(DAY_KEY_REGEX.matches(cleanDayKey)) { "Invalid day format." }
 
       val docRef = db.collection("users").document(userId).collection("timeBlocks").document(blockId)

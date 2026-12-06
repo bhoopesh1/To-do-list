@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,12 +17,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -108,7 +111,9 @@ fun TimeBlockEditorSheet(
   var customCategoryDraft by remember { mutableStateOf("") }
   var showCustomCategoryField by remember { mutableStateOf(false) }
   var showStartTimePicker by remember { mutableStateOf(false) }
+  var showCustomDurationDialog by remember { mutableStateOf(false) }
   var validationError by remember { mutableStateOf<String?>(null) }
+  val nowRoundedMinute = remember { currentRoundedMinuteOfDay() }
 
   val categoryOptions = remember(availableCategories, category) {
     (availableCategories + category).filter { it.isNotBlank() }.distinct()
@@ -328,7 +333,7 @@ fun TimeBlockEditorSheet(
               .horizontalScroll(rememberScrollState()),
           ) {
             listOf(
-              "Now" to currentRoundedMinuteOfDay(),
+              "Now" to nowRoundedMinute,
               "9:00 AM" to 540,
               "12:00 PM" to 720,
               "3:00 PM" to 900,
@@ -356,18 +361,6 @@ fun TimeBlockEditorSheet(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth(),
           ) {
-            if (!isPresetDuration) {
-              FilterChip(
-                selected = true,
-                onClick = {},
-                label = {
-                  Text(
-                    text = "Custom · ${TimeBlockDuration.formatMinutes(durationMinutes)}",
-                    maxLines = 1,
-                  )
-                },
-              )
-            }
             TimeBlockDuration.entries.forEach { preset ->
               FilterChip(
                 selected = durationMinutes == preset.minutes,
@@ -376,6 +369,21 @@ fun TimeBlockEditorSheet(
                 modifier = Modifier.testTag("block_editor_duration_${preset.shortLabel}"),
               )
             }
+            FilterChip(
+              selected = !isPresetDuration,
+              onClick = { showCustomDurationDialog = true },
+              label = {
+                Text(
+                  text = if (!isPresetDuration) {
+                    "Custom · ${TimeBlockDuration.formatMinutes(durationMinutes)}"
+                  } else {
+                    "Custom"
+                  },
+                  maxLines = 1,
+                )
+              },
+              modifier = Modifier.testTag("block_editor_duration_custom"),
+            )
           }
         }
       }
@@ -536,7 +544,78 @@ fun TimeBlockEditorSheet(
         TextButton(onClick = { showStartTimePicker = false }) { Text("Cancel") }
       },
       title = { Text("Block start time") },
-      text = { TimePicker(state = timePickerState) },
+      text = {
+        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+          TimePicker(state = timePickerState)
+        }
+      },
+    )
+  }
+
+  if (showCustomDurationDialog) {
+    var hoursText by remember(durationMinutes) { mutableStateOf((durationMinutes / 60).toString()) }
+    var minutesText by remember(durationMinutes) { mutableStateOf((durationMinutes % 60).toString()) }
+    var customError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+      onDismissRequest = { showCustomDurationDialog = false },
+      title = { Text("Custom block duration") },
+      text = {
+        Column {
+          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+              value = hoursText,
+              onValueChange = {
+                hoursText = it.filter { ch -> ch.isDigit() }.take(2)
+                customError = null
+              },
+              label = { Text("Hours") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+              value = minutesText,
+              onValueChange = {
+                minutesText = it.filter { ch -> ch.isDigit() }.take(3)
+                customError = null
+              },
+              label = { Text("Minutes") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              modifier = Modifier.weight(1f),
+            )
+          }
+          if (customError != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+              text = customError.orEmpty(),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            val h = hoursText.toIntOrNull() ?: 0
+            val m = minutesText.toIntOrNull() ?: 0
+            val total = h * 60 + m
+            if (total < TimeBlockItem.MIN_DURATION_MINUTES || total > TimeBlockItem.MAX_DURATION_MINUTES) {
+              customError = "Enter between 5m and 24h (1440m)"
+            } else {
+              durationMinutes = total
+              showCustomDurationDialog = false
+            }
+          },
+        ) {
+          Text("Apply")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showCustomDurationDialog = false }) { Text("Cancel") }
+      },
     )
   }
 }

@@ -91,15 +91,20 @@ object TaskMetricsCalculator {
     val medActive = activeTasks.count { it.priorityTier == TaskPriority.MEDIUM }
     val lowActive = activeTasks.count { it.priorityTier == TaskPriority.LOW }
 
-    // Build 7-day completion trend ending today
+    // Build 7-day completion trend ending today using reused Calendar instances
     val dayFormat = dayShortFormat.get() ?: SimpleDateFormat("EEE", Locale.getDefault())
+    val dayCal = Calendar.getInstance()
+    val endCal = Calendar.getInstance()
     val weeklySeries = (6 downTo 0).map { daysAgo ->
-      val cal = Calendar.getInstance().apply {
-        timeInMillis = todayStart
-        add(Calendar.DAY_OF_YEAR, -daysAgo)
-      }
-      val dayStart = cal.timeInMillis
-      val dayEnd = endOfDayMillis(dayStart)
+      dayCal.timeInMillis = todayStart
+      dayCal.add(Calendar.DAY_OF_YEAR, -daysAgo)
+      val dayStart = dayCal.timeInMillis
+      endCal.timeInMillis = dayStart
+      endCal.set(Calendar.HOUR_OF_DAY, 23)
+      endCal.set(Calendar.MINUTE, 59)
+      endCal.set(Calendar.SECOND, 59)
+      endCal.set(Calendar.MILLISECOND, 999)
+      val dayEnd = endCal.timeInMillis
       val count = completedTasks.count { task ->
         val completedAt = task.completedAtMillis ?: task.updatedAt?.toDate()?.time
         completedAt != null && completedAt in dayStart..dayEnd

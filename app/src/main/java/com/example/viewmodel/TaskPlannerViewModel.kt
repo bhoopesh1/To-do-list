@@ -15,6 +15,7 @@ import com.example.data.repository.TaskDataSource
 import com.example.notifications.ReminderScheduler
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -23,7 +24,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -33,7 +37,15 @@ class ReminderSyncBridge(
   private val preferencesRepository: PreferencesRepository,
 ) {
   suspend fun onTasksUpdated(tasks: List<TaskItem>, remindersEnabled: Boolean) {
-    ReminderScheduler.syncTaskReminders(appContext, tasks, remindersEnabled)
+    val previousIds = preferencesRepository.getScheduledTaskIds()
+    val scheduledIds = ReminderScheduler.syncTaskReminders(
+      context = appContext,
+      tasks = tasks,
+      remindersEnabled = remindersEnabled,
+      previouslyScheduledIds = previousIds,
+    )
+    preferencesRepository.setScheduledTaskIds(scheduledIds)
+
     val now = System.currentTimeMillis()
     val todayEnd = TaskMetricsCalculator.endOfDayMillis(now)
     val pendingToday = tasks.filter {
@@ -95,15 +107,12 @@ class TaskPlannerViewModel(
   private val _hasPendingWrites = MutableStateFlow(false)
   val hasPendingWrites: StateFlow<Boolean> = _hasPendingWrites.asStateFlow()
 
-  val tasksUiState: StateFlow<UiState<List<TaskItem>>> = combine(
-    dataSource.observeTasks(),
-    preferencesRepository.preferences,
-  ) { snapshot, prefs ->
-    _hasPendingWrites.value = snapshot.hasPendingWrites
-    reminderSyncBridge.onTasksUpdated(snapshot.tasks, prefs.taskRemindersEnabled)
-    TaskMetricsCalculator.sortTasks(snapshot.tasks)
-  }
-    .map<List<TaskItem>, UiState<List<TaskItem>>> { UiState.Success(it) }
+  val tasksUiState: StateFlow<UiState<List<TaskItem>>> = dataSource.observeTasks()
+    .map { snapshot ->
+      _hasPendingWrites.value = snapshot.hasPendingWrites
+      UiState.Success(TaskMetricsCalculator.sortTasks(snapshot.tasks)) as UiState<List<TaskItem>>
+    }
+    .flowOn(Dispatchers.Default)
     .catch { error ->
       val firestoreError = generateSequence(error) { it.cause }
         .filterIsInstance<FirebaseFirestoreException>()
@@ -119,6 +128,23 @@ class TaskPlannerViewModel(
       initialValue = UiState.Loading,
     )
 
+  init {
+    viewModelScope.launch(Dispatchers.Default) {
+      combine(
+        tasksUiState,
+        preferencesRepository.preferences
+          .map { it.taskRemindersEnabled }
+          .distinctUntilChanged(),
+      ) { state, remindersEnabled ->
+        (state as? UiState.Success)?.data to remindersEnabled
+      }.collectLatest { (tasks, remindersEnabled) ->
+        if (tasks != null) {
+          reminderSyncBridge.onTasksUpdated(tasks, remindersEnabled)
+        }
+      }
+    }
+  }
+
   val dashboardMetrics: StateFlow<DashboardMetrics> = tasksUiState
     .map { state ->
       when (state) {
@@ -126,6 +152,7 @@ class TaskPlannerViewModel(
         else -> DashboardMetrics()
       }
     }
+    .flowOn(Dispatchers.Default)
     .stateIn(
       scope = viewModelScope,
       started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -140,6 +167,7 @@ class TaskPlannerViewModel(
         .orEmpty()
       (TaskItem.DEFAULT_CATEGORIES + dynamicCategories).distinct()
     }
+    .flowOn(Dispatchers.Default)
     .stateIn(
       scope = viewModelScope,
       started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -161,11 +189,13 @@ class TaskPlannerViewModel(
       selectedCategory = category,
       searchQuery = query,
     )
-  }.stateIn(
-    scope = viewModelScope,
-    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-    initialValue = emptyList(),
-  )
+  }
+    .flowOn(Dispatchers.Default)
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = emptyList(),
+    )
 
   val selectedTask: StateFlow<TaskItem?> = combine(
     tasksUiState,

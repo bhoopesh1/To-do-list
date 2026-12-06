@@ -145,173 +145,48 @@ class FirestoreTimeBlockDataSource(
     repository.deleteTimeBlock(userId = userId, blockId = blockId)
 }
 
-class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
-  private val storageFile = File(context.applicationContext.filesDir, FILE_NAME)
-  private val mutex = Mutex()
-  private val blocksState = MutableStateFlow(readBlocksSync())
+private class SharedGuestBlockStore(private val storageFile: File) {
+  val mutex = Mutex()
+  val blocksState = MutableStateFlow<List<TimeBlockItem>>(emptyList())
+  @Volatile private var loaded = false
 
-  override fun observeTimeBlocks(): Flow<SyncedTimeBlocksSnapshot> =
-    blocksState.map { blocks ->
-      SyncedTimeBlocksSnapshot(
-        blocks = blocks,
-        hasPendingWrites = false,
-        isFromCache = true,
-      )
+  suspend fun ensureLoaded(): List<TimeBlockItem> {
+    if (loaded) return blocksState.value
+    return mutex.withLock {
+      if (!loaded) {
+        val initial = withContext(Dispatchers.IO) { readBlocksSync() }
+        blocksState.value = initial
+        loaded = true
+      }
+      blocksState.value
     }
-
-  suspend fun getAllBlocks(): List<TimeBlockItem> = mutex.withLock {
-    readBlocksSync()
   }
 
-  suspend fun clearAllBlocks() {
+  suspend fun readFresh(): List<TimeBlockItem> = mutex.withLock {
+    val fresh = withContext(Dispatchers.IO) { readBlocksSync() }
+    blocksState.value = fresh
+    loaded = true
+    fresh
+  }
+
+  suspend fun clearAll() {
     mutex.withLock {
       withContext(Dispatchers.IO) {
         if (storageFile.exists()) storageFile.delete()
       }
       blocksState.value = emptyList()
+      loaded = true
     }
   }
 
-  override suspend fun createTimeBlock(
-    title: String,
-    notes: String,
-    dayKey: String,
-    startMinuteOfDay: Int,
-    durationMinutes: Int,
-    priority: TaskPriority,
-    category: String,
-    linkedTaskId: String?,
-  ): Result<String> = runCatching {
-    val cleanTitle = title.trim()
-    require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
-      "Title must be between 1 and ${TimeBlockItem.MAX_TITLE_LENGTH} characters."
-    }
-    val now = Timestamp(Date())
-    val newId = "guest_blk_${UUID.randomUUID()}"
-    val newBlock = TimeBlockItem(
-      id = newId,
-      userId = GUEST_USER_ID,
-      title = cleanTitle,
-      notes = notes.trim().take(TimeBlockItem.MAX_NOTES_LENGTH),
-      dayKey = dayKey.trim(),
-      startMinuteOfDay = startMinuteOfDay.coerceIn(0, 1439),
-      durationMinutes = durationMinutes.coerceIn(
-        TimeBlockItem.MIN_DURATION_MINUTES,
-        TimeBlockItem.MAX_DURATION_MINUTES,
-      ),
-      priority = priority.name,
-      category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
-      linkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() },
-      completed = false,
-      createdAt = now,
-      updatedAt = now,
-    )
+  suspend fun mutate(transform: (List<TimeBlockItem>) -> List<TimeBlockItem>) {
     mutex.withLock {
-      val updated = blocksState.value + newBlock
-      writeBlocksSync(updated)
-      blocksState.value = updated
-    }
-    newId
-  }
-
-  override suspend fun updateTimeBlock(
-    blockId: String,
-    title: String,
-    notes: String,
-    dayKey: String,
-    startMinuteOfDay: Int,
-    durationMinutes: Int,
-    priority: TaskPriority,
-    category: String,
-    linkedTaskId: String?,
-    completed: Boolean,
-  ): Result<Unit> = runCatching {
-    val cleanTitle = title.trim()
-    require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
-      "Title must be between 1 and ${TimeBlockItem.MAX_TITLE_LENGTH} characters."
-    }
-    val now = Timestamp(Date())
-    mutex.withLock {
-      val updated = blocksState.value.map { existing ->
-        if (existing.id == blockId) {
-          existing.copy(
-            title = cleanTitle,
-            notes = notes.trim().take(TimeBlockItem.MAX_NOTES_LENGTH),
-            dayKey = dayKey.trim(),
-            startMinuteOfDay = startMinuteOfDay.coerceIn(0, 1439),
-            durationMinutes = durationMinutes.coerceIn(
-              TimeBlockItem.MIN_DURATION_MINUTES,
-              TimeBlockItem.MAX_DURATION_MINUTES,
-            ),
-            priority = priority.name,
-            category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
-            linkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() },
-            completed = completed,
-            updatedAt = now,
-          )
-        } else existing
+      if (!loaded) {
+        blocksState.value = withContext(Dispatchers.IO) { readBlocksSync() }
+        loaded = true
       }
-      writeBlocksSync(updated)
-      blocksState.value = updated
-    }
-  }
-
-  override suspend fun toggleCompleted(blockId: String, completed: Boolean): Result<Unit> =
-    runCatching {
-      val now = Timestamp(Date())
-      mutex.withLock {
-        val updated = blocksState.value.map { existing ->
-          if (existing.id == blockId) existing.copy(completed = completed, updatedAt = now)
-          else existing
-        }
-        writeBlocksSync(updated)
-        blocksState.value = updated
-      }
-    }
-
-  override suspend fun combineTwoBlocks(
-    primaryBlock: TimeBlockItem,
-    secondaryBlock: TimeBlockItem,
-    mergedTitle: String,
-    mergedNotes: String,
-    mergedStartMinuteOfDay: Int,
-    mergedDurationMinutes: Int,
-    mergedPriority: TaskPriority,
-    mergedCategory: String,
-    mergedCompleted: Boolean,
-  ): Result<Unit> = runCatching {
-    val now = Timestamp(Date())
-    val linkedId = primaryBlock.linkedTaskId ?: secondaryBlock.linkedTaskId
-    mutex.withLock {
-      val updated = blocksState.value
-        .filterNot { it.id == secondaryBlock.id }
-        .map { existing ->
-          if (existing.id == primaryBlock.id) {
-            existing.copy(
-              title = mergedTitle.trim().take(TimeBlockItem.MAX_TITLE_LENGTH).ifBlank { "Combined Block" },
-              notes = mergedNotes.trim().take(TimeBlockItem.MAX_NOTES_LENGTH),
-              startMinuteOfDay = mergedStartMinuteOfDay.coerceIn(0, 1439),
-              durationMinutes = mergedDurationMinutes.coerceIn(
-                TimeBlockItem.MIN_DURATION_MINUTES,
-                TimeBlockItem.MAX_DURATION_MINUTES,
-              ),
-              priority = mergedPriority.name,
-              category = mergedCategory.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
-              linkedTaskId = linkedId,
-              completed = mergedCompleted,
-              updatedAt = now,
-            )
-          } else existing
-        }
-      writeBlocksSync(updated)
-      blocksState.value = updated
-    }
-  }
-
-  override suspend fun deleteTimeBlock(blockId: String): Result<Unit> = runCatching {
-    mutex.withLock {
-      val updated = blocksState.value.filterNot { it.id == blockId }
-      writeBlocksSync(updated)
+      val updated = transform(blocksState.value)
+      withContext(Dispatchers.IO) { writeBlocksSync(updated) }
       blocksState.value = updated
     }
   }
@@ -378,7 +253,7 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
       array.put(obj)
     }
     storageFile.parentFile?.mkdirs()
-    val tmpFile = File(storageFile.parentFile, "$FILE_NAME.tmp")
+    val tmpFile = File(storageFile.parentFile, "${storageFile.name}.tmp")
     tmpFile.writeText(array.toString())
     if (!tmpFile.renameTo(storageFile)) {
       storageFile.writeText(array.toString())
@@ -386,8 +261,171 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
     }
   }
 
+  companion object {
+    const val GUEST_USER_ID = "guest_local"
+  }
+}
+
+class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
+  private val store = getStore(context.applicationContext)
+
+  override fun observeTimeBlocks(): Flow<SyncedTimeBlocksSnapshot> = kotlinx.coroutines.flow.flow {
+    store.ensureLoaded()
+    store.blocksState.collect { blocks ->
+      emit(
+        SyncedTimeBlocksSnapshot(
+          blocks = blocks,
+          hasPendingWrites = false,
+          isFromCache = true,
+        )
+      )
+    }
+  }
+
+  suspend fun getAllBlocks(): List<TimeBlockItem> = store.readFresh()
+
+  suspend fun clearAllBlocks() = store.clearAll()
+
+  override suspend fun createTimeBlock(
+    title: String,
+    notes: String,
+    dayKey: String,
+    startMinuteOfDay: Int,
+    durationMinutes: Int,
+    priority: TaskPriority,
+    category: String,
+    linkedTaskId: String?,
+  ): Result<String> = runCatching {
+    val cleanTitle = title.trim()
+    require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
+      "Title must be between 1 and ${TimeBlockItem.MAX_TITLE_LENGTH} characters."
+    }
+    val now = Timestamp(Date())
+    val newId = "guest_blk_${UUID.randomUUID()}"
+    val newBlock = TimeBlockItem(
+      id = newId,
+      userId = SharedGuestBlockStore.GUEST_USER_ID,
+      title = cleanTitle,
+      notes = notes.trim().take(TimeBlockItem.MAX_NOTES_LENGTH),
+      dayKey = dayKey.trim(),
+      startMinuteOfDay = startMinuteOfDay.coerceIn(0, 1439),
+      durationMinutes = durationMinutes.coerceIn(
+        TimeBlockItem.MIN_DURATION_MINUTES,
+        TimeBlockItem.MAX_DURATION_MINUTES,
+      ),
+      priority = priority.name,
+      category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }.take(TimeBlockItem.MAX_CATEGORY_LENGTH),
+      linkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() },
+      completed = false,
+      createdAt = now,
+      updatedAt = now,
+    )
+    store.mutate { it + newBlock }
+    newId
+  }
+
+  override suspend fun updateTimeBlock(
+    blockId: String,
+    title: String,
+    notes: String,
+    dayKey: String,
+    startMinuteOfDay: Int,
+    durationMinutes: Int,
+    priority: TaskPriority,
+    category: String,
+    linkedTaskId: String?,
+    completed: Boolean,
+  ): Result<Unit> = runCatching {
+    val cleanTitle = title.trim()
+    require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
+      "Title must be between 1 and ${TimeBlockItem.MAX_TITLE_LENGTH} characters."
+    }
+    val now = Timestamp(Date())
+    store.mutate { list ->
+      list.map { existing ->
+        if (existing.id == blockId) {
+          existing.copy(
+            title = cleanTitle,
+            notes = notes.trim().take(TimeBlockItem.MAX_NOTES_LENGTH),
+            dayKey = dayKey.trim(),
+            startMinuteOfDay = startMinuteOfDay.coerceIn(0, 1439),
+            durationMinutes = durationMinutes.coerceIn(
+              TimeBlockItem.MIN_DURATION_MINUTES,
+              TimeBlockItem.MAX_DURATION_MINUTES,
+            ),
+            priority = priority.name,
+            category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }.take(TimeBlockItem.MAX_CATEGORY_LENGTH),
+            linkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() },
+            completed = completed,
+            updatedAt = now,
+          )
+        } else existing
+      }
+    }
+  }
+
+  override suspend fun toggleCompleted(blockId: String, completed: Boolean): Result<Unit> =
+    runCatching {
+      val now = Timestamp(Date())
+      store.mutate { list ->
+        list.map { existing ->
+          if (existing.id == blockId) existing.copy(completed = completed, updatedAt = now)
+          else existing
+        }
+      }
+    }
+
+  override suspend fun combineTwoBlocks(
+    primaryBlock: TimeBlockItem,
+    secondaryBlock: TimeBlockItem,
+    mergedTitle: String,
+    mergedNotes: String,
+    mergedStartMinuteOfDay: Int,
+    mergedDurationMinutes: Int,
+    mergedPriority: TaskPriority,
+    mergedCategory: String,
+    mergedCompleted: Boolean,
+  ): Result<Unit> = runCatching {
+    val now = Timestamp(Date())
+    val linkedId = primaryBlock.linkedTaskId ?: secondaryBlock.linkedTaskId
+    store.mutate { list ->
+      list.filterNot { it.id == secondaryBlock.id }
+        .map { existing ->
+          if (existing.id == primaryBlock.id) {
+            existing.copy(
+              title = mergedTitle.trim().take(TimeBlockItem.MAX_TITLE_LENGTH).ifBlank { "Combined Block" },
+              notes = mergedNotes.trim().take(TimeBlockItem.MAX_NOTES_LENGTH),
+              startMinuteOfDay = mergedStartMinuteOfDay.coerceIn(0, 1439),
+              durationMinutes = mergedDurationMinutes.coerceIn(
+                TimeBlockItem.MIN_DURATION_MINUTES,
+                TimeBlockItem.MAX_DURATION_MINUTES,
+              ),
+              priority = mergedPriority.name,
+              category = mergedCategory.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }.take(TimeBlockItem.MAX_CATEGORY_LENGTH),
+              linkedTaskId = linkedId,
+              completed = mergedCompleted,
+              updatedAt = now,
+            )
+          } else existing
+        }
+    }
+  }
+
+  override suspend fun deleteTimeBlock(blockId: String): Result<Unit> = runCatching {
+    store.mutate { list -> list.filterNot { it.id == blockId } }
+  }
+
   private companion object {
     const val FILE_NAME = "guest_time_blocks.json"
-    const val GUEST_USER_ID = "guest_local"
+    private val storesLock = Any()
+    private val stores = mutableMapOf<String, SharedGuestBlockStore>()
+
+    fun getStore(appContext: Context): SharedGuestBlockStore {
+      val file = File(appContext.filesDir, FILE_NAME)
+      val key = file.absolutePath
+      synchronized(storesLock) {
+        return stores.getOrPut(key) { SharedGuestBlockStore(file) }
+      }
+    }
   }
 }
