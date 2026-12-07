@@ -230,7 +230,7 @@ fun JournalScreen(
                 }
               }
             },
-            shape = MaterialTheme.shapes.medium,
+            shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
               focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
               unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,

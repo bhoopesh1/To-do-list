@@ -241,6 +241,7 @@ fun TimeBlockingScreen(
 
   val listState = rememberLazyListState()
   val scope = rememberCoroutineScope()
+  val haptic = LocalHapticFeedback.current
   val blocksLoaded = blocksState is UiState.Success
   LaunchedEffect(selectedDayKey, safeSlotMinutes, blocksLoaded) {
     if (!blocksLoaded || slotStarts.size <= 6) return@LaunchedEffect
@@ -317,7 +318,10 @@ fun TimeBlockingScreen(
     ) {
       Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
         IconButton(
-          onClick = onPreviousDay,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onPreviousDay()
+          },
           modifier = Modifier
             .minimumInteractiveComponentSize()
             .testTag("blocks_prev_day_button"),
@@ -330,7 +334,10 @@ fun TimeBlockingScreen(
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
           modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onJumpToday)
+            .clickable {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onJumpToday()
+            }
             .testTag("blocks_day_label"),
         ) {
           Text(
@@ -343,7 +350,10 @@ fun TimeBlockingScreen(
           )
         }
         IconButton(
-          onClick = onNextDay,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onNextDay()
+          },
           modifier = Modifier
             .minimumInteractiveComponentSize()
             .testTag("blocks_next_day_button"),
@@ -356,7 +366,10 @@ fun TimeBlockingScreen(
 
       FilterChip(
         selected = combineModeActive,
-        onClick = onToggleCombineMode,
+        onClick = {
+          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onToggleCombineMode()
+        },
         leadingIcon = {
           Icon(Icons.Outlined.Merge, contentDescription = null, modifier = Modifier.size(16.dp))
         },
@@ -605,10 +618,10 @@ private fun TimeBlockSlotsList(
   val primaryColor = MaterialTheme.colorScheme.primary
   val coveringBg = primaryColor.copy(alpha = 0.22f)
   val nowSlotBg = primaryColor.copy(alpha = 0.08f)
-  val emptyBg = MaterialTheme.colorScheme.surface
+  val emptyBg = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f)
   val coveringBorder = primaryColor.copy(alpha = 0.35f)
   val nowSlotBorder = primaryColor.copy(alpha = 0.7f)
-  val emptyBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+  val emptyBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
 
   LazyColumn(
     state = listState,
@@ -680,12 +693,19 @@ private fun TimeBlockSlotsList(
             maxLines = 1,
           )
           if (isCurrentSlot) {
-            Text(
-              text = "NOW",
-              style = MaterialTheme.typography.labelSmall,
+            Spacer(modifier = Modifier.height(3.dp))
+            Surface(
               color = primaryColor,
-              fontWeight = FontWeight.Bold,
-            )
+              contentColor = MaterialTheme.colorScheme.onPrimary,
+              shape = RoundedCornerShape(6.dp),
+            ) {
+              Text(
+                text = "NOW",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
           }
         }
 

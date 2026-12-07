@@ -36,8 +36,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -58,7 +60,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -677,6 +681,8 @@ private fun AuthenticatedCadenceShell(
     )
   }
 
+  val haptic = LocalHapticFeedback.current
+
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useNavigationRail = maxWidth >= 600.dp
 
@@ -725,9 +731,21 @@ private fun AuthenticatedCadenceShell(
             val selected = currentDestination == destination
             NavigationRailItem(
               selected = selected,
-              onClick = { currentDestination = destination },
+              onClick = {
+                if (currentDestination != destination) {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  currentDestination = destination
+                }
+              },
               icon = { DestinationIcon(destination = destination, selected = selected) },
               label = { Text(destination.label, maxLines = 1, softWrap = false) },
+              colors = NavigationRailItemDefaults.colors(
+                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                selectedTextColor = MaterialTheme.colorScheme.primary,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+              ),
               modifier = Modifier.testTag("nav_rail_${destination.name.lowercase()}"),
             )
           }
@@ -762,7 +780,12 @@ private fun AuthenticatedCadenceShell(
               val selected = currentDestination == destination
               NavigationBarItem(
                 selected = selected,
-                onClick = { currentDestination = destination },
+                onClick = {
+                  if (currentDestination != destination) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    currentDestination = destination
+                  }
+                },
                 icon = { DestinationIcon(destination = destination, selected = selected) },
                 label = {
                   Text(
@@ -772,6 +795,13 @@ private fun AuthenticatedCadenceShell(
                     softWrap = false,
                   )
                 },
+                colors = NavigationBarItemDefaults.colors(
+                  indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                  selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                  selectedTextColor = MaterialTheme.colorScheme.primary,
+                  unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                  unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
                 modifier = Modifier.testTag("nav_bar_${destination.name.lowercase()}"),
               )
             }
@@ -1019,6 +1049,7 @@ private fun DestinationContent(
             onNavigateToDestination(AppDestination.JOURNAL)
             onNewJournalEntry(null, null)
           },
+          onNavigateToTimeBlocks = { onNavigateToDestination(AppDestination.TIME_BLOCKS) },
           onNewTaskClick = { onNewTaskAt(null) },
         )
       }
@@ -1185,6 +1216,7 @@ private fun DestinationContent(
           onGoogleUpgradeSuccess = onGoogleUpgradeSuccess,
           onExitGuestMode = onExitGuestMode,
           onSignOut = onSignOut,
+          onOpenTimeBlockSettings = onOpenBlockSettings,
         )
       }
     }

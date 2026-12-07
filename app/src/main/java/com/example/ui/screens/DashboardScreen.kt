@@ -18,15 +18,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -54,7 +58,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyCompletionPoint
 import com.example.data.model.DashboardMetrics
@@ -90,9 +97,11 @@ fun DashboardScreen(
   onNavigateToOverdue: () -> Unit,
   onNavigateToJournal: () -> Unit = {},
   onNewJournalEntry: () -> Unit = {},
+  onNavigateToTimeBlocks: () -> Unit = {},
   onNewTaskClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val haptic = LocalHapticFeedback.current
   var dateLabel by remember { mutableStateOf(formatDashboardDateLabel()) }
   var greeting by remember { mutableStateOf(computeGreeting()) }
 
@@ -144,6 +153,55 @@ fun DashboardScreen(
             Spacer(modifier = Modifier.width(4.dp))
             QuickThemeIconButton(themeMode = themeMode, onCycleTheme = onCycleTheme)
           }
+        }
+      }
+
+      // Friendly 1-tap Quick Actions Bar
+      item(key = "quick_actions_row", contentType = "quick_actions") {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          QuickActionChip(
+            icon = Icons.Rounded.Add,
+            label = "New task",
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onNewTaskClick()
+            },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("dashboard_quick_new_task"),
+          )
+          QuickActionChip(
+            icon = Icons.Outlined.ViewDay,
+            label = "Time block",
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            borderColor = MaterialTheme.colorScheme.outlineVariant,
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onNavigateToTimeBlocks()
+            },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("dashboard_quick_time_block"),
+          )
+          QuickActionChip(
+            icon = Icons.Outlined.Edit,
+            label = "Reflect",
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onNewJournalEntry()
+            },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("dashboard_quick_reflect"),
+          )
         }
       }
 
@@ -738,6 +796,47 @@ private fun DashboardJournalCard(
       ) {
         Text(if (journalMetrics.hasTodayEntry) "Add" else "Reflect")
       }
+    }
+  }
+}
+
+@Composable
+private fun QuickActionChip(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  label: String,
+  containerColor: androidx.compose.ui.graphics.Color,
+  contentColor: androidx.compose.ui.graphics.Color,
+  borderColor: androidx.compose.ui.graphics.Color? = null,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    color = containerColor,
+    contentColor = contentColor,
+    shape = RoundedCornerShape(14.dp),
+    border = borderColor?.let { BorderStroke(1.dp, it) },
+    modifier = modifier.heightIn(min = 48.dp),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.Center,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 10.dp, vertical = 10.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        modifier = Modifier.size(17.dp),
+      )
+      Spacer(modifier = Modifier.width(6.dp))
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
     }
   }
 }

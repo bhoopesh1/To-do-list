@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
@@ -50,6 +53,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +112,12 @@ fun TasksScreen(
 ) {
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val isExpandedListDetail = maxWidth >= 840.dp
+    val haptic = LocalHapticFeedback.current
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+    val hasSecondaryFilter = selectedPriority != null || selectedCategory != null
+    val showSearchBar = searchExpanded || searchQuery.isNotBlank()
+    val showSecondaryFilters = filtersExpanded || hasSecondaryFilter
 
     if (isExpandedListDetail && selectedTask != null) {
       BackHandler(onBack = onClearSelectedTask)
@@ -123,7 +134,7 @@ fun TasksScreen(
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -135,38 +146,93 @@ fun TasksScreen(
               style = MaterialTheme.typography.headlineLarge,
               color = MaterialTheme.colorScheme.onBackground,
             )
-            SyncStatusPill(
-              isOnline = isOnline,
-              hasPendingWrites = hasPendingWrites,
-              isGuest = isGuest,
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              IconButton(
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  if (showSearchBar && searchQuery.isNotBlank()) {
+                    onSearchQueryChange("")
+                    searchExpanded = false
+                  } else {
+                    searchExpanded = !searchExpanded
+                  }
+                },
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("tasks_toggle_search_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Search,
+                  contentDescription = "Toggle search",
+                  tint = if (showSearchBar) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+                )
+              }
+              IconButton(
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  filtersExpanded = !filtersExpanded
+                },
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("tasks_toggle_filters_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Tune,
+                  contentDescription = "Toggle priority and category filters",
+                  tint = if (showSecondaryFilters) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+                )
+              }
+              Spacer(modifier = Modifier.width(2.dp))
+              SyncStatusPill(
+                isOnline = isOnline,
+                hasPendingWrites = hasPendingWrites,
+                isGuest = isGuest,
+              )
+            }
+          }
+
+          AnimatedVisibility(visible = showSearchBar) {
+            OutlinedTextField(
+              value = searchQuery,
+              onValueChange = onSearchQueryChange,
+              placeholder = { Text("Search tasks, notes, or categories") },
+              leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+              trailingIcon = {
+                IconButton(
+                  onClick = {
+                    onSearchQueryChange("")
+                    searchExpanded = false
+                  },
+                  modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                  Icon(Icons.Outlined.Close, contentDescription = "Close search")
+                }
+              },
+              singleLine = true,
+              shape = RoundedCornerShape(14.dp),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp)
+                .testTag("task_search_input"),
             )
           }
 
-          Spacer(modifier = Modifier.height(12.dp))
-
-          OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            placeholder = { Text("Search tasks, notes, or categories") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-              if (searchQuery.isNotEmpty()) {
-                IconButton(
-                  onClick = { onSearchQueryChange("") },
-                  modifier = Modifier.minimumInteractiveComponentSize(),
-                ) {
-                  Icon(Icons.Outlined.Close, contentDescription = "Clear search")
-                }
-              }
-            },
-            singleLine = true,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("task_search_input"),
-          )
-
-          Spacer(modifier = Modifier.height(10.dp))
+          Spacer(modifier = Modifier.height(8.dp))
 
           // Scope Tabs with live task counts
           Row(
@@ -181,7 +247,10 @@ fun TasksScreen(
               val chipLabel = if (count > 0) "${scope.label} · $count" else scope.label
               FilterChip(
                 selected = selected,
-                onClick = { onFilterScopeChange(scope) },
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onFilterScopeChange(scope)
+                },
                 label = { Text(chipLabel, maxLines = 1) },
                 colors = FilterChipDefaults.filterChipColors(
                   selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -192,45 +261,57 @@ fun TasksScreen(
             }
           }
 
-          Spacer(modifier = Modifier.height(4.dp))
+          // Collapsible Priority & Category Filter Row
+          AnimatedVisibility(visible = showSecondaryFilters) {
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+                .horizontalScroll(rememberScrollState()),
+            ) {
+              TaskPriority.entries.forEach { prio ->
+                val selected = selectedPriority == prio
+                FilterChip(
+                  selected = selected,
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTogglePriority(prio)
+                  },
+                  label = { Text("${prio.label} priority") },
+                  modifier = Modifier.testTag("priority_filter_${prio.name.lowercase()}"),
+                )
+              }
 
-          // Priority & Category Filter Row
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState()),
-          ) {
-            TaskPriority.entries.forEach { prio ->
-              val selected = selectedPriority == prio
-              FilterChip(
-                selected = selected,
-                onClick = { onTogglePriority(prio) },
-                label = { Text("${prio.label} priority") },
-                modifier = Modifier.testTag("priority_filter_${prio.name.lowercase()}"),
-              )
-            }
+              availableCategories.forEach { cat ->
+                val selected = selectedCategory.equals(cat, ignoreCase = true)
+                FilterChip(
+                  selected = selected,
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleCategory(cat)
+                  },
+                  label = { Text(cat) },
+                  modifier = Modifier.testTag("category_filter_${cat.lowercase()}"),
+                )
+              }
 
-            availableCategories.forEach { cat ->
-              val selected = selectedCategory.equals(cat, ignoreCase = true)
-              FilterChip(
-                selected = selected,
-                onClick = { onToggleCategory(cat) },
-                label = { Text(cat) },
-                modifier = Modifier.testTag("category_filter_${cat.lowercase()}"),
-              )
-            }
-
-            AnimatedVisibility(visible = selectedPriority != null || selectedCategory != null || searchQuery.isNotBlank()) {
-              TextButton(onClick = onClearFilters) {
-                Text("Reset")
+              AnimatedVisibility(visible = hasSecondaryFilter || searchQuery.isNotBlank()) {
+                TextButton(
+                  onClick = {
+                    onClearFilters()
+                    filtersExpanded = false
+                  },
+                ) {
+                  Text("Reset")
+                }
               }
             }
           }
 
           if (onQuickAddTask != null) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             QuickAddTaskBar(
               targetScope = filterScope,
               onSubmit = onQuickAddTask,

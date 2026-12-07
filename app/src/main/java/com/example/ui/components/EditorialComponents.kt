@@ -117,28 +117,32 @@ fun SyncStatusPill(
   isGuest: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
-  val (icon, label, containerColor, contentColor) = when {
-    isGuest -> Quad(
+  val (icon, label, accessibilityLabel, containerColor, contentColor) = when {
+    isGuest -> Quint(
       Icons.Outlined.PersonOutline,
-      "Guest · On device",
+      "Guest",
+      "Guest mode · Saved on device",
       MaterialTheme.colorScheme.surfaceVariant,
       MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    !isOnline -> Quad(
+    !isOnline -> Quint(
       Icons.Outlined.CloudOff,
-      "Offline · Local cache",
+      "Offline",
+      "Offline · Saved locally",
       MaterialTheme.colorScheme.tertiaryContainer,
       MaterialTheme.colorScheme.onTertiaryContainer,
     )
-    hasPendingWrites -> Quad(
+    hasPendingWrites -> Quint(
       Icons.Outlined.Sync,
+      "Syncing",
       "Syncing changes",
       MaterialTheme.colorScheme.primaryContainer,
       MaterialTheme.colorScheme.onPrimaryContainer,
     )
-    else -> Quad(
+    else -> Quint(
       Icons.Outlined.CloudDone,
       "Synced",
+      "Cloud synced",
       MaterialTheme.colorScheme.secondaryContainer,
       MaterialTheme.colorScheme.onSecondaryContainer,
     )
@@ -148,28 +152,37 @@ fun SyncStatusPill(
     color = containerColor,
     contentColor = contentColor,
     shape = RoundedCornerShape(50),
-    modifier = modifier.testTag("sync_status_pill"),
+    modifier = modifier
+      .semantics { contentDescription = accessibilityLabel }
+      .testTag("sync_status_pill"),
   ) {
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+      modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
     ) {
       Icon(
         imageVector = icon,
-        contentDescription = label,
-        modifier = Modifier.size(14.dp),
+        contentDescription = null,
+        modifier = Modifier.size(13.dp),
       )
-      Spacer(modifier = Modifier.width(6.dp))
+      Spacer(modifier = Modifier.width(5.dp))
       Text(
         text = label,
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.labelSmall,
         maxLines = 1,
+        softWrap = false,
       )
     }
   }
 }
 
-private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+private data class Quint<A, B, C, D, E>(
+  val first: A,
+  val second: B,
+  val third: C,
+  val fourth: D,
+  val fifth: E,
+)
 
 @Composable
 fun QuickThemeIconButton(
