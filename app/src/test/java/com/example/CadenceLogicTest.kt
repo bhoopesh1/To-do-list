@@ -294,4 +294,269 @@ class CadenceLogicTest {
     )
     assertEquals(listOf("j-today"), searchCalm.map { it.id })
   }
+
+  @Test
+  fun timeBlockTimelineLayout_coversFourSlotsForTwoHourBlockOnThirtyMinuteGrid() {
+    val slotMinutes = 30
+    val dayStart = 360 // 6:00 AM
+    val dayEnd = 1320 // 10:00 PM
+    val slotStarts = generateSequence(dayStart) { it + slotMinutes }
+      .takeWhile { it < dayEnd }
+      .toList()
+
+    val twoHourBlock = com.example.data.model.TimeBlockItem(
+      id = "b-deep-work",
+      title = "Deep Work",
+      dayKey = "2026-12-07",
+      startMinuteOfDay = 540, // 9:00 AM
+      durationMinutes = 120, // 2 hours
+    )
+
+    assertEquals(
+      4,
+      com.example.data.model.TimeBlockTimelineLayout.countCoveredSlots(
+        startMinuteOfDay = 540,
+        durationMinutes = 120,
+        slotMinutes = 30,
+        dayStartMinute = dayStart,
+      ),
+    )
+
+    val plan = com.example.data.model.TimeBlockTimelineLayout.buildTimelinePlan(
+      slotStarts = slotStarts,
+      slotMinutes = slotMinutes,
+      dayStartMinute = dayStart,
+      dayEndMinute = dayEnd,
+      dayBlocks = listOf(twoHourBlock),
+    )
+
+    val occupiedRows = plan.rows.filterIsInstance<com.example.data.model.TimeBlockTimelineRow.OccupiedSpan>()
+    assertEquals(1, occupiedRows.size)
+    val span = occupiedRows.first()
+    assertEquals(listOf(540, 570, 600, 630), span.coveredSlotStarts)
+    assertEquals(4, span.totalCoveredSlotCount)
+
+    // Verify slot indices for 9:00, 9:30, 10:00, 10:30 all map to the single spanned row, and 11:00 is next EmptySlot
+    val nineAmIndex = slotStarts.indexOf(540)
+    val rowIdx = plan.rowIndexBySlotIndex[nineAmIndex]
+    assertEquals(rowIdx, plan.rowIndexBySlotIndex[nineAmIndex + 1])
+    assertEquals(rowIdx, plan.rowIndexBySlotIndex[nineAmIndex + 2])
+    assertEquals(rowIdx, plan.rowIndexBySlotIndex[nineAmIndex + 3])
+    assertEquals(rowIdx + 1, plan.rowIndexBySlotIndex[nineAmIndex + 4])
+    assertTrue(plan.rows[rowIdx + 1] is com.example.data.model.TimeBlockTimelineRow.EmptySlot)
+    assertEquals(660, (plan.rows[rowIdx + 1] as com.example.data.model.TimeBlockTimelineRow.EmptySlot).slotStart)
+
+    // Overlapping block at 10:00 AM must still appear without being swallowed
+    val overlapBlock = com.example.data.model.TimeBlockItem(
+      id = "b-sync",
+      title = "Quick Sync",
+      dayKey = "2026-12-07",
+      startMinuteOfDay = 600, // 10:00 AM
+      durationMinutes = 30,
+    )
+    val overlapPlan = com.example.data.model.TimeBlockTimelineLayout.buildTimelinePlan(
+      slotStarts = slotStarts,
+      slotMinutes = slotMinutes,
+      dayStartMinute = dayStart,
+      dayEndMinute = dayEnd,
+      dayBlocks = listOf(twoHourBlock, overlapBlock),
+    )
+    val overlapOccupied = overlapPlan.rows.filterIsInstance<com.example.data.model.TimeBlockTimelineRow.OccupiedSpan>()
+    assertEquals(2, overlapOccupied.size)
+    assertEquals(listOf(540, 570), overlapOccupied[0].coveredSlotStarts)
+    assertEquals(4, overlapOccupied[0].totalCoveredSlotCount)
+    assertEquals(listOf(600), overlapOccupied[1].coveredSlotStarts)
+  }
+
+  @Test
+  fun taskSubtasks_computesProgressFormatsTimeBlockNotesAndMatchesSearch() {
+    val taskWithSubtasks = TaskItem(
+      id = "t-launch",
+      title = "Launch Checklist",
+      notes = "Confirm release tag before deploy.",
+      subtasks = listOf(
+        com.example.data.model.SubtaskItem(id = "s1", title = "Run unit tests", completed = true),
+        com.example.data.model.SubtaskItem(id = "s2", title = "Verify migration rules", completed = false),
+        com.example.data.model.SubtaskItem(id = "s3", title = "Publish release notes", completed = false),
+      ),
+    )
+    assertTrue(taskWithSubtasks.hasSubtasks)
+    assertEquals(1, taskWithSubtasks.completedSubtaskCount)
+    assertEquals(1f / 3f, taskWithSubtasks.subtaskProgress, 0.001f)
+    assertEquals(
+      "Confirm release tag before deploy.\n\n[x] Run unit tests\n[ ] Verify migration rules\n[ ] Publish release notes",
+      taskWithSubtasks.formatNotesForTimeBlock(),
+    )
+
+    val checklistOnly = TaskItem(
+      id = "t-errands",
+      title = "Groceries",
+      subtasks = listOf(
+        com.example.data.model.SubtaskItem(id = "e1", title = "Oat milk", completed = false),
+      ),
+    )
+    assertEquals("[ ] Oat milk", checklistOnly.formatNotesForTimeBlock())
+
+    val matched = TaskMetricsCalculator.filterAndSortTasks(
+      tasks = listOf(taskWithSubtasks, checklistOnly),
+      scope = TaskFilterScope.ALL,
+      selectedPriority = null,
+      selectedCategory = null,
+      searchQuery = "migration",
+    )
+    assertEquals(listOf("t-launch"), matched.map { it.id })
+  }
+
+  @Test
+  fun syncProtocolCodec_validatesLocalHotspotAndLanUrlsOnly() {
+    val hotspot = com.example.sync.SyncProtocolCodec.validateLocalPeerUrl("192.168.137.1:8765")
+    assertTrue(hotspot.isSuccess)
+    assertEquals("http://192.168.137.1:8765", hotspot.getOrThrow().baseUrl)
+
+    val lan = com.example.sync.SyncProtocolCodec.validateLocalPeerUrl("http://10.0.0.15:9000")
+    assertTrue(lan.isSuccess)
+    assertEquals("http://10.0.0.15:9000", lan.getOrThrow().baseUrl)
+
+    val publicIp = com.example.sync.SyncProtocolCodec.validateLocalPeerUrl("http://8.8.8.8:8765")
+    assertTrue(publicIp.isFailure)
+
+    val metadataIp = com.example.sync.SyncProtocolCodec.validateLocalPeerUrl("http://169.254.169.254:8765")
+    assertTrue(metadataIp.isFailure)
+
+    val withQuery = com.example.sync.SyncProtocolCodec.validateLocalPeerUrl("http://192.168.137.1:8765?foo=bar")
+    assertTrue(withQuery.isFailure)
+  }
+
+  @Test
+  fun syncMergeEngine_resolvesConflictsByTimestampAndPropagatesTombstones() {
+    val ts100 = com.google.firebase.Timestamp(java.util.Date(1_000_000L))
+    val ts200 = com.google.firebase.Timestamp(java.util.Date(2_000_000L))
+    val ts300 = com.google.firebase.Timestamp(java.util.Date(3_000_000L))
+
+    val localTasks = listOf(
+      TaskItem(id = "t-local-newer", title = "Local New", updatedAt = ts200),
+      TaskItem(id = "t-remote-newer", title = "Old Title", updatedAt = ts100),
+      TaskItem(id = "t-deleted-remote", title = "To Delete", updatedAt = ts100),
+    )
+    val remoteTasks = listOf(
+      TaskItem(id = "t-local-newer", title = "Stale Remote", updatedAt = ts100),
+      TaskItem(id = "t-remote-newer", title = "Fresh Windows Title", updatedAt = ts300),
+      TaskItem(id = "t-created-win", title = "Created on PC", updatedAt = ts200),
+    )
+
+    val localBlocks = listOf(
+      com.example.data.model.TimeBlockItem(
+        id = "b-1",
+        title = "Focus",
+        dayKey = "2026-12-08",
+        startMinuteOfDay = 540,
+        durationMinutes = 120,
+        updatedAt = ts100,
+      ),
+    )
+    val remoteBlocks = listOf(
+      com.example.data.model.TimeBlockItem(
+        id = "b-1",
+        title = "Focus Extended",
+        dayKey = "2026-12-08",
+        startMinuteOfDay = 540,
+        durationMinutes = 180,
+        updatedAt = ts200,
+      ),
+    )
+
+    val localJournal = listOf(
+      com.example.data.model.JournalEntryItem(
+        id = "j-local-del",
+        dayKey = "2026-12-08",
+        title = "Deleted Locally",
+        updatedAt = ts100,
+      ),
+    )
+    val remoteJournal = listOf(
+      com.example.data.model.JournalEntryItem(
+        id = "j-local-del",
+        dayKey = "2026-12-08",
+        title = "Deleted Locally",
+        updatedAt = ts100,
+      ),
+      com.example.data.model.JournalEntryItem(
+        id = "j-win",
+        dayKey = "2026-12-08",
+        title = "Written on Windows",
+        updatedAt = ts200,
+      ),
+    )
+
+    val plan = com.example.sync.SyncMergeEngine.computeMergePlan(
+      localTasks = localTasks,
+      localBlocks = localBlocks,
+      localJournalEntries = localJournal,
+      localTombstones = com.example.sync.TombstoneSnapshot(
+        deletedJournalEntries = mapOf("j-local-del" to 2_500_000L),
+      ),
+      remotePayload = com.example.sync.SyncPayloadDto(
+        tasks = remoteTasks,
+        timeBlocks = remoteBlocks,
+        journalEntries = remoteJournal,
+        deletedTaskIds = mapOf("t-deleted-remote" to 2_500_000L),
+      ),
+    )
+
+    assertEquals(
+      setOf("t-remote-newer", "t-created-win"),
+      plan.tasks.upsertsFromRemote.map { it.item.id }.toSet(),
+    )
+    assertEquals(listOf("t-deleted-remote"), plan.tasks.deletesLocally)
+    assertEquals(
+      "Fresh Windows Title",
+      plan.tasks.mergedItems.first { it.id == "t-remote-newer" }.title,
+    )
+    assertEquals(
+      "Local New",
+      plan.tasks.mergedItems.first { it.id == "t-local-newer" }.title,
+    )
+    assertEquals(180, plan.blocks.upsertsFromRemote.single().item.durationMinutes)
+    assertEquals(listOf("j-win"), plan.journalEntries.upsertsFromRemote.map { it.item.id })
+    assertEquals(listOf("j-local-del"), plan.journalEntries.deletesLocally)
+  }
+
+  @Test
+  fun wifiHotspotMonitor_identifiesWindowsHotspotSubnet() {
+    val hotspotState = com.example.sync.WifiHotspotMonitor.buildWifiState(
+      isWifiConnected = true,
+      androidIp = "192.168.137.48",
+      gatewayIp = "192.168.137.1",
+    )
+    assertTrue(hotspotState.isWifiConnected)
+    assertTrue(hotspotState.isWindowsHotspot)
+
+    val normalWifiState = com.example.sync.WifiHotspotMonitor.buildWifiState(
+      isWifiConnected = true,
+      androidIp = "192.168.1.42",
+      gatewayIp = "192.168.1.1",
+    )
+    assertTrue(normalWifiState.isWifiConnected)
+    assertTrue(!normalWifiState.isWindowsHotspot)
+
+    val uiStateAutoHotspot = com.example.sync.DesktopSyncUiState(
+      isEnabled = true,
+      autoHotspotSync = true,
+      serverPort = 8765,
+      pairingToken = "PAIR1234",
+      wifiState = hotspotState,
+    )
+    assertEquals("http://192.168.137.48:8765", uiStateAutoHotspot.androidServerUrl)
+    assertEquals("http://192.168.137.1:8765", uiStateAutoHotspot.effectiveTargetPeerUrl)
+
+    val spec = com.example.sync.SyncProtocolCodec.buildDesktopIntegrationSpec(
+      phoneUrl = uiStateAutoHotspot.androidServerUrl,
+      hotspotHostUrl = uiStateAutoHotspot.suggestedHotspotHostUrl,
+      pairingToken = "PAIR1234",
+      port = 8765,
+    )
+    assertTrue(spec.contains("Authorization: Bearer PAIR1234"))
+    assertTrue(spec.contains("POST http://192.168.137.48:8765/api/v1/sync"))
+    assertTrue(spec.contains("http://192.168.137.1:8765"))
+  }
 }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LaptopWindows
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -82,6 +83,7 @@ import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.IntervalNotificationMode
+import com.example.sync.DesktopSyncUiState
 import com.example.ui.components.IntervalSettingsSheet
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.formatIntervalSummary
@@ -114,6 +116,8 @@ fun SettingsScreen(
   onExitGuestMode: () -> Unit,
   onSignOut: () -> Unit,
   onOpenTimeBlockSettings: () -> Unit = {},
+  desktopSyncState: DesktopSyncUiState = DesktopSyncUiState(),
+  onOpenDesktopSync: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val haptic = LocalHapticFeedback.current
@@ -507,6 +511,37 @@ fun SettingsScreen(
           iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
           title = "Storage & sync",
           subtitle = syncSubtitle,
+        )
+
+        SettingsRowDivider()
+
+        val desktopBadge = when {
+          !desktopSyncState.isEnabled -> "Off"
+          desktopSyncState.isSyncing -> "Syncing"
+          desktopSyncState.wifiState.isWindowsHotspot -> "Hotspot"
+          desktopSyncState.serverRunning -> "Ready"
+          else -> "Wi-Fi"
+        }
+        val desktopSubtitle = when {
+          !desktopSyncState.isEnabled -> "Paused · Tap to enable hotspot sync"
+          desktopSyncState.wifiState.isWindowsHotspot ->
+            "Hotspot connected · ${desktopSyncState.androidServerUrl ?: "Port ${desktopSyncState.serverPort}"}"
+          desktopSyncState.wifiState.isWifiConnected ->
+            "Wi-Fi ready · ${desktopSyncState.androidServerUrl ?: "Port ${desktopSyncState.serverPort}"}"
+          else -> "Connect mobile Wi-Fi to Windows Hotspot"
+        }
+        SettingsNavigationRow(
+          icon = Icons.Outlined.LaptopWindows,
+          iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+          iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+          title = "Windows Hotspot & Desktop Sync",
+          subtitle = desktopSubtitle,
+          trailingLabel = desktopBadge,
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onOpenDesktopSync()
+          },
+          modifier = Modifier.testTag("settings_desktop_sync_row"),
         )
 
         SettingsRowDivider()

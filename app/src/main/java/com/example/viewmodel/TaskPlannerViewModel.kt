@@ -5,14 +5,17 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.DashboardMetrics
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.UiState
+import java.util.UUID
 import com.example.data.preferences.ConnectivityObserver
 import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.TaskDataSource
 import com.example.notifications.ReminderScheduler
+import com.example.sync.SyncTombstoneStore
 import com.example.ui.screens.CalendarDayKey
 import com.example.ui.screens.CalendarTasksIndex
 import com.example.ui.screens.buildCalendarTasksIndex
@@ -81,6 +84,7 @@ class TaskPlannerViewModel(
   private val preferencesRepository: PreferencesRepository,
   private val connectivityObserver: ConnectivityObserver,
   private val reminderSyncBridge: ReminderSyncBridge,
+  private val tombstoneStore: SyncTombstoneStore? = null,
 ) : ViewModel() {
 
   private val _filterScope = MutableStateFlow(TaskFilterScope.TODAY)
@@ -130,6 +134,14 @@ class TaskPlannerViewModel(
       scope = viewModelScope,
       started = SharingStarted.Lazily,
       initialValue = UiState.Loading,
+    )
+
+  val allTasksList: StateFlow<List<TaskItem>> = tasksUiState
+    .map { (it as? UiState.Success)?.data.orEmpty() }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = emptyList(),
     )
 
   init {
@@ -329,6 +341,8 @@ class TaskPlannerViewModel(
     dailyReminderEnabled: Boolean = false,
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
+    subtasks: List<SubtaskItem> = emptyList(),
+    onTaskCreated: ((TaskItem) -> Unit)? = null,
   ) {
     val cleanTitle = title.trim()
     if (cleanTitle.isEmpty()) {
@@ -337,6 +351,7 @@ class TaskPlannerViewModel(
     }
 
     viewModelScope.launch {
+      var createdTaskId: String? = null
       val result = if (editingTask == null) {
         dataSource.createTask(
           title = cleanTitle,
@@ -348,7 +363,11 @@ class TaskPlannerViewModel(
           dailyReminderEnabled = dailyReminderEnabled,
           dailyReminderHour = dailyReminderHour,
           dailyReminderMinute = dailyReminderMinute,
-        ).map { Unit }
+          subtasks = subtasks,
+        ).map { newId ->
+          createdTaskId = newId
+          Unit
+        }
       } else {
         dataSource.updateTask(
           taskId = editingTask.id,
@@ -363,6 +382,7 @@ class TaskPlannerViewModel(
           dailyReminderMinute = dailyReminderMinute,
           completed = editingTask.completed,
           existingCompletedAtMillis = editingTask.completedAtMillis,
+          subtasks = subtasks,
         )
       }
 
@@ -377,9 +397,69 @@ class TaskPlannerViewModel(
           "Task updated"
         }
         _events.tryEmit(PlannerEvent.ShowMessage(message))
+        val newId = createdTaskId
+        if (editingTask == null && newId != null && onTaskCreated != null) {
+          onTaskCreated(
+            TaskItem(
+              id = newId,
+              title = cleanTitle,
+              notes = notes.trim(),
+              priority = priority.name,
+              category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
+              dueAtMillis = dueAtMillis,
+              reminderEnabled = reminderEnabled && dueAtMillis != null,
+              dailyReminderEnabled = dailyReminderEnabled,
+              dailyReminderHour = dailyReminderHour.coerceIn(0, 23),
+              dailyReminderMinute = dailyReminderMinute.coerceIn(0, 59),
+              subtasks = subtasks,
+            )
+          )
+        }
       }.onFailure { err ->
         _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to save task."))
       }
+    }
+  }
+
+  fun toggleSubtaskCompleted(task: TaskItem, subtaskId: String) {
+    val updated = task.subtasks.map { sub ->
+      if (sub.id == subtaskId) sub.copy(completed = !sub.completed) else sub
+    }
+    viewModelScope.launch {
+      dataSource.updateTaskSubtasks(task.id, updated)
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update subtask."))
+        }
+    }
+  }
+
+  fun addSubtask(task: TaskItem, rawTitle: String) {
+    val cleanTitle = rawTitle.trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
+    if (cleanTitle.isEmpty()) return
+    if (task.subtasks.size >= TaskItem.MAX_SUBTASKS) {
+      _events.tryEmit(PlannerEvent.ShowError("Up to ${TaskItem.MAX_SUBTASKS} subtasks per task."))
+      return
+    }
+    val updated = task.subtasks + SubtaskItem(
+      id = UUID.randomUUID().toString().take(24),
+      title = cleanTitle,
+      completed = false,
+    )
+    viewModelScope.launch {
+      dataSource.updateTaskSubtasks(task.id, updated)
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not add subtask."))
+        }
+    }
+  }
+
+  fun deleteSubtask(task: TaskItem, subtaskId: String) {
+    val updated = task.subtasks.filterNot { it.id == subtaskId }
+    viewModelScope.launch {
+      dataSource.updateTaskSubtasks(task.id, updated)
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not remove subtask."))
+        }
     }
   }
 
@@ -404,6 +484,7 @@ class TaskPlannerViewModel(
     viewModelScope.launch {
       dataSource.deleteTask(task.id)
         .onSuccess {
+          tombstoneStore?.recordTaskDeletion(task.id)
           _events.tryEmit(PlannerEvent.TaskDeleted(task))
         }
         .onFailure { err ->
@@ -424,6 +505,7 @@ class TaskPlannerViewModel(
         dailyReminderEnabled = task.dailyReminderEnabled,
         dailyReminderHour = task.dailyReminderHour,
         dailyReminderMinute = task.dailyReminderMinute,
+        subtasks = task.subtasks,
       ).onFailure { err ->
         _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to restore task."))
       }

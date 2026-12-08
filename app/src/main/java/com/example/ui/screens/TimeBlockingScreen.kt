@@ -88,6 +88,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
+import com.example.data.model.TimeBlockTimelineLayout
+import com.example.data.model.TimeBlockTimelineRow
 import com.example.data.model.UiState
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.PriorityBadge
@@ -97,6 +99,9 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.util.Calendar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private val TIMELINE_SLOT_HEIGHT = 54.dp
+private val TIMELINE_SLOT_GAP = 8.dp
 
 @Composable
 fun TimeBlockingScreen(
@@ -174,8 +179,10 @@ fun TimeBlockingScreen(
       .takeWhile { it < safeDayEnd }
       .toList()
   }
-  val slotTimeLabels = remember(slotStarts) {
-    slotStarts.map { TimeBlockFormatters.formatMinuteOfDay(it) }
+  val slotTimeByStart = remember(slotStarts) {
+    buildMap(slotStarts.size) {
+      slotStarts.forEach { slot -> put(slot, TimeBlockFormatters.formatMinuteOfDay(slot)) }
+    }
   }
   val currentSlotStart = if (isViewingToday && currentMinuteOfDay in safeDayStart until safeDayEnd) {
     safeDayStart + ((currentMinuteOfDay - safeDayStart) / safeSlotMinutes) * safeSlotMinutes
@@ -187,16 +194,14 @@ fun TimeBlockingScreen(
   } else {
     null
   }
-
-  val blocksBySlot = remember(selectedDayBlocks, safeSlotMinutes, safeDayStart, safeDayEnd) {
-    val map = mutableMapOf<Int, MutableList<TimeBlockItem>>()
-    selectedDayBlocks.forEach { block ->
-      if (block.startMinuteOfDay in safeDayStart until safeDayEnd) {
-        val targetSlot = safeDayStart + ((block.startMinuteOfDay - safeDayStart) / safeSlotMinutes) * safeSlotMinutes
-        map.getOrPut(targetSlot) { mutableListOf() }.add(block)
-      }
-    }
-    map
+  val timelinePlan = remember(slotStarts, safeSlotMinutes, safeDayStart, safeDayEnd, selectedDayBlocks) {
+    TimeBlockTimelineLayout.buildTimelinePlan(
+      slotStarts = slotStarts,
+      slotMinutes = safeSlotMinutes,
+      dayStartMinute = safeDayStart,
+      dayEndMinute = safeDayEnd,
+      dayBlocks = selectedDayBlocks,
+    )
   }
   val combineOrderById = remember(combineSelectedIds) {
     if (combineSelectedIds.isEmpty()) emptyMap()
@@ -244,14 +249,15 @@ fun TimeBlockingScreen(
   val haptic = LocalHapticFeedback.current
   val blocksLoaded = blocksState is UiState.Success
   LaunchedEffect(selectedDayKey, safeSlotMinutes, blocksLoaded) {
-    if (!blocksLoaded || slotStarts.size <= 6) return@LaunchedEffect
+    if (!blocksLoaded || slotStarts.size <= 6 || timelinePlan.rowIndexBySlotIndex.isEmpty()) return@LaunchedEffect
     val focusMinute = selectedDayBlocks
       .firstOrNull { it.startMinuteOfDay in safeDayStart until safeDayEnd }
       ?.startMinuteOfDay
       ?: currentSlotStart
       ?: 480.coerceIn(safeDayStart, (safeDayEnd - safeSlotMinutes).coerceAtLeast(safeDayStart))
     val focusIndex = ((focusMinute - safeDayStart) / safeSlotMinutes).coerceIn(0, slotStarts.lastIndex)
-    val scrollTarget = (headerItemCount + focusIndex - 1).coerceAtLeast(0)
+    val rowIndex = timelinePlan.rowIndexBySlotIndex.getOrElse(focusIndex) { focusIndex }
+    val scrollTarget = (headerItemCount + rowIndex - 1).coerceAtLeast(0)
     listState.scrollToItem(scrollTarget)
   }
 
@@ -428,19 +434,19 @@ fun TimeBlockingScreen(
         QuickJumpHourRow(
           slotStarts = slotStarts,
           currentSlotIndex = currentSlotIndex,
-          onJumpToSlot = { targetIndex ->
-            scope.launch { listState.animateScrollToItem(headerItemCount + targetIndex) }
+          onJumpToSlot = { targetSlotIndex ->
+            val rowIndex = timelinePlan.rowIndexBySlotIndex.getOrElse(targetSlotIndex) { targetSlotIndex }
+            scope.launch { listState.animateScrollToItem(headerItemCount + rowIndex) }
           },
         )
         Spacer(modifier = Modifier.height(8.dp))
       }
 
       TimeBlockSlotsList(
-        slotStarts = slotStarts,
-        slotTimeLabels = slotTimeLabels,
+        timelineRows = timelinePlan.rows,
+        slotTimeByStart = slotTimeByStart,
         slotMinutes = safeSlotMinutes,
         currentSlotStart = currentSlotStart,
-        blocksBySlot = blocksBySlot,
         coveringBlockBySlot = coveringBlockBySlot,
         outsideWindowBlocks = outsideWindowBlocks,
         nextBlockMap = nextBlockMap,
@@ -592,11 +598,10 @@ private fun CombineBlocksBanner(
 
 @Composable
 private fun TimeBlockSlotsList(
-  slotStarts: List<Int>,
-  slotTimeLabels: List<String>,
+  timelineRows: List<TimeBlockTimelineRow>,
+  slotTimeByStart: Map<Int, String>,
   slotMinutes: Int,
   currentSlotStart: Int?,
-  blocksBySlot: Map<Int, List<TimeBlockItem>>,
   coveringBlockBySlot: Map<Int, TimeBlockItem>,
   outsideWindowBlocks: List<TimeBlockItem>,
   nextBlockMap: Map<String, TimeBlockItem>,
@@ -626,7 +631,7 @@ private fun TimeBlockSlotsList(
   LazyColumn(
     state = listState,
     contentPadding = PaddingValues(bottom = 88.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(TIMELINE_SLOT_GAP),
     modifier = Modifier.fillMaxSize(),
   ) {
 
@@ -647,6 +652,8 @@ private fun TimeBlockSlotsList(
         val nextBlock = nextBlockMap[block.id]
         TimeBlockCard(
           block = block,
+          slotMinutes = slotMinutes,
+          coveredSlotCount = 1,
           combineModeActive = combineModeActive,
           combineSelectionOrder = combineOrderById[block.id],
           nextBlock = nextBlock,
@@ -660,101 +667,288 @@ private fun TimeBlockSlotsList(
       }
     }
 
-    itemsIndexed(
-      items = slotStarts,
-      key = { _, slotStart -> "slot_${slotMinutes}_$slotStart" },
-      contentType = { _, slotStart ->
-        if (blocksBySlot[slotStart].isNullOrEmpty()) "empty_slot" else "filled_slot"
+    items(
+      items = timelineRows,
+      key = { "${slotMinutes}_${it.rowKey}" },
+      contentType = { row ->
+        when (row) {
+          is TimeBlockTimelineRow.EmptySlot -> "empty_slot"
+          is TimeBlockTimelineRow.OccupiedSpan -> "occupied_span"
+        }
       },
-    ) { index, slotStart ->
-      val slotBlocks = blocksBySlot[slotStart].orEmpty()
-      val coveringBlock = if (slotBlocks.isEmpty()) coveringBlockBySlot[slotStart] else null
-      val isCurrentSlot = slotStart == currentSlotStart
-      val slotTimeText = slotTimeLabels[index]
+    ) { row ->
+      when (row) {
+        is TimeBlockTimelineRow.EmptySlot -> {
+          val slotStart = row.slotStart
+          val coveringBlock = coveringBlockBySlot[slotStart]
+          val isCurrentSlot = slotStart == currentSlotStart
+          val slotTimeText = slotTimeByStart[slotStart] ?: TimeBlockFormatters.formatMinuteOfDay(slotStart)
 
-      Row(
-        verticalAlignment = Alignment.Top,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(
-          modifier = Modifier
-            .width(74.dp)
-            .padding(top = 14.dp, end = 6.dp),
-        ) {
-          Text(
-            text = slotTimeText,
-            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-            color = when {
-              isCurrentSlot || slotBlocks.isNotEmpty() -> primaryColor
-              coveringBlock != null -> primaryColor.copy(alpha = 0.7f)
-              else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            fontWeight = if (isCurrentSlot) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-          )
-          if (isCurrentSlot) {
-            Spacer(modifier = Modifier.height(3.dp))
-            Surface(
-              color = primaryColor,
-              contentColor = MaterialTheme.colorScheme.onPrimary,
-              shape = RoundedCornerShape(6.dp),
-            ) {
-              Text(
-                text = "NOW",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-              )
-            }
+          Row(
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            SlotTimeMarkerColumn(
+              slotTimeText = slotTimeText,
+              isCurrentSlot = isCurrentSlot,
+              isHighlighted = coveringBlock != null,
+              primaryColor = primaryColor,
+              modifier = Modifier
+                .width(74.dp)
+                .padding(top = 14.dp, end = 6.dp),
+            )
+
+            EmptyTimeSlotRow(
+              slotStart = slotStart,
+              slotTimeText = slotTimeText,
+              label = if (coveringBlock != null) {
+                "During \"${coveringBlock.title}\" · tap to overlap"
+              } else {
+                emptySlotLabel
+              },
+              backgroundColor = when {
+                coveringBlock != null -> coveringBg
+                isCurrentSlot -> nowSlotBg
+                else -> emptyBg
+              },
+              borderColor = when {
+                isCurrentSlot -> nowSlotBorder
+                coveringBlock != null -> coveringBorder
+                else -> emptyBorder
+              },
+              shape = slotShape,
+              combineModeActive = combineModeActive,
+              onClick = { onNewBlockAtSlot(slotStart) },
+              modifier = Modifier.weight(1f),
+            )
           }
         }
 
-        if (slotBlocks.isEmpty()) {
-          EmptyTimeSlotRow(
-            slotStart = slotStart,
-            slotTimeText = slotTimeText,
-            label = if (coveringBlock != null) {
-              "During \"${coveringBlock.title}\" · tap to overlap"
-            } else {
-              emptySlotLabel
-            },
-            backgroundColor = when {
-              coveringBlock != null -> coveringBg
-              isCurrentSlot -> nowSlotBg
-              else -> emptyBg
-            },
-            borderColor = when {
-              isCurrentSlot -> nowSlotBorder
-              coveringBlock != null -> coveringBorder
-              else -> emptyBorder
-            },
-            shape = slotShape,
-            combineModeActive = combineModeActive,
-            onClick = { onNewBlockAtSlot(slotStart) },
-            modifier = Modifier.weight(1f),
-          )
-        } else {
-          Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f),
+        is TimeBlockTimelineRow.OccupiedSpan -> {
+          val spanCount = row.coveredSlotStarts.size
+          val visualSlotCount = spanCount.coerceAtMost(8)
+          val spanHeight = if (spanCount > 1) {
+            (TIMELINE_SLOT_HEIGHT * visualSlotCount) + (TIMELINE_SLOT_GAP * (visualSlotCount - 1))
+          } else {
+            0.dp
+          }
+          val blocksToRender = remember(row) {
+            listOf(row.primaryBlock) + row.additionalOverlappingBlocks
+          }
+
+          Row(
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth(),
           ) {
-            slotBlocks.forEach { block ->
-              val nextBlock = nextBlockMap[block.id]
-              TimeBlockCard(
-                block = block,
-                combineModeActive = combineModeActive,
-                combineSelectionOrder = combineOrderById[block.id],
-                nextBlock = nextBlock,
-                onToggleCompleted = onToggleCompleted,
-                onEditBlock = onEditBlock,
-                onToggleSelectForCombine = onToggleSelectForCombine,
-                onDeleteBlock = onDeleteBlock,
-                onCombineWithNext = onCombineNext,
-              )
+            OccupiedTimeRail(
+              coveredSlotStarts = row.coveredSlotStarts,
+              totalCoveredSlotCount = row.totalCoveredSlotCount,
+              slotTimeByStart = slotTimeByStart,
+              currentSlotStart = currentSlotStart,
+              spanHeight = spanHeight,
+              primaryColor = primaryColor,
+              modifier = Modifier.width(74.dp),
+            )
+
+            Column(
+              verticalArrangement = Arrangement.spacedBy(TIMELINE_SLOT_GAP),
+              modifier = Modifier.weight(1f),
+            ) {
+              blocksToRender.forEachIndexed { idx, block ->
+                val nextBlock = nextBlockMap[block.id]
+                val cardCoveredSlots = if (idx == 0) {
+                  row.totalCoveredSlotCount
+                } else {
+                  TimeBlockTimelineLayout.countCoveredSlots(
+                    startMinuteOfDay = block.startMinuteOfDay,
+                    durationMinutes = block.durationMinutes,
+                    slotMinutes = slotMinutes,
+                  )
+                }
+                val cardMinHeight = if (idx == 0 && row.additionalOverlappingBlocks.isEmpty()) {
+                  spanHeight
+                } else {
+                  0.dp
+                }
+                TimeBlockCard(
+                  block = block,
+                  slotMinutes = slotMinutes,
+                  coveredSlotCount = cardCoveredSlots,
+                  minCardHeight = cardMinHeight,
+                  combineModeActive = combineModeActive,
+                  combineSelectionOrder = combineOrderById[block.id],
+                  nextBlock = nextBlock,
+                  onToggleCompleted = onToggleCompleted,
+                  onEditBlock = onEditBlock,
+                  onToggleSelectForCombine = onToggleSelectForCombine,
+                  onDeleteBlock = onDeleteBlock,
+                  onCombineWithNext = onCombineNext,
+                )
+              }
             }
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun SlotTimeMarkerColumn(
+  slotTimeText: String,
+  isCurrentSlot: Boolean,
+  isHighlighted: Boolean,
+  primaryColor: Color,
+  modifier: Modifier = Modifier,
+) {
+  Column(modifier = modifier) {
+    Text(
+      text = slotTimeText,
+      style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+      color = when {
+        isCurrentSlot || isHighlighted -> primaryColor
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+      },
+      fontWeight = if (isCurrentSlot) FontWeight.Bold else FontWeight.Medium,
+      maxLines = 1,
+    )
+    if (isCurrentSlot) {
+      Spacer(modifier = Modifier.height(3.dp))
+      Surface(
+        color = primaryColor,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        shape = RoundedCornerShape(6.dp),
+      ) {
+        Text(
+          text = "NOW",
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun OccupiedTimeRail(
+  coveredSlotStarts: List<Int>,
+  totalCoveredSlotCount: Int,
+  slotTimeByStart: Map<Int, String>,
+  currentSlotStart: Int?,
+  spanHeight: androidx.compose.ui.unit.Dp,
+  primaryColor: Color,
+  modifier: Modifier = Modifier,
+) {
+  if (coveredSlotStarts.size <= 1) {
+    val slotStart = coveredSlotStarts.first()
+    val slotTimeText = slotTimeByStart[slotStart] ?: TimeBlockFormatters.formatMinuteOfDay(slotStart)
+    SlotTimeMarkerColumn(
+      slotTimeText = slotTimeText,
+      isCurrentSlot = slotStart == currentSlotStart,
+      isHighlighted = true,
+      primaryColor = primaryColor,
+      modifier = modifier.padding(top = 14.dp, end = 6.dp),
+    )
+  } else if (coveredSlotStarts.size <= 8) {
+    Column(
+      verticalArrangement = Arrangement.spacedBy(TIMELINE_SLOT_GAP),
+      modifier = modifier,
+    ) {
+      coveredSlotStarts.forEachIndexed { idx, slotStart ->
+        val slotTimeText = slotTimeByStart[slotStart] ?: TimeBlockFormatters.formatMinuteOfDay(slotStart)
+        val isCurrent = slotStart == currentSlotStart
+        Row(
+          verticalAlignment = Alignment.Top,
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(TIMELINE_SLOT_HEIGHT)
+            .padding(top = 12.dp, end = 4.dp),
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = slotTimeText,
+              style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+              color = if (idx == 0 || isCurrent) primaryColor else primaryColor.copy(alpha = 0.72f),
+              fontWeight = if (idx == 0 || isCurrent) FontWeight.Bold else FontWeight.Medium,
+              maxLines = 1,
+            )
+            if (isCurrent) {
+              Spacer(modifier = Modifier.height(2.dp))
+              Surface(
+                color = primaryColor,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(6.dp),
+              ) {
+                Text(
+                  text = "NOW",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Bold,
+                  modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+              }
+            }
+          }
+          Box(
+            modifier = Modifier
+              .padding(top = 5.dp)
+              .width(3.dp)
+              .height(24.dp)
+              .background(
+                color = if (idx == 0) primaryColor else primaryColor.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(2.dp),
+              ),
+          )
+        }
+      }
+    }
+  } else {
+    val firstStart = coveredSlotStarts.first()
+    val lastStart = coveredSlotStarts.last()
+    val firstLabel = slotTimeByStart[firstStart] ?: TimeBlockFormatters.formatMinuteOfDay(firstStart)
+    val lastLabel = slotTimeByStart[lastStart] ?: TimeBlockFormatters.formatMinuteOfDay(lastStart)
+    val hasNowInside = currentSlotStart != null && currentSlotStart in coveredSlotStarts
+    Column(
+      verticalArrangement = Arrangement.SpaceBetween,
+      modifier = modifier
+        .height(spanHeight)
+        .padding(top = 14.dp, bottom = 14.dp, end = 6.dp),
+    ) {
+      Text(
+        text = firstLabel,
+        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+        color = primaryColor,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+      )
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = "$totalCoveredSlotCount slots",
+          style = MaterialTheme.typography.labelSmall,
+          color = primaryColor.copy(alpha = 0.78f),
+          maxLines = 1,
+        )
+        if (hasNowInside) {
+          Surface(
+            color = primaryColor,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            shape = RoundedCornerShape(6.dp),
+          ) {
+            Text(
+              text = "NOW",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+          }
+        }
+      }
+      Text(
+        text = lastLabel,
+        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+        color = primaryColor.copy(alpha = 0.72f),
+        maxLines = 1,
+      )
     }
   }
 }
@@ -775,7 +969,7 @@ private fun EmptyTimeSlotRow(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
     modifier = modifier
-      .heightIn(min = 52.dp)
+      .heightIn(min = TIMELINE_SLOT_HEIGHT)
       .clip(shape)
       .background(backgroundColor, shape)
       .border(1.dp, borderColor, shape)
@@ -808,6 +1002,9 @@ private fun EmptyTimeSlotRow(
 @Composable
 private fun TimeBlockCard(
   block: TimeBlockItem,
+  slotMinutes: Int,
+  coveredSlotCount: Int,
+  minCardHeight: androidx.compose.ui.unit.Dp = 0.dp,
   combineModeActive: Boolean,
   combineSelectionOrder: Int?,
   nextBlock: TimeBlockItem?,
@@ -849,9 +1046,16 @@ private fun TimeBlockCard(
     shape = MaterialTheme.shapes.medium,
     modifier = modifier
       .fillMaxWidth()
+      .then(if (minCardHeight > 0.dp) Modifier.heightIn(min = minCardHeight) else Modifier)
       .testTag("time_block_card_${block.id}"),
   ) {
-    Column(modifier = Modifier.padding(12.dp)) {
+    Column(
+      verticalArrangement = if (minCardHeight > 0.dp) Arrangement.SpaceBetween else Arrangement.Top,
+      modifier = Modifier
+        .fillMaxWidth()
+        .then(if (minCardHeight > 0.dp) Modifier.heightIn(min = minCardHeight) else Modifier)
+        .padding(12.dp),
+    ) {
       Row(
         verticalAlignment = Alignment.Top,
         modifier = Modifier.fillMaxWidth(),
@@ -1001,6 +1205,21 @@ private fun TimeBlockCard(
                   text = rangeText,
                   style = MaterialTheme.typography.labelMedium,
                   maxLines = 1,
+                )
+              }
+            }
+            if (coveredSlotCount > 1) {
+              Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.testTag("block_slot_coverage_${block.id}"),
+              ) {
+                Text(
+                  text = "Covers $coveredSlotCount × ${TimeBlockDuration.formatMinutes(slotMinutes)}",
+                  style = MaterialTheme.typography.labelMedium,
+                  maxLines = 1,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )
               }
             }

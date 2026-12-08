@@ -27,6 +27,23 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidSubtasksList(subtasks) {
+      return subtasks is list &&
+             subtasks.size() <= 30 &&
+             (subtasks.size() == 0 || (
+               subtasks[0] is map &&
+               subtasks[0].keys().hasAll(['id', 'title', 'completed']) &&
+               subtasks[0].keys().hasOnly(['id', 'title', 'completed']) &&
+               subtasks[0].id is string &&
+               subtasks[0].id.size() >= 1 &&
+               subtasks[0].id.size() <= 64 &&
+               subtasks[0].title is string &&
+               subtasks[0].title.size() >= 1 &&
+               subtasks[0].title.size() <= 120 &&
+               subtasks[0].completed is bool
+             ));
+    }
+
     function isValidTask(data, userId) {
       return data.keys().hasAll([
                'userId',
@@ -52,6 +69,7 @@ service cloud.firestore {
                'dailyReminderMinute',
                'completed',
                'completedAtMillis',
+               'subtasks',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -75,6 +93,7 @@ service cloud.firestore {
              (!('dailyReminderMinute' in data) || (data.dailyReminderMinute is int && data.dailyReminderMinute >= 0 && data.dailyReminderMinute <= 59)) &&
              data.completed is bool &&
              (!('completedAtMillis' in data) || data.completedAtMillis == null || (data.completedAtMillis is int && data.completedAtMillis >= 0)) &&
+             (!('subtasks' in data) || isValidSubtasksList(data.subtasks)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -100,6 +119,10 @@ service cloud.firestore {
                            'updatedAt'
                          ]) ||
                          incoming().diff(existing()).affectedKeys().hasOnly([
+                           'subtasks',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
                            'title',
                            'notes',
                            'priority',
@@ -111,6 +134,7 @@ service cloud.firestore {
                            'dailyReminderMinute',
                            'completed',
                            'completedAtMillis',
+                           'subtasks',
                            'updatedAt'
                          ])
                        );

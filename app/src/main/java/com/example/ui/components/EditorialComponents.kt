@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -25,7 +26,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DarkMode
@@ -37,12 +42,16 @@ import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,34 +60,37 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import coil.compose.AsyncImage
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.ThemeMode
-import com.example.viewmodel.TaskMetricsCalculator
-
 import com.example.ui.theme.LocalPriorityPalette
+import com.example.viewmodel.TaskMetricsCalculator
 
 @Composable
 fun priorityAccentColor(priority: TaskPriority): Color {
@@ -261,7 +273,11 @@ fun CategoryBadge(
 fun EditorialTaskCard(
   task: TaskItem,
   isSelected: Boolean = false,
+  isScheduledInBlock: Boolean = false,
   onToggleComplete: () -> Unit,
+  onToggleSubtask: ((String) -> Unit)? = null,
+  onAddSubtask: ((String) -> Unit)? = null,
+  onAddToTimeBlock: (() -> Unit)? = null,
   onClick: () -> Unit,
   onDelete: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
@@ -274,6 +290,10 @@ fun EditorialTaskCard(
       TaskMetricsCalculator.formatTimeOfDay(task.dailyReminderHour, task.dailyReminderMinute)
     } else null
   }
+  var subtasksExpanded by rememberSaveable(task.id) {
+    mutableStateOf(task.hasSubtasks && !task.completed)
+  }
+  var inlineSubtaskDraft by remember(task.id) { mutableStateOf("") }
 
   val haptic = LocalHapticFeedback.current
   val targetBorderColor = if (isSelected) {
@@ -302,204 +322,448 @@ fun EditorialTaskCard(
     modifier = modifier
       .fillMaxWidth()
       .testTag("task_card_${task.id}"),
-    shape = MaterialTheme.shapes.medium,
+    shape = RoundedCornerShape(14.dp),
     colors = CardDefaults.cardColors(containerColor = containerColor),
     border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
   ) {
-    Row(
-      verticalAlignment = Alignment.Top,
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(vertical = 12.dp, horizontal = 12.dp),
-    ) {
-      // Priority accent bar
-      Box(
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Row(
+        verticalAlignment = Alignment.Top,
         modifier = Modifier
-          .padding(top = 6.dp)
-          .width(3.dp)
-          .height(34.dp)
-          .background(
-            color = if (task.completed) MaterialTheme.colorScheme.outline else accentColor,
-            shape = RoundedCornerShape(4.dp),
-          ),
-      )
-
-      // Accessible >= 48dp checkbox target with bouncy spring scale and haptic response
-      val checkProgress by animateFloatAsState(
-        targetValue = if (task.completed) 1f else 0f,
-        animationSpec = tween(durationMillis = 130),
-        label = "checkProgress",
-      )
-      val checkScale by animateFloatAsState(
-        targetValue = if (task.completed) 1f else 0.94f,
-        animationSpec = spring(
-          dampingRatio = Spring.DampingRatioMediumBouncy,
-          stiffness = Spring.StiffnessMedium,
-        ),
-        label = "checkScale",
-      )
-      val primaryColor = MaterialTheme.colorScheme.primary
-
-      Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-          .size(48.dp)
-          .clip(CircleShape)
-          .clickable(
-            role = Role.Checkbox,
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              onToggleComplete()
-            },
-          )
-          .semantics {
-            contentDescription = if (task.completed) {
-              "Mark ${task.title} incomplete"
-            } else {
-              "Mark ${task.title} complete"
-            }
-          }
-          .testTag("task_checkbox_${task.id}"),
+          .fillMaxWidth()
+          .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
       ) {
+        // Classic Todoist / TickTick circular priority checkbox (48dp accessible hit target)
+        val checkProgress by animateFloatAsState(
+          targetValue = if (task.completed) 1f else 0f,
+          animationSpec = tween(durationMillis = 130),
+          label = "checkProgress",
+        )
+        val checkScale by animateFloatAsState(
+          targetValue = if (task.completed) 1f else 0.94f,
+          animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+          ),
+          label = "checkScale",
+        )
+        val primaryColor = MaterialTheme.colorScheme.primary
+        val ringTint = if (task.completed) primaryColor else accentColor
+
         Box(
           contentAlignment = Alignment.Center,
           modifier = Modifier
-            .size(22.dp)
-            .graphicsLayer {
-              scaleX = checkScale
-              scaleY = checkScale
-            }
-            .drawBehind {
-              val corner = CornerRadius(7.dp.toPx(), 7.dp.toPx())
-              val border = lerp(accentColor, primaryColor, checkProgress)
-              if (checkProgress > 0.01f) {
-                drawRoundRect(
-                  color = primaryColor.copy(alpha = checkProgress),
-                  cornerRadius = corner,
-                )
-              }
-              drawRoundRect(
-                color = border,
-                cornerRadius = corner,
-                style = Stroke(width = 2.dp.toPx()),
-              )
-            },
-        ) {
-          if (task.completed) {
-            Icon(
-              imageVector = Icons.Rounded.Check,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.onPrimary,
-              modifier = Modifier.size(14.dp),
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(
+              role = Role.Checkbox,
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggleComplete()
+              },
             )
+            .semantics {
+              contentDescription = if (task.completed) {
+                "Mark ${task.title} incomplete"
+              } else {
+                "Mark ${task.title} complete"
+              }
+            }
+            .testTag("task_checkbox_${task.id}"),
+        ) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(22.dp)
+              .graphicsLayer {
+                scaleX = checkScale
+                scaleY = checkScale
+              }
+              .drawBehind {
+                val border = lerp(ringTint, primaryColor, checkProgress)
+                if (checkProgress > 0.01f) {
+                  drawCircle(color = primaryColor.copy(alpha = checkProgress))
+                } else {
+                  drawCircle(color = ringTint.copy(alpha = 0.12f))
+                }
+                drawCircle(
+                  color = border,
+                  style = Stroke(width = 2.dp.toPx()),
+                )
+              },
+          ) {
+            if (task.completed) {
+              Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(14.dp),
+              )
+            }
           }
         }
-      }
 
-      Column(
-        modifier = Modifier
-          .weight(1f)
-          .padding(top = 4.dp),
-      ) {
-        Text(
-          text = task.title,
-          style = MaterialTheme.typography.titleMedium.copy(
-            textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
-          ),
-          color = if (task.completed) {
-            MaterialTheme.colorScheme.onSurfaceVariant
-          } else {
-            MaterialTheme.colorScheme.onBackground
-          },
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-
-        if (task.notes.isNotBlank()) {
-          Spacer(modifier = Modifier.height(3.dp))
+        Column(
+          modifier = Modifier
+            .weight(1f)
+            .padding(top = 6.dp, bottom = 2.dp),
+        ) {
           Text(
-            text = task.notes,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = task.title,
+            style = MaterialTheme.typography.titleMedium.copy(
+              textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
+            ),
+            color = if (task.completed) {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+              MaterialTheme.colorScheme.onBackground
+            },
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
           )
-        }
 
-        Spacer(modifier = Modifier.height(8.dp))
+          if (task.notes.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              text = task.notes,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
 
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          PriorityBadge(priority = task.priorityTier)
-          CategoryBadge(category = task.category)
+          Spacer(modifier = Modifier.height(6.dp))
 
-          if (dailyTimeLabel != null) {
-            val dailyContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+          // Clean, scannable metadata row (To-Do list style)
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            if (dueLabel != null) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = 2.dp),
+              ) {
+                Icon(
+                  imageVector = if (task.reminderEnabled && !task.completed) {
+                    Icons.Outlined.NotificationsActive
+                  } else {
+                    Icons.Outlined.Schedule
+                  },
+                  contentDescription = null,
+                  tint = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(13.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                  text = if (task.dailyReminderEnabled) "Deadline: $dueLabel" else dueLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+
+            if (task.hasSubtasks || onAddSubtask != null) {
+              val subtaskBg = if (subtasksExpanded) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+              } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+              }
+              val subtaskFg = if (subtasksExpanded) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              }
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .clip(BADGE_SHAPE)
+                  .background(subtaskBg)
+                  .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    subtasksExpanded = !subtasksExpanded
+                  }
+                  .padding(horizontal = 7.dp, vertical = 2.dp)
+                  .testTag("task_subtasks_toggle_${task.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Checklist,
+                  contentDescription = null,
+                  tint = subtaskFg,
+                  modifier = Modifier.size(12.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                  text = if (task.hasSubtasks) {
+                    "${task.completedSubtaskCount}/${task.subtasks.size}"
+                  } else {
+                    "Subtasks"
+                  },
+                  style = MaterialTheme.typography.labelSmall,
+                  color = subtaskFg,
+                  maxLines = 1,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                  imageVector = if (subtasksExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                  contentDescription = if (subtasksExpanded) "Collapse subtasks" else "Expand subtasks",
+                  tint = subtaskFg,
+                  modifier = Modifier.size(13.dp),
+                )
+              }
+            }
+
+            if (isScheduledInBlock) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .background(MaterialTheme.colorScheme.secondaryContainer, BADGE_SHAPE)
+                  .padding(horizontal = 7.dp, vertical = 2.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.ViewDay,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                  modifier = Modifier.size(11.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                  text = "In blocks",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                  maxLines = 1,
+                )
+              }
+            }
+
+            if (dailyTimeLabel != null) {
+              val dailyContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .background(MaterialTheme.colorScheme.primaryContainer, BADGE_SHAPE)
+                  .padding(horizontal = 7.dp, vertical = 2.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Repeat,
+                  contentDescription = null,
+                  tint = dailyContentColor,
+                  modifier = Modifier.size(11.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                  text = dailyTimeLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = dailyContentColor,
+                  maxLines = 1,
+                )
+              }
+            }
+
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier
-                .background(MaterialTheme.colorScheme.primaryContainer, BADGE_SHAPE)
-                .padding(horizontal = 8.dp, vertical = 3.dp),
+              modifier = Modifier.padding(vertical = 2.dp),
             ) {
-              Icon(
-                imageVector = Icons.Outlined.Repeat,
-                contentDescription = null,
-                tint = dailyContentColor,
-                modifier = Modifier.size(12.dp),
+              Box(
+                modifier = Modifier
+                  .size(6.dp)
+                  .background(accentColor, CircleShape),
               )
               Spacer(modifier = Modifier.width(4.dp))
               Text(
-                text = "Daily · $dailyTimeLabel",
-                style = MaterialTheme.typography.labelMedium,
-                color = dailyContentColor,
-                maxLines = 1,
-              )
-            }
-          }
-
-          if (dueLabel != null) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.padding(start = 2.dp, top = 3.dp),
-            ) {
-              Icon(
-                imageVector = if (task.reminderEnabled && !task.completed) {
-                  Icons.Outlined.NotificationsActive
-                } else {
-                  Icons.Outlined.Schedule
-                },
-                contentDescription = null,
-                tint = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(13.dp),
-              )
-              Spacer(modifier = Modifier.width(3.dp))
-              Text(
-                text = if (task.dailyReminderEnabled) "Deadline: $dueLabel" else dueLabel,
+                text = task.category,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
             }
           }
         }
+
+        if (onAddToTimeBlock != null) {
+          IconButton(
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onAddToTimeBlock()
+            },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("task_add_block_${task.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.ViewDay,
+              contentDescription = if (isScheduledInBlock) {
+                "Add another time block for ${task.title}"
+              } else {
+                "Add ${task.title} to time block"
+              },
+              tint = if (isScheduledInBlock) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            )
+          }
+        }
+
+        if (onDelete != null) {
+          IconButton(
+            onClick = onDelete,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("task_delete_${task.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.DeleteOutline,
+              contentDescription = "Delete ${task.title}",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
       }
 
-      if (onDelete != null) {
-        IconButton(
-          onClick = onDelete,
+      // Inline Expandable Subtask Checklist (TickTick / Todoist / Microsoft To Do style)
+      AnimatedVisibility(visible = subtasksExpanded && (task.hasSubtasks || onAddSubtask != null)) {
+        Column(
           modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .testTag("task_delete_${task.id}"),
+            .fillMaxWidth()
+            .padding(start = 52.dp, end = 14.dp, bottom = 10.dp),
         ) {
-          Icon(
-            imageVector = Icons.Outlined.DeleteOutline,
-            contentDescription = "Delete ${task.title}",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+          Spacer(modifier = Modifier.height(6.dp))
+
+          task.subtasks.forEach { subtask ->
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(
+                  enabled = onToggleSubtask != null,
+                  role = Role.Checkbox,
+                ) {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onToggleSubtask?.invoke(subtask.id)
+                }
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .testTag("task_subtask_checkbox_${subtask.id}"),
+            ) {
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                  .size(18.dp)
+                  .clip(CircleShape)
+                  .background(
+                    if (subtask.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
+                  )
+                  .border(
+                    width = 1.6.dp,
+                    color = if (subtask.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    shape = CircleShape,
+                  ),
+              ) {
+                if (subtask.completed) {
+                  Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Subtask completed",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(11.dp),
+                  )
+                }
+              }
+              Spacer(modifier = Modifier.width(10.dp))
+              Text(
+                text = subtask.title,
+                style = MaterialTheme.typography.bodySmall.copy(
+                  textDecoration = if (subtask.completed) TextDecoration.LineThrough else TextDecoration.None,
+                ),
+                color = if (subtask.completed) {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                  MaterialTheme.colorScheme.onBackground
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+            }
+          }
+
+          if (onAddSubtask != null && task.subtasks.size < TaskItem.MAX_SUBTASKS) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Box(modifier = Modifier.weight(1f)) {
+                if (inlineSubtaskDraft.isEmpty()) {
+                  Text(
+                    text = "Add subtask step...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                  )
+                }
+                BasicTextField(
+                  value = inlineSubtaskDraft,
+                  onValueChange = {
+                    if (it.length <= TaskItem.MAX_SUBTASK_TITLE_LENGTH) inlineSubtaskDraft = it
+                  },
+                  singleLine = true,
+                  textStyle = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onBackground,
+                  ),
+                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                  keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                  keyboardActions = KeyboardActions(
+                    onDone = {
+                      val clean = inlineSubtaskDraft.trim()
+                      if (clean.isNotEmpty()) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAddSubtask(clean)
+                        inlineSubtaskDraft = ""
+                      }
+                    },
+                  ),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .testTag("task_inline_subtask_input_${task.id}"),
+                )
+              }
+              if (inlineSubtaskDraft.isNotBlank()) {
+                Text(
+                  text = "Add",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                      val clean = inlineSubtaskDraft.trim()
+                      if (clean.isNotEmpty()) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAddSubtask(clean)
+                        inlineSubtaskDraft = ""
+                      }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("task_inline_subtask_add_${task.id}"),
+                )
+              }
+            }
+          }
         }
       }
     }

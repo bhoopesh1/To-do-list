@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,22 +18,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -54,13 +67,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.viewmodel.TaskMetricsCalculator
 import java.util.Calendar
 import java.util.TimeZone
+import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,6 +89,7 @@ fun TaskEditorSheet(
   editingTask: TaskItem?,
   availableCategories: List<String>,
   initialDueAtMillis: Long? = null,
+  isScheduledInBlock: Boolean = false,
   onDismiss: () -> Unit,
   onSave: (
     title: String,
@@ -79,7 +101,10 @@ fun TaskEditorSheet(
     dailyReminderEnabled: Boolean,
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
+    subtasks: List<SubtaskItem>,
+    scheduleInSeparateBlock: Boolean,
   ) -> Unit,
+  onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onRequestNotificationPermission: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -90,6 +115,10 @@ fun TaskEditorSheet(
   var category by remember(editingTask) { mutableStateOf(editingTask?.category ?: TaskItem.DEFAULT_CATEGORIES.first()) }
   var customCategoryDraft by remember { mutableStateOf("") }
   var showCustomCategoryField by remember { mutableStateOf(false) }
+
+  var subtasks by remember(editingTask) { mutableStateOf(editingTask?.subtasks.orEmpty()) }
+  var subtaskDraft by remember(editingTask) { mutableStateOf("") }
+  var alsoScheduleAsBlock by remember(editingTask) { mutableStateOf(false) }
 
   var dueAtMillis by remember(editingTask, initialDueAtMillis) {
     mutableStateOf(editingTask?.dueAtMillis ?: initialDueAtMillis)
@@ -111,6 +140,17 @@ fun TaskEditorSheet(
   var showTimePicker by remember { mutableStateOf(false) }
   var showDailyTimePicker by remember { mutableStateOf(false) }
   var validationError by remember { mutableStateOf<String?>(null) }
+
+  fun addDraftSubtask() {
+    val clean = subtaskDraft.trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
+    if (clean.isEmpty() || subtasks.size >= TaskItem.MAX_SUBTASKS) return
+    subtasks = subtasks + SubtaskItem(
+      id = UUID.randomUUID().toString().take(24),
+      title = clean,
+      completed = false,
+    )
+    subtaskDraft = ""
+  }
 
   val categoryOptions = remember(availableCategories, category) {
     (availableCategories + category).filter { it.isNotBlank() }.distinct()
@@ -179,6 +219,164 @@ fun TaskEditorSheet(
           .fillMaxWidth()
           .testTag("editor_notes_input"),
       )
+
+      Spacer(modifier = Modifier.height(18.dp))
+
+      // Subtasks Checklist Builder
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector = Icons.Outlined.Checklist,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "Subtasks",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+        }
+        Text(
+          text = if (subtasks.isEmpty()) {
+            "Up to ${TaskItem.MAX_SUBTASKS}"
+          } else {
+            "${subtasks.count { it.completed }}/${subtasks.size} done"
+          },
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Spacer(modifier = Modifier.height(8.dp))
+
+      Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+          if (subtasks.isNotEmpty()) {
+            subtasks.forEachIndexed { index, sub ->
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("editor_subtask_row_${sub.id}"),
+              ) {
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Checkbox) {
+                      subtasks = subtasks.map { item ->
+                        if (item.id == sub.id) item.copy(completed = !item.completed) else item
+                      }
+                    }
+                    .testTag("editor_subtask_checkbox_${sub.id}"),
+                ) {
+                  Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                      .size(20.dp)
+                      .clip(CircleShape)
+                      .background(
+                        if (sub.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
+                      )
+                      .border(
+                        width = 1.75.dp,
+                        color = if (sub.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        shape = CircleShape,
+                      ),
+                  ) {
+                    if (sub.completed) {
+                      Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Subtask completed",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(12.dp),
+                      )
+                    }
+                  }
+                }
+                Text(
+                  text = sub.title,
+                  style = MaterialTheme.typography.bodyMedium.copy(
+                    textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
+                  ),
+                  color = if (sub.completed) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  } else {
+                    MaterialTheme.colorScheme.onBackground
+                  },
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                  onClick = { subtasks = subtasks.filterNot { it.id == sub.id } },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("editor_subtask_remove_${sub.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Remove subtask ${sub.title}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+              if (index < subtasks.lastIndex) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+              }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+          }
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            OutlinedTextField(
+              value = subtaskDraft,
+              onValueChange = { if (it.length <= TaskItem.MAX_SUBTASK_TITLE_LENGTH) subtaskDraft = it },
+              placeholder = { Text("Add a subtask step...") },
+              singleLine = true,
+              enabled = subtasks.size < TaskItem.MAX_SUBTASKS,
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+              keyboardActions = KeyboardActions(onDone = { addDraftSubtask() }),
+              shape = MaterialTheme.shapes.medium,
+              modifier = Modifier
+                .weight(1f)
+                .testTag("editor_subtask_input"),
+            )
+            FilledIconButton(
+              onClick = { addDraftSubtask() },
+              enabled = subtaskDraft.isNotBlank() && subtasks.size < TaskItem.MAX_SUBTASKS,
+              colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+              ),
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("editor_subtask_add_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Add subtask",
+              )
+            }
+          }
+        }
+      }
 
       Spacer(modifier = Modifier.height(18.dp))
 
@@ -515,7 +713,100 @@ fun TaskEditorSheet(
         }
       }
 
-      Spacer(modifier = Modifier.height(22.dp))
+      Spacer(modifier = Modifier.height(16.dp))
+
+      // Time Blocking Link / Add to separate block
+      if (editingTask == null) {
+        Surface(
+          color = MaterialTheme.colorScheme.surface,
+          shape = MaterialTheme.shapes.medium,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(
+                imageVector = Icons.Outlined.ViewDay,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Column {
+                Text(
+                  text = "Add to separate time block",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                  text = "Schedule this task & its subtasks on your daily timeline",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Switch(
+              checked = alsoScheduleAsBlock,
+              onCheckedChange = { alsoScheduleAsBlock = it },
+              modifier = Modifier.testTag("editor_schedule_block_switch"),
+            )
+          }
+        }
+        Spacer(modifier = Modifier.height(18.dp))
+      } else if (onAddToTimeBlock != null) {
+        OutlinedButton(
+          onClick = {
+            val cleanTitle = title.trim().ifEmpty { editingTask.title }
+            val pendingSubtask = subtaskDraft.trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
+            val finalSubtasks = if (pendingSubtask.isNotEmpty() && subtasks.size < TaskItem.MAX_SUBTASKS) {
+              subtasks + SubtaskItem(
+                id = UUID.randomUUID().toString().take(24),
+                title = pendingSubtask,
+                completed = false,
+              )
+            } else {
+              subtasks
+            }
+            onAddToTimeBlock(
+              editingTask.copy(
+                title = cleanTitle,
+                notes = notes.trim(),
+                priority = priority.name,
+                category = category,
+                dueAtMillis = dueAtMillis,
+                subtasks = finalSubtasks,
+              ),
+            )
+          },
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("editor_add_to_block_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.ViewDay,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = if (isScheduledInBlock) {
+              "Add another time block for this task"
+            } else {
+              "Add task to a separate time block"
+            },
+            maxLines = 1,
+          )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+      }
 
       Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -538,6 +829,16 @@ fun TaskEditorSheet(
               validationError = "Please enter a task title"
               return@Button
             }
+            val pendingSubtask = subtaskDraft.trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
+            val finalSubtasks = if (pendingSubtask.isNotEmpty() && subtasks.size < TaskItem.MAX_SUBTASKS) {
+              subtasks + SubtaskItem(
+                id = UUID.randomUUID().toString().take(24),
+                title = pendingSubtask,
+                completed = false,
+              )
+            } else {
+              subtasks
+            }
             onSave(
               title,
               notes,
@@ -548,6 +849,8 @@ fun TaskEditorSheet(
               dailyReminderEnabled,
               dailyReminderHour,
               dailyReminderMinute,
+              finalSubtasks,
+              alsoScheduleAsBlock,
             )
           },
           modifier = Modifier

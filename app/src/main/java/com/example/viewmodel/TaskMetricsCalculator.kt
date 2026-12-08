@@ -180,7 +180,8 @@ object TaskMetricsCalculator {
       val matchesSearch = trimmedQuery.isEmpty() ||
         task.title.contains(trimmedQuery, ignoreCase = true) ||
         task.notes.contains(trimmedQuery, ignoreCase = true) ||
-        task.category.contains(trimmedQuery, ignoreCase = true)
+        task.category.contains(trimmedQuery, ignoreCase = true) ||
+        task.subtasks.any { it.title.contains(trimmedQuery, ignoreCase = true) }
 
       matchesScope && matchesPriority && matchesCategory && matchesSearch
     }

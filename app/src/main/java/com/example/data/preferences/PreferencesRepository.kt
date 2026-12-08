@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import java.security.SecureRandom
 
 private val Context.cadenceDataStore: DataStore<Preferences> by preferencesDataStore(
   name = "cadence_preferences"
@@ -54,6 +55,13 @@ data class AppPreferences(
   val timeBlockDefaultStartMinute: Int = 540,
   val timeBlockDayStartMinute: Int = 0,
   val timeBlockDayEndMinute: Int = 1440,
+  val desktopSyncEnabled: Boolean = true,
+  val desktopAutoHotspotSync: Boolean = true,
+  val desktopSyncPort: Int = 8765,
+  val desktopPeerUrl: String = "",
+  val desktopPairingToken: String = "",
+  val lastDesktopSyncAtMillis: Long = 0L,
+  val lastDesktopSyncSummary: String = "",
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -89,6 +97,14 @@ class PreferencesRepository(private val context: Context) {
         timeBlockDefaultStartMinute = (prefs[KEY_TB_DEFAULT_START_MINUTE] ?: 540).coerceIn(0, 1439),
         timeBlockDayStartMinute = tbDayStart,
         timeBlockDayEndMinute = tbDayEnd,
+        desktopSyncEnabled = prefs[KEY_DESKTOP_SYNC_ENABLED] ?: true,
+        desktopAutoHotspotSync = prefs[KEY_DESKTOP_AUTO_HOTSPOT_SYNC] ?: true,
+        desktopSyncPort = (prefs[KEY_DESKTOP_SYNC_PORT] ?: DEFAULT_DESKTOP_SYNC_PORT)
+          .coerceIn(MIN_SYNC_PORT, MAX_SYNC_PORT),
+        desktopPeerUrl = prefs[KEY_DESKTOP_PEER_URL] ?: "",
+        desktopPairingToken = prefs[KEY_DESKTOP_PAIRING_TOKEN] ?: "",
+        lastDesktopSyncAtMillis = prefs[KEY_LAST_DESKTOP_SYNC_AT_MILLIS] ?: 0L,
+        lastDesktopSyncSummary = prefs[KEY_LAST_DESKTOP_SYNC_SUMMARY] ?: "",
       )
     }
 
@@ -214,11 +230,72 @@ class PreferencesRepository(private val context: Context) {
     }
   }
 
+  suspend fun setDesktopSyncEnabled(enabled: Boolean) {
+    dataStore.edit { it[KEY_DESKTOP_SYNC_ENABLED] = enabled }
+  }
+
+  suspend fun setDesktopAutoHotspotSync(enabled: Boolean) {
+    dataStore.edit { it[KEY_DESKTOP_AUTO_HOTSPOT_SYNC] = enabled }
+  }
+
+  suspend fun setDesktopSyncPort(port: Int) {
+    dataStore.edit {
+      it[KEY_DESKTOP_SYNC_PORT] = port.coerceIn(MIN_SYNC_PORT, MAX_SYNC_PORT)
+    }
+  }
+
+  suspend fun setDesktopPeerUrl(url: String) {
+    dataStore.edit {
+      it[KEY_DESKTOP_PEER_URL] = url.trim().take(200)
+    }
+  }
+
+  suspend fun ensureDesktopPairingToken(): String {
+    var resultToken = ""
+    dataStore.edit { prefs ->
+      val existing = prefs[KEY_DESKTOP_PAIRING_TOKEN].orEmpty().trim()
+      if (existing.length >= 6) {
+        resultToken = existing
+      } else {
+        resultToken = generatePairingToken()
+        prefs[KEY_DESKTOP_PAIRING_TOKEN] = resultToken
+      }
+    }
+    return resultToken
+  }
+
+  suspend fun regenerateDesktopPairingToken(): String {
+    val next = generatePairingToken()
+    dataStore.edit { it[KEY_DESKTOP_PAIRING_TOKEN] = next }
+    return next
+  }
+
+  suspend fun recordDesktopSyncSuccess(timestampMillis: Long, summary: String) {
+    dataStore.edit {
+      it[KEY_LAST_DESKTOP_SYNC_AT_MILLIS] = timestampMillis
+      it[KEY_LAST_DESKTOP_SYNC_SUMMARY] = summary.trim().take(140)
+    }
+  }
+
   companion object {
     const val MIN_INTERVAL_MINUTES = 5
     const val MAX_INTERVAL_MINUTES = 720
     const val MIN_TIME_BLOCK_MINUTES = 5
     const val MAX_TIME_BLOCK_MINUTES = 1440
+    const val DEFAULT_DESKTOP_SYNC_PORT = 8765
+    const val MIN_SYNC_PORT = 1024
+    const val MAX_SYNC_PORT = 65535
+
+    private const val PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    private val secureRandom = SecureRandom()
+
+    private fun generatePairingToken(length: Int = 8): String {
+      return buildString(length) {
+        repeat(length) {
+          append(PAIRING_ALPHABET[secureRandom.nextInt(PAIRING_ALPHABET.length)])
+        }
+      }
+    }
 
     private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
     private val KEY_TASK_REMINDERS_ENABLED = booleanPreferencesKey("task_reminders_enabled")
@@ -241,5 +318,12 @@ class PreferencesRepository(private val context: Context) {
     private val KEY_TB_DAY_START_MINUTE = intPreferencesKey("tb_day_start_minute")
     private val KEY_TB_DAY_END_MINUTE = intPreferencesKey("tb_day_end_minute")
     private val KEY_SCHEDULED_TASK_IDS = androidx.datastore.preferences.core.stringSetPreferencesKey("scheduled_task_ids")
+    private val KEY_DESKTOP_SYNC_ENABLED = booleanPreferencesKey("desktop_sync_enabled")
+    private val KEY_DESKTOP_AUTO_HOTSPOT_SYNC = booleanPreferencesKey("desktop_auto_hotspot_sync")
+    private val KEY_DESKTOP_SYNC_PORT = intPreferencesKey("desktop_sync_port")
+    private val KEY_DESKTOP_PEER_URL = stringPreferencesKey("desktop_peer_url")
+    private val KEY_DESKTOP_PAIRING_TOKEN = stringPreferencesKey("desktop_pairing_token")
+    private val KEY_LAST_DESKTOP_SYNC_AT_MILLIS = longPreferencesKey("last_desktop_sync_at_millis")
+    private val KEY_LAST_DESKTOP_SYNC_SUMMARY = stringPreferencesKey("last_desktop_sync_summary")
   }
 }

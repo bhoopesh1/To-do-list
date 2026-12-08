@@ -61,15 +61,19 @@ import com.example.data.model.TaskPriority
 import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
+import com.example.data.model.TimeBlockTimelineLayout
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TimeBlockEditorSheet(
   editingBlock: TimeBlockItem?,
+  prefillTask: TaskItem? = null,
   dayKey: String,
   initialStartMinuteOfDay: Int,
   initialDurationMinutes: Int,
+  slotMinutes: Int = 60,
+  dayStartMinute: Int = 0,
   availableCategories: List<String>,
   activeTasks: List<TaskItem>,
   onDismiss: () -> Unit,
@@ -87,8 +91,16 @@ fun TimeBlockEditorSheet(
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-  var title by remember(editingBlock) { mutableStateOf(editingBlock?.title.orEmpty()) }
-  var notes by remember(editingBlock) { mutableStateOf(editingBlock?.notes.orEmpty()) }
+  var title by remember(editingBlock, prefillTask) {
+    mutableStateOf(
+      editingBlock?.title ?: prefillTask?.title?.take(TimeBlockItem.MAX_TITLE_LENGTH).orEmpty(),
+    )
+  }
+  var notes by remember(editingBlock, prefillTask) {
+    mutableStateOf(
+      editingBlock?.notes ?: prefillTask?.formatNotesForTimeBlock().orEmpty(),
+    )
+  }
   var startMinuteOfDay by remember(editingBlock, initialStartMinuteOfDay) {
     mutableIntStateOf((editingBlock?.startMinuteOfDay ?: initialStartMinuteOfDay).coerceIn(0, 1439))
   }
@@ -100,13 +112,17 @@ fun TimeBlockEditorSheet(
       ),
     )
   }
-  var priority by remember(editingBlock) {
-    mutableStateOf(editingBlock?.priorityTier ?: TaskPriority.MEDIUM)
+  var priority by remember(editingBlock, prefillTask) {
+    mutableStateOf(editingBlock?.priorityTier ?: prefillTask?.priorityTier ?: TaskPriority.MEDIUM)
   }
-  var category by remember(editingBlock) {
-    mutableStateOf(editingBlock?.category ?: TaskItem.DEFAULT_CATEGORIES.first())
+  var category by remember(editingBlock, prefillTask) {
+    mutableStateOf(
+      editingBlock?.category ?: prefillTask?.category ?: TaskItem.DEFAULT_CATEGORIES.first(),
+    )
   }
-  var linkedTaskId by remember(editingBlock) { mutableStateOf(editingBlock?.linkedTaskId) }
+  var linkedTaskId by remember(editingBlock, prefillTask) {
+    mutableStateOf(editingBlock?.linkedTaskId ?: prefillTask?.id)
+  }
 
   var customCategoryDraft by remember { mutableStateOf("") }
   var showCustomCategoryField by remember { mutableStateOf(false) }
@@ -175,6 +191,38 @@ fun TimeBlockEditorSheet(
 
       Spacer(modifier = Modifier.height(14.dp))
 
+      if (editingBlock == null && prefillTask != null) {
+        Surface(
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+          contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.TaskAlt,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = if (prefillTask.hasSubtasks) {
+                "Linked to task · ${prefillTask.subtasks.size} subtask${if (prefillTask.subtasks.size == 1) "" else "s"} added to block notes"
+              } else {
+                "Linked to task \"${prefillTask.title}\""
+              },
+              style = MaterialTheme.typography.bodySmall,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+      }
+
       if (quickTasks.isNotEmpty()) {
         Text(
           text = "Link an active task (optional)",
@@ -198,6 +246,10 @@ fun TimeBlockEditorSheet(
                 } else {
                   linkedTaskId = task.id
                   title = task.title.take(TimeBlockItem.MAX_TITLE_LENGTH)
+                  val taskFormattedNotes = task.formatNotesForTimeBlock()
+                  if (taskFormattedNotes.isNotBlank()) {
+                    notes = taskFormattedNotes
+                  }
                   priority = task.priorityTier
                   category = task.category
                   validationError = null
@@ -302,10 +354,28 @@ fun TimeBlockEditorSheet(
                   style = MaterialTheme.typography.titleSmall,
                   color = MaterialTheme.colorScheme.onBackground,
                 )
+                val coveredSlotsPreview = remember(startMinuteOfDay, durationMinutes, slotMinutes, dayStartMinute) {
+                  TimeBlockTimelineLayout.countCoveredSlots(
+                    startMinuteOfDay = startMinuteOfDay,
+                    durationMinutes = durationMinutes,
+                    slotMinutes = slotMinutes,
+                    dayStartMinute = dayStartMinute,
+                  )
+                }
+                val durationLabel = TimeBlockDuration.formatMinutes(durationMinutes)
+                val slotLabel = TimeBlockDuration.formatMinutes(slotMinutes)
                 Text(
-                  text = "Duration: ${TimeBlockDuration.formatMinutes(durationMinutes)}",
+                  text = if (coveredSlotsPreview > 1) {
+                    "Duration: $durationLabel · Covers $coveredSlotsPreview × $slotLabel slots"
+                  } else {
+                    "Duration: $durationLabel · 1 × $slotLabel slot"
+                  },
                   style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  color = if (coveredSlotsPreview > 1) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
                 )
               }
             }

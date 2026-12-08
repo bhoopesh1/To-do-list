@@ -206,6 +206,52 @@ test("Rejects @DocumentId id key, ghost fields, invalid priority, oversized titl
   );
 });
 
+test("Tasks subtasks: owner can create and partially update subtasks; rejects invalid subtask payloads", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const tasksCol = aliceDb.collection(`users/${ALICE_UID}/tasks`);
+
+  await assertSucceeds(
+    tasksCol.doc("task_subtasks_1").set(
+      validTaskPayload(ALICE_UID, {
+        subtasks: [
+          { id: "sub_1", title: "Outline agenda", completed: false },
+          { id: "sub_2", title: "Share invite link", completed: true },
+        ],
+      })
+    )
+  );
+
+  // Partial subtask toggle update succeeds
+  await assertSucceeds(
+    tasksCol.doc("task_subtasks_1").update({
+      subtasks: [
+        { id: "sub_1", title: "Outline agenda", completed: true },
+        { id: "sub_2", title: "Share invite link", completed: true },
+      ],
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Rejects blank subtask title or oversized subtasks array (> 30)
+  await assertFails(
+    tasksCol.doc("task_bad_subtask_title").set(
+      validTaskPayload(ALICE_UID, {
+        subtasks: [{ id: "sub_1", title: "", completed: false }],
+      })
+    )
+  );
+  const tooManySubtasks = Array.from({ length: 31 }, (_, i) => ({
+    id: `sub_${i}`,
+    title: `Step ${i + 1}`,
+    completed: false,
+  }));
+  await assertFails(
+    tasksCol.doc("task_too_many_subtasks").set(
+      validTaskPayload(ALICE_UID, { subtasks: tooManySubtasks })
+    )
+  );
+});
+
 function validTimeBlockPayload(uid, overrides = {}) {
   const now = new Date(Date.now() - 2000);
   return {

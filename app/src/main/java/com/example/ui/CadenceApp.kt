@@ -97,9 +97,13 @@ import com.example.data.repository.TaskRepository
 import com.example.data.repository.TimeBlockRepository
 import com.example.notifications.NotificationHelper
 import com.example.notifications.ReminderScheduler
+import com.example.sync.DesktopSyncCoordinator
+import com.example.sync.DesktopSyncUiState
+import com.example.sync.SyncTombstoneStore
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DesktopSyncSheet
 import com.example.ui.screens.JournalEditorSheet
 import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.SettingsScreen
@@ -194,6 +198,7 @@ fun CadenceApp(
           dailyReminderEnabled = task.dailyReminderEnabled,
           dailyReminderHour = task.dailyReminderHour,
           dailyReminderMinute = task.dailyReminderMinute,
+          subtasks = task.subtasks,
         )
         createResult.onSuccess { createdId ->
           if (task.completed) {
@@ -376,27 +381,53 @@ private fun AuthenticatedCadenceShell(
   onDeepLinkConsumed: () -> Unit,
 ) {
   val context = LocalContext.current
+  val appContext = context.applicationContext
+  val sharedPrefsRepo = remember(appContext) { PreferencesRepository(appContext) }
+  val tombstoneStore = remember(appContext, sessionKey) {
+    SyncTombstoneStore.getInstance(appContext, sessionKey)
+  }
+  val taskDataSource = remember(appContext, sessionKey, user?.uid) {
+    if (user != null) {
+      FirestoreTaskDataSource(
+        userId = user.uid,
+        repository = TaskRepository(FirestoreProvider.getInstance(appContext)),
+      )
+    } else {
+      GuestTaskLocalDataSource(appContext)
+    }
+  }
+  val timeBlockDataSource = remember(appContext, sessionKey, user?.uid) {
+    if (user != null) {
+      FirestoreTimeBlockDataSource(
+        userId = user.uid,
+        repository = TimeBlockRepository(FirestoreProvider.getInstance(appContext)),
+      )
+    } else {
+      GuestTimeBlockLocalDataSource(appContext)
+    }
+  }
+  val journalDataSource = remember(appContext, sessionKey, user?.uid) {
+    if (user != null) {
+      FirestoreJournalDataSource(
+        userId = user.uid,
+        repository = JournalRepository(FirestoreProvider.getInstance(appContext)),
+      )
+    } else {
+      GuestJournalLocalDataSource(appContext)
+    }
+  }
+
   val plannerViewModel: TaskPlannerViewModel = viewModel(
     key = sessionKey,
     factory = viewModelFactory {
       initializer {
-        val app = checkNotNull(this[APPLICATION_KEY])
-        val appContext = app.applicationContext
-        val prefsRepo = PreferencesRepository(appContext)
-        val dataSource = if (user != null) {
-          FirestoreTaskDataSource(
-            userId = user.uid,
-            repository = TaskRepository(FirestoreProvider.getInstance(appContext)),
-          )
-        } else {
-          GuestTaskLocalDataSource(appContext)
-        }
         TaskPlannerViewModel(
-          dataSource = dataSource,
+          dataSource = taskDataSource,
           isGuest = isGuest,
-          preferencesRepository = prefsRepo,
+          preferencesRepository = sharedPrefsRepo,
           connectivityObserver = ConnectivityObserver(appContext),
-          reminderSyncBridge = ReminderSyncBridge(appContext, prefsRepo),
+          reminderSyncBridge = ReminderSyncBridge(appContext, sharedPrefsRepo),
+          tombstoneStore = tombstoneStore,
         )
       }
     },
@@ -406,19 +437,10 @@ private fun AuthenticatedCadenceShell(
     key = "${sessionKey}_blocks",
     factory = viewModelFactory {
       initializer {
-        val app = checkNotNull(this[APPLICATION_KEY])
-        val appContext = app.applicationContext
-        val dataSource = if (user != null) {
-          FirestoreTimeBlockDataSource(
-            userId = user.uid,
-            repository = TimeBlockRepository(FirestoreProvider.getInstance(appContext)),
-          )
-        } else {
-          GuestTimeBlockLocalDataSource(appContext)
-        }
         TimeBlockViewModel(
-          dataSource = dataSource,
+          dataSource = timeBlockDataSource,
           isGuest = isGuest,
+          tombstoneStore = tombstoneStore,
         )
       }
     },
@@ -428,23 +450,45 @@ private fun AuthenticatedCadenceShell(
     key = "${sessionKey}_journal",
     factory = viewModelFactory {
       initializer {
-        val app = checkNotNull(this[APPLICATION_KEY])
-        val appContext = app.applicationContext
-        val dataSource = if (user != null) {
-          FirestoreJournalDataSource(
-            userId = user.uid,
-            repository = JournalRepository(FirestoreProvider.getInstance(appContext)),
-          )
-        } else {
-          GuestJournalLocalDataSource(appContext)
-        }
         JournalViewModel(
-          dataSource = dataSource,
+          dataSource = journalDataSource,
           isGuest = isGuest,
+          tombstoneStore = tombstoneStore,
         )
       }
     },
   )
+
+  val desktopSyncCoordinator = remember(
+    appContext,
+    sessionKey,
+    sharedPrefsRepo,
+    taskDataSource,
+    timeBlockDataSource,
+    journalDataSource,
+    plannerViewModel,
+    timeBlockViewModel,
+    journalViewModel,
+  ) {
+    DesktopSyncCoordinator(
+      appContext = appContext,
+      sessionKey = sessionKey,
+      preferencesRepository = sharedPrefsRepo,
+      taskDataSource = taskDataSource,
+      timeBlockDataSource = timeBlockDataSource,
+      journalDataSource = journalDataSource,
+      tasksFlow = plannerViewModel.allTasksList,
+      blocksFlow = timeBlockViewModel.allBlocksList,
+      journalFlow = journalViewModel.allEntriesList,
+    )
+  }
+
+  DisposableEffect(desktopSyncCoordinator) {
+    desktopSyncCoordinator.start()
+    onDispose { desktopSyncCoordinator.stop() }
+  }
+
+  val desktopSyncState by desktopSyncCoordinator.uiState.collectAsStateWithLifecycle()
 
   var currentDestination by rememberSaveable { mutableStateOf(AppDestination.DASHBOARD) }
   var showEditorSheet by remember { mutableStateOf(false) }
@@ -453,8 +497,10 @@ private fun AuthenticatedCadenceShell(
 
   var showBlockEditorSheet by remember { mutableStateOf(false) }
   var editingBlock by remember { mutableStateOf<TimeBlockItem?>(null) }
+  var blockEditorPrefillTask by remember { mutableStateOf<TaskItem?>(null) }
   var blockEditorInitialStartMinute by remember { mutableStateOf(540) }
   var blockEditorInitialDuration by remember { mutableStateOf(60) }
+  var pendingOpenBlocksAfterSave by remember { mutableStateOf(false) }
 
   var showJournalEditorSheet by remember { mutableStateOf(false) }
   var editingJournalEntry by remember { mutableStateOf<JournalEntryItem?>(null) }
@@ -559,9 +605,23 @@ private fun AuthenticatedCadenceShell(
     timeBlockViewModel.events.collect { event ->
       when (event) {
         is TimeBlockEvent.ShowMessage -> {
-          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Short)
+          val offerJumpToBlocks = pendingOpenBlocksAfterSave && currentDestination != AppDestination.TIME_BLOCKS
+          pendingOpenBlocksAfterSave = false
+          if (offerJumpToBlocks) {
+            val result = snackbarHostState.showSnackbar(
+              message = event.text,
+              actionLabel = "Open",
+              duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+              currentDestination = AppDestination.TIME_BLOCKS
+            }
+          } else {
+            snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Short)
+          }
         }
         is TimeBlockEvent.ShowError -> {
+          pendingOpenBlocksAfterSave = false
           snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Long)
         }
       }
@@ -596,6 +656,7 @@ private fun AuthenticatedCadenceShell(
   }
 
   var showBlockSettingsSheet by remember { mutableStateOf(false) }
+  var showDesktopSyncSheet by remember { mutableStateOf(false) }
 
   val openNewTaskEditor = remember {
     { initialDueAtMillis: Long? ->
@@ -616,6 +677,7 @@ private fun AuthenticatedCadenceShell(
   val openNewBlockEditor = remember {
     { startMinuteOfDay: Int, durationMinutes: Int ->
       editingBlock = null
+      blockEditorPrefillTask = null
       blockEditorInitialStartMinute = startMinuteOfDay
       blockEditorInitialDuration = durationMinutes
       showBlockEditorSheet = true
@@ -625,8 +687,34 @@ private fun AuthenticatedCadenceShell(
   val openEditBlockEditor = remember {
     { block: TimeBlockItem ->
       editingBlock = block
+      blockEditorPrefillTask = null
       blockEditorInitialStartMinute = block.startMinuteOfDay
       blockEditorInitialDuration = block.durationMinutes
+      showBlockEditorSheet = true
+    }
+  }
+
+  val openBlockEditorFromTask = remember(timeBlockViewModel, preferencesViewModel) {
+    { task: TaskItem ->
+      val tbPrefs = preferencesViewModel.timeBlockPrefs.value
+      val targetDayKey = task.dueAtMillis?.let { TimeBlockFormatters.dayKeyForMillis(it) }
+        ?: timeBlockViewModel.selectedDayKey.value
+      timeBlockViewModel.setDayKey(targetDayKey)
+
+      val startMinute = task.dueAtMillis?.let { dueMillis ->
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = dueMillis }
+        val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        if (minuteOfDay == 23 * 60 + 59) {
+          tbPrefs.defaultStartMinute
+        } else {
+          ((minuteOfDay + 2) / 5 * 5).coerceIn(0, 1435)
+        }
+      } ?: tbPrefs.defaultStartMinute
+
+      editingBlock = null
+      blockEditorPrefillTask = task
+      blockEditorInitialStartMinute = startMinute
+      blockEditorInitialDuration = tbPrefs.slotMinutes
       showBlockEditorSheet = true
     }
   }
@@ -663,6 +751,7 @@ private fun AuthenticatedCadenceShell(
       onCycleTheme = onCycleTheme,
       onNewTaskAt = openNewTaskEditor,
       onEditTask = openEditTaskEditor,
+      onAddToTimeBlock = openBlockEditorFromTask,
       onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() },
       onSendTestNotification = {
         requestNotificationPermissionIfNeeded(onTestPending = PendingNotificationTest.DIGEST)
@@ -674,6 +763,11 @@ private fun AuthenticatedCadenceShell(
       onExitGuestMode = onExitGuestMode,
       onSignOut = onSignOut,
       onOpenBlockSettings = { showBlockSettingsSheet = true },
+      desktopSyncState = desktopSyncState,
+      onOpenDesktopSync = {
+        desktopSyncCoordinator.refreshWifiStatus()
+        showDesktopSyncSheet = true
+      },
       onEditBlock = openEditBlockEditor,
       onNewBlockAt = openNewBlockEditor,
       onNewJournalEntry = openNewJournalEditor,
@@ -862,15 +956,21 @@ private fun AuthenticatedCadenceShell(
 
   if (showEditorSheet) {
     val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
+    val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
+    val scheduledBlockTaskIds = remember(blocksState) {
+      (blocksState as? UiState.Success)?.data?.mapNotNull { it.linkedTaskId }?.toSet().orEmpty()
+    }
     TaskEditorSheet(
       editingTask = editingTask,
       availableCategories = availableCategories,
       initialDueAtMillis = editorInitialDueAtMillis,
+      isScheduledInBlock = editingTask?.id in scheduledBlockTaskIds,
       onDismiss = {
         showEditorSheet = false
         editorInitialDueAtMillis = null
       },
-      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute ->
+      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, subtasks, scheduleInSeparateBlock ->
+        val wasNew = editingTask == null
         plannerViewModel.saveTask(
           editingTask = editingTask,
           title = title,
@@ -882,9 +982,20 @@ private fun AuthenticatedCadenceShell(
           dailyReminderEnabled = dailyEnabled,
           dailyReminderHour = dailyHour,
           dailyReminderMinute = dailyMinute,
+          subtasks = subtasks,
+          onTaskCreated = if (wasNew && scheduleInSeparateBlock) {
+            { created -> openBlockEditorFromTask(created) }
+          } else {
+            null
+          },
         )
         showEditorSheet = false
         editorInitialDueAtMillis = null
+      },
+      onAddToTimeBlock = { task ->
+        showEditorSheet = false
+        editorInitialDueAtMillis = null
+        openBlockEditorFromTask(task)
       },
       onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
     )
@@ -894,18 +1005,25 @@ private fun AuthenticatedCadenceShell(
     val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
     val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
     val selectedDayKey by timeBlockViewModel.selectedDayKey.collectAsStateWithLifecycle()
+    val tbPrefs by preferencesViewModel.timeBlockPrefs.collectAsStateWithLifecycle()
     TimeBlockEditorSheet(
       editingBlock = editingBlock,
+      prefillTask = blockEditorPrefillTask,
       dayKey = selectedDayKey,
       initialStartMinuteOfDay = blockEditorInitialStartMinute,
       initialDurationMinutes = blockEditorInitialDuration,
+      slotMinutes = tbPrefs.slotMinutes,
+      dayStartMinute = tbPrefs.dayStartMinute,
       availableCategories = availableCategories,
       activeTasks = (tasksState as? UiState.Success)?.data.orEmpty(),
       onDismiss = {
         showBlockEditorSheet = false
         editingBlock = null
+        blockEditorPrefillTask = null
       },
       onSave = { title, notes, dayKey, startMinute, durationMinutes, priority, category, linkedTaskId ->
+        pendingOpenBlocksAfterSave =
+          blockEditorPrefillTask != null && currentDestination != AppDestination.TIME_BLOCKS
         timeBlockViewModel.saveTimeBlock(
           editingBlock = editingBlock,
           title = title,
@@ -919,6 +1037,7 @@ private fun AuthenticatedCadenceShell(
         )
         showBlockEditorSheet = false
         editingBlock = null
+        blockEditorPrefillTask = null
       },
       onDelete = timeBlockViewModel::deleteTimeBlock,
     )
@@ -936,6 +1055,22 @@ private fun AuthenticatedCadenceShell(
       onDayWindowChange = preferencesViewModel::setTimeBlockDayWindow,
       onResetDefaults = preferencesViewModel::resetTimeBlockSettings,
       onDismiss = { showBlockSettingsSheet = false },
+    )
+  }
+
+  if (showDesktopSyncSheet) {
+    DesktopSyncSheet(
+      syncState = desktopSyncState,
+      onToggleEnabled = preferencesViewModel::setDesktopSyncEnabled,
+      onToggleAutoHotspotSync = preferencesViewModel::setDesktopAutoHotspotSync,
+      onSavePeerUrl = preferencesViewModel::setDesktopPeerUrl,
+      onSavePort = preferencesViewModel::setDesktopSyncPort,
+      onRegenerateToken = preferencesViewModel::regenerateDesktopPairingToken,
+      onRefreshNetwork = desktopSyncCoordinator::refreshWifiStatus,
+      onSyncNow = { overrideUrl ->
+        desktopSyncCoordinator.syncWithDesktopNow(overridePeerUrl = overrideUrl, quiet = false)
+      },
+      onDismiss = { showDesktopSyncSheet = false },
     )
   }
 
@@ -999,6 +1134,7 @@ private fun DestinationContent(
   onCycleTheme: () -> Unit,
   onNewTaskAt: (Long?) -> Unit,
   onEditTask: (TaskItem) -> Unit,
+  onAddToTimeBlock: (TaskItem) -> Unit,
   onRequestNotificationPermission: () -> Unit,
   onSendTestNotification: () -> Unit,
   onSendTestIntervalNotification: () -> Unit,
@@ -1006,11 +1142,17 @@ private fun DestinationContent(
   onExitGuestMode: () -> Unit,
   onSignOut: () -> Unit,
   onOpenBlockSettings: () -> Unit,
+  desktopSyncState: DesktopSyncUiState,
+  onOpenDesktopSync: () -> Unit,
   onEditBlock: (TimeBlockItem) -> Unit,
   onNewBlockAt: (Int, Int) -> Unit,
   onNewJournalEntry: (String?, String?) -> Unit,
   onEditJournalEntry: (JournalEntryItem) -> Unit,
 ) {
+  val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
+  val scheduledBlockTaskIds = remember(blocksState) {
+    (blocksState as? UiState.Success)?.data?.mapNotNull { it.linkedTaskId }?.toSet().orEmpty()
+  }
   val saveableStateHolder = rememberSaveableStateHolder()
   saveableStateHolder.SaveableStateProvider(destination.name) {
     when (destination) {
@@ -1030,8 +1172,12 @@ private fun DestinationContent(
           hasPendingWrites = hasPendingWrites,
           isGuest = isGuest,
           themeMode = themeMode,
+          scheduledBlockTaskIds = scheduledBlockTaskIds,
           onCycleTheme = onCycleTheme,
           onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
+          onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
+          onAddSubtask = plannerViewModel::addSubtask,
+          onAddToTimeBlock = onAddToTimeBlock,
           onTaskClick = onEditTask,
           onNavigateToTasksWithPriority = { priority ->
             plannerViewModel.clearFilters()
@@ -1079,6 +1225,7 @@ private fun DestinationContent(
           hasPendingWrites = hasPendingWrites,
           isGuest = isGuest,
           scopeCounts = scopeCounts,
+          scheduledBlockTaskIds = scheduledBlockTaskIds,
           onQuickAddTask = plannerViewModel::quickAddTask,
           onFilterScopeChange = plannerViewModel::setFilterScope,
           onTogglePriority = plannerViewModel::togglePriorityFilter,
@@ -1089,6 +1236,10 @@ private fun DestinationContent(
           onClearSelectedTask = { plannerViewModel.selectTask(null) },
           onEditTask = onEditTask,
           onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
+          onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
+          onAddSubtask = plannerViewModel::addSubtask,
+          onDeleteSubtask = plannerViewModel::deleteSubtask,
+          onAddToTimeBlock = onAddToTimeBlock,
           onDeleteTask = plannerViewModel::deleteTask,
           onNewTaskClick = { onNewTaskAt(null) },
         )
@@ -1217,6 +1368,8 @@ private fun DestinationContent(
           onExitGuestMode = onExitGuestMode,
           onSignOut = onSignOut,
           onOpenTimeBlockSettings = onOpenBlockSettings,
+          desktopSyncState = desktopSyncState,
+          onOpenDesktopSync = onOpenDesktopSync,
         )
       }
     }

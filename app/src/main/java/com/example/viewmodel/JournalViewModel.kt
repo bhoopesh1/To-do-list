@@ -9,6 +9,7 @@ import com.example.data.model.JournalMetricsCalculator
 import com.example.data.model.JournalMood
 import com.example.data.model.UiState
 import com.example.data.repository.JournalDataSource
+import com.example.sync.SyncTombstoneStore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,7 @@ sealed interface JournalEvent {
 class JournalViewModel(
   private val dataSource: JournalDataSource,
   private val isGuest: Boolean,
+  private val tombstoneStore: SyncTombstoneStore? = null,
 ) : ViewModel() {
 
   private val _selectedMoodFilter = MutableStateFlow<JournalMood?>(null)
@@ -71,6 +73,14 @@ class JournalViewModel(
       scope = viewModelScope,
       started = SharingStarted.Lazily,
       initialValue = UiState.Loading,
+    )
+
+  val allEntriesList: StateFlow<List<JournalEntryItem>> = entriesUiState
+    .map { (it as? UiState.Success)?.data.orEmpty() }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = emptyList(),
     )
 
   val filteredEntries: StateFlow<List<JournalEntryItem>> = combine(
@@ -221,6 +231,7 @@ class JournalViewModel(
     viewModelScope.launch {
       dataSource.deleteJournalEntry(entry.id)
         .onSuccess {
+          tombstoneStore?.recordJournalDeletion(entry.id)
           _events.tryEmit(JournalEvent.EntryDeleted(entry))
         }
         .onFailure { err ->

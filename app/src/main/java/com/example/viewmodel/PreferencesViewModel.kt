@@ -270,4 +270,43 @@ class PreferencesViewModel(
       }
     }
   }
+
+  fun setDesktopSyncEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      preferencesRepository.setDesktopSyncEnabled(enabled)
+      if (enabled) {
+        preferencesRepository.ensureDesktopPairingToken()
+      }
+    }
+  }
+
+  fun setDesktopAutoHotspotSync(enabled: Boolean) {
+    viewModelScope.launch {
+      preferencesRepository.setDesktopAutoHotspotSync(enabled)
+    }
+  }
+
+  fun setDesktopSyncPort(port: Int) {
+    viewModelScope.launch {
+      preferencesRepository.setDesktopSyncPort(port)
+    }
+  }
+
+  fun setDesktopPeerUrl(url: String) {
+    viewModelScope.launch {
+      preferencesRepository.setDesktopPeerUrl(url)
+    }
+  }
+
+  fun ensureDesktopPairingToken() {
+    viewModelScope.launch {
+      preferencesRepository.ensureDesktopPairingToken()
+    }
+  }
+
+  fun regenerateDesktopPairingToken() {
+    viewModelScope.launch {
+      preferencesRepository.regenerateDesktopPairingToken()
+    }
+  }
 }

@@ -4,9 +4,11 @@ import android.content.Context
 import com.example.data.firebase.FirestoreProvider
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 data class SyncedTasksSnapshot(
   val tasks: List<TaskItem>,
@@ -76,6 +79,31 @@ class TaskRepository(
     )
   }
 
+  private fun sanitizeSubtasks(subtasks: List<SubtaskItem>): List<SubtaskItem> {
+    return subtasks.mapNotNull { item ->
+      val cleanTitle = item.title.trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
+      if (cleanTitle.isEmpty()) return@mapNotNull null
+      val cleanId = item.id.trim().take(SubtaskItem.MAX_ID_LENGTH).ifEmpty {
+        UUID.randomUUID().toString().take(24)
+      }
+      SubtaskItem(
+        id = cleanId,
+        title = cleanTitle,
+        completed = item.completed,
+      )
+    }.take(TaskItem.MAX_SUBTASKS)
+  }
+
+  private fun serializeSubtasks(subtasks: List<SubtaskItem>): List<Map<String, Any>> {
+    return sanitizeSubtasks(subtasks).map { sub ->
+      mapOf(
+        "id" to sub.id,
+        "title" to sub.title,
+        "completed" to sub.completed,
+      )
+    }
+  }
+
   suspend fun createTask(
     userId: String,
     title: String,
@@ -87,6 +115,7 @@ class TaskRepository(
     dailyReminderEnabled: Boolean = false,
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
+    subtasks: List<SubtaskItem> = emptyList(),
   ): Result<String> {
     var docPath = "users/$userId/tasks"
     return try {
@@ -98,6 +127,7 @@ class TaskRepository(
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
+      val serializedSubtasks = serializeSubtasks(subtasks)
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
       }
@@ -126,6 +156,7 @@ class TaskRepository(
         "dailyReminderHour" to safeDailyHour,
         "dailyReminderMinute" to safeDailyMinute,
         "completed" to false,
+        "subtasks" to serializedSubtasks,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
       )
@@ -160,6 +191,7 @@ class TaskRepository(
     dailyReminderMinute: Int = 0,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
+    subtasks: List<SubtaskItem> = emptyList(),
   ): Result<Unit> {
     var docPath = "users/$userId/tasks/$taskId"
     return try {
@@ -172,6 +204,7 @@ class TaskRepository(
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
+      val serializedSubtasks = serializeSubtasks(subtasks)
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
       }
@@ -206,6 +239,39 @@ class TaskRepository(
         "dailyReminderMinute" to safeDailyMinute,
         "completed" to completed,
         "completedAtMillis" to nextCompletedAt,
+        "subtasks" to serializedSubtasks,
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+
+      val writeTask = docRef.update(updates).addOnFailureListener { e ->
+        handleFirestoreError(e, OperationType.UPDATE, docPath)
+      }
+      withTimeoutOrNull(1200L) { writeTask.await() }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateTaskSubtasks(
+    userId: String,
+    taskId: String,
+    subtasks: List<SubtaskItem>,
+  ): Result<Unit> {
+    var docPath = "users/$userId/tasks/$taskId"
+    return try {
+      val activeUid = requireUserId()
+      check(activeUid == userId) { "Signed-in user changed; refusing cross-user write." }
+      require(taskId.isNotBlank()) { "Task ID must not be blank for subtask update." }
+
+      val docRef = db.collection("users").document(userId).collection("tasks").document(taskId)
+      docPath = docRef.path
+
+      val updates = mapOf<String, Any>(
+        "subtasks" to serializeSubtasks(subtasks),
         "updatedAt" to FieldValue.serverTimestamp(),
       )
 
@@ -276,5 +342,89 @@ class TaskRepository(
       handleFirestoreError(e, OperationType.DELETE, docPath)
       Result.failure(e)
     }
+  }
+
+  suspend fun upsertTaskFromSync(
+    userId: String,
+    task: TaskItem,
+    existsLocally: Boolean,
+  ): Result<Unit> {
+    val safeId = sanitizeFirestoreDocId(task.id)
+    var docPath = "users/$userId/tasks/$safeId"
+    if (existsLocally) {
+      val updateResult = updateTask(
+        userId = userId,
+        taskId = safeId,
+        title = task.title.trim().take(TaskItem.MAX_TITLE_LENGTH).ifBlank { "Untitled task" },
+        notes = task.notes.trim().take(TaskItem.MAX_NOTES_LENGTH),
+        priority = task.priorityTier,
+        category = task.category.trim().take(TaskItem.MAX_CATEGORY_LENGTH).ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
+        dueAtMillis = task.dueAtMillis?.takeIf { it >= 0L },
+        reminderEnabled = task.reminderEnabled,
+        dailyReminderEnabled = task.dailyReminderEnabled,
+        dailyReminderHour = task.dailyReminderHour,
+        dailyReminderMinute = task.dailyReminderMinute,
+        completed = task.completed,
+        existingCompletedAtMillis = task.completedAtMillis?.takeIf { it >= 0L },
+        subtasks = task.subtasks,
+      )
+      if (updateResult.isSuccess) return updateResult
+      val err = updateResult.exceptionOrNull() as? FirebaseFirestoreException
+      if (err?.code != FirebaseFirestoreException.Code.NOT_FOUND) {
+        return updateResult
+      }
+    }
+
+    return try {
+      val activeUid = requireUserId()
+      check(activeUid == userId) { "Signed-in user changed; refusing cross-user write." }
+      val cleanTitle = task.title.trim().take(TaskItem.MAX_TITLE_LENGTH).ifBlank { "Untitled task" }
+      val cleanNotes = task.notes.trim().take(TaskItem.MAX_NOTES_LENGTH)
+      val cleanCategory = task.category.trim().take(TaskItem.MAX_CATEGORY_LENGTH)
+        .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+      val safeDue = task.dueAtMillis?.takeIf { it >= 0L }
+      val safeCompletedAt = if (task.completed) {
+        task.completedAtMillis?.takeIf { it >= 0L } ?: System.currentTimeMillis()
+      } else {
+        null
+      }
+
+      val docRef = db.collection("users").document(userId).collection("tasks").document(safeId)
+      docPath = docRef.path
+      val rawPayload = mutableMapOf<String, Any?>(
+        "userId" to userId,
+        "title" to cleanTitle,
+        "notes" to cleanNotes,
+        "priority" to task.priorityTier.name,
+        "category" to cleanCategory,
+        "dueAtMillis" to safeDue,
+        "reminderEnabled" to (task.reminderEnabled && safeDue != null && !task.completed),
+        "dailyReminderEnabled" to task.dailyReminderEnabled,
+        "dailyReminderHour" to task.dailyReminderHour.coerceIn(0, 23),
+        "dailyReminderMinute" to task.dailyReminderMinute.coerceIn(0, 59),
+        "completed" to task.completed,
+        "completedAtMillis" to safeCompletedAt,
+        "subtasks" to serializeSubtasks(task.subtasks),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+      @Suppress("UNCHECKED_CAST")
+      val payload = rawPayload.filterValues { it != null } as Map<String, Any>
+      val writeTask = docRef.set(payload).addOnFailureListener { e ->
+        handleFirestoreError(e, OperationType.CREATE, docPath)
+      }
+      withTimeoutOrNull(1200L) { writeTask.await() }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  private fun sanitizeFirestoreDocId(rawId: String): String {
+    val cleaned = rawId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+    return cleaned.ifBlank { "sync_${UUID.randomUUID().toString().take(24)}" }
   }
 }

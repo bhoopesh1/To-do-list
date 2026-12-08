@@ -9,6 +9,7 @@ import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
 import com.example.data.model.UiState
 import com.example.data.repository.TimeBlockDataSource
+import com.example.sync.SyncTombstoneStore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,7 @@ sealed interface TimeBlockEvent {
 class TimeBlockViewModel(
   private val dataSource: TimeBlockDataSource,
   private val isGuest: Boolean,
+  private val tombstoneStore: SyncTombstoneStore? = null,
 ) : ViewModel() {
 
   private val _selectedDayKey = MutableStateFlow(TimeBlockFormatters.dayKeyForMillis())
@@ -73,6 +75,14 @@ class TimeBlockViewModel(
       scope = viewModelScope,
       started = SharingStarted.Lazily,
       initialValue = UiState.Loading,
+    )
+
+  val allBlocksList: StateFlow<List<TimeBlockItem>> = blocksUiState
+    .map { (it as? UiState.Success)?.data.orEmpty() }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = emptyList(),
     )
 
   val selectedDayBlocks: StateFlow<List<TimeBlockItem>> = combine(
@@ -192,6 +202,7 @@ class TimeBlockViewModel(
     viewModelScope.launch {
       dataSource.deleteTimeBlock(block.id)
         .onSuccess {
+          tombstoneStore?.recordBlockDeletion(block.id)
           _events.tryEmit(TimeBlockEvent.ShowMessage("Removed \"${block.title}\""))
         }
         .onFailure { err ->
@@ -238,6 +249,7 @@ class TimeBlockViewModel(
         mergedCategory = first.category,
         mergedCompleted = first.completed && second.completed,
       ).onSuccess {
+        tombstoneStore?.recordBlockDeletion(second.id)
         clearCombineSelection()
         _events.tryEmit(
           TimeBlockEvent.ShowMessage(

@@ -1,0 +1,72 @@
+package com.example.sync
+
+import androidx.compose.runtime.Immutable
+import com.example.data.model.JournalEntryItem
+import com.example.data.model.TaskItem
+import com.example.data.model.TimeBlockItem
+
+@Immutable
+data class DiscoveredDesktopPeer(
+  val serviceName: String,
+  val host: String,
+  val port: Int,
+) {
+  val baseUrl: String
+    get() = "http://$host:$port"
+}
+
+@Immutable
+data class WifiHotspotState(
+  val isWifiConnected: Boolean = false,
+  val androidIpAddress: String? = null,
+  val gatewayIpAddress: String? = null,
+  val isWindowsHotspot: Boolean = false,
+)
+
+@Immutable
+data class DesktopSyncUiState(
+  val isEnabled: Boolean = true,
+  val autoHotspotSync: Boolean = true,
+  val serverRunning: Boolean = false,
+  val serverPort: Int = 8765,
+  val pairingToken: String = "",
+  val peerUrl: String = "",
+  val wifiState: WifiHotspotState = WifiHotspotState(),
+  val discoveredPeers: List<DiscoveredDesktopPeer> = emptyList(),
+  val isSyncing: Boolean = false,
+  val lastSyncAtMillis: Long = 0L,
+  val lastSyncSummary: String = "",
+  val lastError: String? = null,
+) {
+  val androidServerUrl: String?
+    get() = wifiState.androidIpAddress?.let { "http://$it:$serverPort" }
+
+  val suggestedHotspotHostUrl: String?
+    get() = wifiState.gatewayIpAddress?.takeIf { wifiState.isWifiConnected }?.let { "http://$it:$serverPort" }
+
+  val effectiveTargetPeerUrl: String
+    get() = when {
+      peerUrl.isNotBlank() -> peerUrl.trim()
+      discoveredPeers.isNotEmpty() -> discoveredPeers.first().baseUrl
+      autoHotspotSync && wifiState.isWindowsHotspot && wifiState.gatewayIpAddress != null ->
+        "http://${wifiState.gatewayIpAddress}:$serverPort"
+      else -> ""
+    }
+}
+
+data class SyncPayloadDto(
+  val protocolVersion: Int = PROTOCOL_VERSION,
+  val clientDevice: String = "",
+  val timestampMillis: Long = System.currentTimeMillis(),
+  val tasks: List<TaskItem> = emptyList(),
+  val timeBlocks: List<TimeBlockItem> = emptyList(),
+  val journalEntries: List<JournalEntryItem> = emptyList(),
+  val deletedTaskIds: Map<String, Long> = emptyMap(),
+  val deletedBlockIds: Map<String, Long> = emptyMap(),
+  val deletedJournalIds: Map<String, Long> = emptyMap(),
+  val appliedChanges: Int = 0,
+) {
+  companion object {
+    const val PROTOCOL_VERSION = 1
+  }
+}

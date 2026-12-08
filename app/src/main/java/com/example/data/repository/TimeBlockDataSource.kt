@@ -60,6 +60,8 @@ interface TimeBlockDataSource {
   ): Result<Unit>
 
   suspend fun deleteTimeBlock(blockId: String): Result<Unit>
+
+  suspend fun upsertTimeBlockFromSync(block: TimeBlockItem, existsLocally: Boolean): Result<Unit>
 }
 
 class FirestoreTimeBlockDataSource(
@@ -143,6 +145,12 @@ class FirestoreTimeBlockDataSource(
 
   override suspend fun deleteTimeBlock(blockId: String): Result<Unit> =
     repository.deleteTimeBlock(userId = userId, blockId = blockId)
+
+  override suspend fun upsertTimeBlockFromSync(
+    block: TimeBlockItem,
+    existsLocally: Boolean,
+  ): Result<Unit> =
+    repository.upsertTimeBlockFromSync(userId = userId, block = block, existsLocally = existsLocally)
 }
 
 private class SharedGuestBlockStore(private val storageFile: File) {
@@ -413,6 +421,45 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
 
   override suspend fun deleteTimeBlock(blockId: String): Result<Unit> = runCatching {
     store.mutate { list -> list.filterNot { it.id == blockId } }
+  }
+
+  override suspend fun upsertTimeBlockFromSync(
+    block: TimeBlockItem,
+    existsLocally: Boolean,
+  ): Result<Unit> = runCatching {
+    val cleanId = block.id.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+      .ifBlank { "guest_blk_${UUID.randomUUID()}" }
+    val cleanTitle = block.title.trim().take(TimeBlockItem.MAX_TITLE_LENGTH).ifBlank { "Time Block" }
+    val cleanDayKey = block.dayKey.trim().takeIf { Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(it) }
+      ?: com.example.data.model.TimeBlockFormatters.dayKeyForMillis()
+    val nowTs = block.updatedAt ?: Timestamp(Date())
+    store.mutate { list ->
+      val idx = list.indexOfFirst { it.id == cleanId }
+      val normalized = TimeBlockItem(
+        id = cleanId,
+        userId = SharedGuestBlockStore.GUEST_USER_ID,
+        title = cleanTitle,
+        notes = block.notes.trim().take(TimeBlockItem.MAX_NOTES_LENGTH),
+        dayKey = cleanDayKey,
+        startMinuteOfDay = block.startMinuteOfDay.coerceIn(0, 1439),
+        durationMinutes = block.durationMinutes.coerceIn(
+          TimeBlockItem.MIN_DURATION_MINUTES,
+          TimeBlockItem.MAX_DURATION_MINUTES,
+        ),
+        priority = block.priorityTier.name,
+        category = block.category.trim().take(TimeBlockItem.MAX_CATEGORY_LENGTH)
+          .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
+        linkedTaskId = block.linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        completed = block.completed,
+        createdAt = if (idx >= 0) list[idx].createdAt ?: block.createdAt ?: nowTs else block.createdAt ?: nowTs,
+        updatedAt = nowTs,
+      )
+      if (idx >= 0) {
+        list.mapIndexed { i, item -> if (i == idx) normalized else item }
+      } else {
+        list + normalized
+      }
+    }
   }
 
   private companion object {

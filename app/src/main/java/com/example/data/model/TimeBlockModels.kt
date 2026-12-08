@@ -191,3 +191,145 @@ object TimeBlockFormatters {
     }
   }
 }
+
+sealed interface TimeBlockTimelineRow {
+  val rowKey: String
+  val coveredSlotStarts: List<Int>
+
+  data class EmptySlot(
+    val slotStart: Int,
+  ) : TimeBlockTimelineRow {
+    override val rowKey: String get() = "empty_$slotStart"
+    override val coveredSlotStarts: List<Int> = listOf(slotStart)
+  }
+
+  data class OccupiedSpan(
+    override val coveredSlotStarts: List<Int>,
+    val primaryBlock: TimeBlockItem,
+    val totalCoveredSlotCount: Int,
+    val additionalOverlappingBlocks: List<TimeBlockItem> = emptyList(),
+  ) : TimeBlockTimelineRow {
+    override val rowKey: String get() = "block_${primaryBlock.id}_${coveredSlotStarts.first()}"
+  }
+}
+
+data class TimeBlockTimelinePlan(
+  val rows: List<TimeBlockTimelineRow>,
+  val rowIndexBySlotIndex: List<Int>,
+)
+
+object TimeBlockTimelineLayout {
+
+  fun countCoveredSlots(
+    startMinuteOfDay: Int,
+    durationMinutes: Int,
+    slotMinutes: Int,
+    dayStartMinute: Int = 0,
+  ): Int {
+    val safeSlot = slotMinutes.coerceIn(5, 1440)
+    val safeDuration = durationMinutes.coerceAtLeast(1)
+    val safeDayStart = dayStartMinute.coerceIn(0, 1439)
+    val blockEnd = startMinuteOfDay + safeDuration
+    val firstSlotStart = if (startMinuteOfDay >= safeDayStart) {
+      safeDayStart + ((startMinuteOfDay - safeDayStart) / safeSlot) * safeSlot
+    } else {
+      safeDayStart - (((safeDayStart - startMinuteOfDay + safeSlot - 1) / safeSlot) * safeSlot)
+    }
+    var count = 0
+    var cursor = firstSlotStart
+    while (cursor < blockEnd) {
+      count++
+      cursor += safeSlot
+    }
+    return count.coerceAtLeast(1)
+  }
+
+  fun buildTimelinePlan(
+    slotStarts: List<Int>,
+    slotMinutes: Int,
+    dayStartMinute: Int,
+    dayEndMinute: Int,
+    dayBlocks: List<TimeBlockItem>,
+  ): TimeBlockTimelinePlan {
+    if (slotStarts.isEmpty()) {
+      return TimeBlockTimelinePlan(rows = emptyList(), rowIndexBySlotIndex = emptyList())
+    }
+    val safeSlot = slotMinutes.coerceIn(5, 1440)
+    val safeDayStart = dayStartMinute.coerceIn(0, 1380)
+    val safeDayEnd = dayEndMinute.coerceIn(safeDayStart + 60, 1440)
+
+    val blocksByStartSlot = mutableMapOf<Int, MutableList<TimeBlockItem>>()
+    dayBlocks.forEach { block ->
+      if (block.startMinuteOfDay in safeDayStart until safeDayEnd) {
+        val startIndex = ((block.startMinuteOfDay - safeDayStart) / safeSlot)
+          .coerceIn(0, slotStarts.lastIndex)
+        val slotStart = slotStarts[startIndex]
+        blocksByStartSlot.getOrPut(slotStart) { mutableListOf() }.add(block)
+      }
+    }
+
+    val rows = mutableListOf<TimeBlockTimelineRow>()
+    val rowIndexBySlotIndex = MutableList(slotStarts.size) { 0 }
+
+    var slotIndex = 0
+    while (slotIndex < slotStarts.size) {
+      val slotStart = slotStarts[slotIndex]
+      val startingBlocks = blocksByStartSlot[slotStart].orEmpty()
+      if (startingBlocks.isEmpty()) {
+        val rowIdx = rows.size
+        rowIndexBySlotIndex[slotIndex] = rowIdx
+        rows.add(TimeBlockTimelineRow.EmptySlot(slotStart = slotStart))
+        slotIndex++
+      } else {
+        val primaryBlock = startingBlocks.first()
+        val additionalBlocks = startingBlocks.drop(1)
+        val blockEnd = (primaryBlock.startMinuteOfDay + primaryBlock.durationMinutes)
+          .coerceAtMost(safeDayEnd)
+
+        var totalCovered = 1
+        var lookahead = slotIndex + 1
+        while (lookahead < slotStarts.size && slotStarts[lookahead] < blockEnd) {
+          totalCovered++
+          lookahead++
+        }
+
+        val visualSpan = if (additionalBlocks.isEmpty()) {
+          var span = 1
+          var nextIdx = slotIndex + 1
+          while (nextIdx < slotStarts.size &&
+            slotStarts[nextIdx] < blockEnd &&
+            blocksByStartSlot[slotStarts[nextIdx]].isNullOrEmpty()
+          ) {
+            span++
+            nextIdx++
+          }
+          span
+        } else {
+          1
+        }
+
+        val rowIdx = rows.size
+        val coveredSlots = slotStarts.subList(slotIndex, slotIndex + visualSpan)
+        for (offset in 0 until visualSpan) {
+          rowIndexBySlotIndex[slotIndex + offset] = rowIdx
+        }
+
+        rows.add(
+          TimeBlockTimelineRow.OccupiedSpan(
+            coveredSlotStarts = coveredSlots,
+            primaryBlock = primaryBlock,
+            totalCoveredSlotCount = totalCovered,
+            additionalOverlappingBlocks = additionalBlocks,
+          ),
+        )
+        slotIndex += visualSpan
+      }
+    }
+
+    return TimeBlockTimelinePlan(
+      rows = rows,
+      rowIndexBySlotIndex = rowIndexBySlotIndex,
+    )
+  }
+}
+

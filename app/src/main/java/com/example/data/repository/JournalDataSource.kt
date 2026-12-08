@@ -49,6 +49,8 @@ interface JournalDataSource {
   suspend fun togglePinned(entryId: String, pinned: Boolean): Result<Unit>
 
   suspend fun deleteJournalEntry(entryId: String): Result<Unit>
+
+  suspend fun upsertJournalEntryFromSync(entry: JournalEntryItem, existsLocally: Boolean): Result<Unit>
 }
 
 class FirestoreJournalDataSource(
@@ -115,6 +117,12 @@ class FirestoreJournalDataSource(
 
   override suspend fun deleteJournalEntry(entryId: String): Result<Unit> =
     repository.deleteJournalEntry(userId = userId, entryId = entryId)
+
+  override suspend fun upsertJournalEntryFromSync(
+    entry: JournalEntryItem,
+    existsLocally: Boolean,
+  ): Result<Unit> =
+    repository.upsertJournalEntryFromSync(userId = userId, entry = entry, existsLocally = existsLocally)
 }
 
 private class SharedGuestJournalStore(private val storageFile: File) {
@@ -367,6 +375,48 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
 
   override suspend fun deleteJournalEntry(entryId: String): Result<Unit> = runCatching {
     store.mutate { list -> list.filterNot { it.id == entryId } }
+  }
+
+  override suspend fun upsertJournalEntryFromSync(
+    entry: JournalEntryItem,
+    existsLocally: Boolean,
+  ): Result<Unit> = runCatching {
+    val cleanId = entry.id.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+      .ifBlank { "guest_jrn_${UUID.randomUUID()}" }
+    val cleanDayKey = entry.dayKey.trim().takeIf { Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(it) }
+      ?: com.example.data.model.TimeBlockFormatters.dayKeyForMillis()
+    val cleanTitle = entry.title.trim().take(JournalEntryItem.MAX_TITLE_LENGTH).ifBlank { "Daily Reflection" }
+    val cleanTags = entry.tags.asSequence()
+      .map { it.trim().take(JournalEntryItem.MAX_TAG_LENGTH) }
+      .filter { it.isNotEmpty() }
+      .distinct()
+      .take(JournalEntryItem.MAX_TAGS)
+      .toList()
+    val nowTs = entry.updatedAt ?: Timestamp(Date())
+    store.mutate { list ->
+      val idx = list.indexOfFirst { it.id == cleanId }
+      val normalized = JournalEntryItem(
+        id = cleanId,
+        userId = SharedGuestJournalStore.GUEST_USER_ID,
+        dayKey = cleanDayKey,
+        title = cleanTitle,
+        content = entry.content.trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
+        mood = entry.moodTier.name,
+        energyLevel = entry.energyLevel.coerceIn(1, 5),
+        gratitude = entry.gratitude.trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
+        promptQuestion = entry.promptQuestion.trim().take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),
+        promptAnswer = entry.promptAnswer.trim().take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
+        tags = cleanTags,
+        pinned = entry.pinned,
+        createdAt = if (idx >= 0) list[idx].createdAt ?: entry.createdAt ?: nowTs else entry.createdAt ?: nowTs,
+        updatedAt = nowTs,
+      )
+      if (idx >= 0) {
+        list.mapIndexed { i, item -> if (i == idx) normalized else item }
+      } else {
+        list + normalized
+      }
+    }
   }
 
   private companion object {

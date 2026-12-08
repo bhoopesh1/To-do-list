@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 data class SyncedJournalSnapshot(
   val entries: List<JournalEntryItem>,
@@ -245,6 +246,83 @@ class JournalRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.DELETE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun upsertJournalEntryFromSync(
+    userId: String,
+    entry: JournalEntryItem,
+    existsLocally: Boolean,
+  ): Result<Unit> {
+    val safeId = entry.id.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+      .ifBlank { "jrn_${UUID.randomUUID().toString().take(24)}" }
+    val safeDayKey = entry.dayKey.trim().takeIf { DAY_KEY_REGEX.matches(it) }
+      ?: com.example.data.model.TimeBlockFormatters.dayKeyForMillis()
+    val safeTitle = entry.title.trim().take(JournalEntryItem.MAX_TITLE_LENGTH).ifBlank { "Daily Reflection" }
+
+    var docPath = "users/$userId/journalEntries/$safeId"
+    if (existsLocally) {
+      val updateResult = updateJournalEntry(
+        userId = userId,
+        entryId = safeId,
+        dayKey = safeDayKey,
+        title = safeTitle,
+        content = entry.content.trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
+        mood = entry.moodTier,
+        energyLevel = entry.energyLevel,
+        gratitude = entry.gratitude.trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
+        promptQuestion = entry.promptQuestion.trim().take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),
+        promptAnswer = entry.promptAnswer.trim().take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
+        tags = entry.tags,
+        pinned = entry.pinned,
+      )
+      if (updateResult.isSuccess) return updateResult
+      val err = updateResult.exceptionOrNull() as? FirebaseFirestoreException
+      if (err?.code != FirebaseFirestoreException.Code.NOT_FOUND) {
+        return updateResult
+      }
+    }
+
+    return try {
+      val activeUid = requireUserId()
+      check(activeUid == userId) { "Signed-in user changed; refusing cross-user write." }
+      val sanitized = sanitizeFields(
+        dayKey = safeDayKey,
+        title = safeTitle,
+        content = entry.content.take(JournalEntryItem.MAX_CONTENT_LENGTH),
+        energyLevel = entry.energyLevel,
+        gratitude = entry.gratitude.take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
+        promptQuestion = entry.promptQuestion.take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),
+        promptAnswer = entry.promptAnswer.take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
+        tags = entry.tags,
+      )
+      val docRef = db.collection("users").document(userId).collection("journalEntries").document(safeId)
+      docPath = docRef.path
+      val payload = mapOf<String, Any>(
+        "userId" to userId,
+        "dayKey" to sanitized.dayKey,
+        "title" to sanitized.title,
+        "content" to sanitized.content,
+        "mood" to entry.moodTier.name,
+        "energyLevel" to sanitized.energyLevel,
+        "gratitude" to sanitized.gratitude,
+        "promptQuestion" to sanitized.promptQuestion,
+        "promptAnswer" to sanitized.promptAnswer,
+        "tags" to sanitized.tags,
+        "pinned" to entry.pinned,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+      val writeTask = docRef.set(payload).addOnFailureListener { e ->
+        handleFirestoreError(e, OperationType.CREATE, docPath)
+      }
+      withTimeoutOrNull(1200L) { writeTask.await() }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
       Result.failure(e)
     }
   }

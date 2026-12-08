@@ -54,6 +54,10 @@
           "type": "integer",
           "description": "Optional UTC epoch milliseconds when the task was marked completed."
         },
+        "subtasks": {
+          "type": "array",
+          "description": "Optional ordered list of up to 30 checklist subtasks ({id, title, completed})."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

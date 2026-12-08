@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 data class SyncedTimeBlocksSnapshot(
   val blocks: List<TimeBlockItem>,
@@ -321,6 +322,83 @@ class TimeBlockRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.DELETE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun upsertTimeBlockFromSync(
+    userId: String,
+    block: TimeBlockItem,
+    existsLocally: Boolean,
+  ): Result<Unit> {
+    val safeId = block.id.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+      .ifBlank { "blk_${UUID.randomUUID().toString().take(24)}" }
+    val cleanDayKey = block.dayKey.trim().takeIf { DAY_KEY_REGEX.matches(it) }
+      ?: com.example.data.model.TimeBlockFormatters.dayKeyForMillis()
+    val cleanTitle = block.title.trim().take(TimeBlockItem.MAX_TITLE_LENGTH).ifBlank { "Time Block" }
+    val cleanNotes = block.notes.trim().take(TimeBlockItem.MAX_NOTES_LENGTH)
+    val cleanCategory = block.category.trim().take(TimeBlockItem.MAX_CATEGORY_LENGTH)
+      .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+    val cleanLinkedId = block.linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanStart = block.startMinuteOfDay.coerceIn(0, 1439)
+    val cleanDuration = block.durationMinutes.coerceIn(
+      TimeBlockItem.MIN_DURATION_MINUTES,
+      TimeBlockItem.MAX_DURATION_MINUTES,
+    )
+
+    var docPath = "users/$userId/timeBlocks/$safeId"
+    if (existsLocally) {
+      val updateResult = updateTimeBlock(
+        userId = userId,
+        blockId = safeId,
+        title = cleanTitle,
+        notes = cleanNotes,
+        dayKey = cleanDayKey,
+        startMinuteOfDay = cleanStart,
+        durationMinutes = cleanDuration,
+        priority = block.priorityTier,
+        category = cleanCategory,
+        linkedTaskId = cleanLinkedId,
+        completed = block.completed,
+      )
+      if (updateResult.isSuccess) return updateResult
+      val err = updateResult.exceptionOrNull() as? FirebaseFirestoreException
+      if (err?.code != FirebaseFirestoreException.Code.NOT_FOUND) {
+        return updateResult
+      }
+    }
+
+    return try {
+      val activeUid = requireUserId()
+      check(activeUid == userId) { "Signed-in user changed; refusing cross-user write." }
+
+      val docRef = db.collection("users").document(userId).collection("timeBlocks").document(safeId)
+      docPath = docRef.path
+      val rawPayload = mutableMapOf<String, Any?>(
+        "userId" to userId,
+        "title" to cleanTitle,
+        "notes" to cleanNotes,
+        "dayKey" to cleanDayKey,
+        "startMinuteOfDay" to cleanStart,
+        "durationMinutes" to cleanDuration,
+        "priority" to block.priorityTier.name,
+        "category" to cleanCategory,
+        "linkedTaskId" to cleanLinkedId,
+        "completed" to block.completed,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+      @Suppress("UNCHECKED_CAST")
+      val payload = rawPayload.filterValues { it != null } as Map<String, Any>
+      val writeTask = docRef.set(payload).addOnFailureListener { e ->
+        handleFirestoreError(e, OperationType.CREATE, docPath)
+      }
+      withTimeoutOrNull(1200L) { writeTask.await() }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
       Result.failure(e)
     }
   }

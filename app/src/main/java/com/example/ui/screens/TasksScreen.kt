@@ -3,6 +3,9 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -36,7 +40,9 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
@@ -66,10 +72,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
@@ -96,6 +107,7 @@ fun TasksScreen(
   hasPendingWrites: Boolean,
   isGuest: Boolean = false,
   scopeCounts: Map<TaskFilterScope, Int> = emptyMap(),
+  scheduledBlockTaskIds: Set<String> = emptySet(),
   onQuickAddTask: ((String) -> Unit)? = null,
   onFilterScopeChange: (TaskFilterScope) -> Unit,
   onTogglePriority: (TaskPriority?) -> Unit,
@@ -106,6 +118,10 @@ fun TasksScreen(
   onClearSelectedTask: () -> Unit,
   onEditTask: (TaskItem) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onDeleteSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onDeleteTask: (TaskItem) -> Unit,
   onNewTaskClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -371,8 +387,8 @@ fun TasksScreen(
               }
             } else {
               LazyColumn(
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                   .fillMaxWidth()
                   .weight(1f)
@@ -386,7 +402,11 @@ fun TasksScreen(
                   EditorialTaskCard(
                     task = task,
                     isSelected = isExpandedListDetail && selectedTask?.id == task.id,
+                    isScheduledInBlock = task.id in scheduledBlockTaskIds,
                     onToggleComplete = { onToggleTaskComplete(task) },
+                    onToggleSubtask = onToggleSubtask?.let { cb -> { subtaskId -> cb(task, subtaskId) } },
+                    onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
+                    onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(task) } },
                     onClick = {
                       if (isExpandedListDetail) {
                         onSelectTask(task)
@@ -431,7 +451,7 @@ fun TasksScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                  text = "View notes, due reminders, and quick actions side-by-side.",
+                  text = "View subtasks, notes, due reminders, and schedule blocks side-by-side.",
                   style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -440,7 +460,12 @@ fun TasksScreen(
           } else {
             TaskDetailPane(
               task = selectedTask,
+              isScheduledInBlock = selectedTask.id in scheduledBlockTaskIds,
               onToggleComplete = { onToggleTaskComplete(selectedTask) },
+              onToggleSubtask = onToggleSubtask?.let { cb -> { subId -> cb(selectedTask, subId) } },
+              onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(selectedTask, title) } },
+              onDeleteSubtask = onDeleteSubtask?.let { cb -> { subId -> cb(selectedTask, subId) } },
+              onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(selectedTask) } },
               onEdit = { onEditTask(selectedTask) },
               onDelete = { onDeleteTask(selectedTask) },
               onClose = onClearSelectedTask,
@@ -455,13 +480,19 @@ fun TasksScreen(
 @Composable
 private fun TaskDetailPane(
   task: TaskItem,
+  isScheduledInBlock: Boolean = false,
   onToggleComplete: () -> Unit,
+  onToggleSubtask: ((String) -> Unit)? = null,
+  onAddSubtask: ((String) -> Unit)? = null,
+  onDeleteSubtask: ((String) -> Unit)? = null,
+  onAddToTimeBlock: (() -> Unit)? = null,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
   onClose: () -> Unit,
 ) {
   val dueLabel = remember(task.dueAtMillis) { TaskMetricsCalculator.formatDueLabel(task.dueAtMillis) }
   val isOverdue = remember(task.completed, task.dueAtMillis) { TaskMetricsCalculator.isOverdue(task) }
+  var detailSubtaskDraft by remember(task.id) { mutableStateOf("") }
 
   Column(
     modifier = Modifier
@@ -575,6 +606,153 @@ private fun TaskDetailPane(
       }
     }
 
+    Spacer(modifier = Modifier.height(18.dp))
+
+    // Interactive Subtasks Section
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+          imageVector = Icons.Outlined.Checklist,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+          text = "Subtasks",
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      if (task.hasSubtasks) {
+        Text(
+          text = "${task.completedSubtaskCount}/${task.subtasks.size} done",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Card(
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+      shape = MaterialTheme.shapes.medium,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(modifier = Modifier.padding(12.dp)) {
+        task.subtasks.forEachIndexed { idx, sub ->
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(enabled = onToggleSubtask != null, role = Role.Checkbox) {
+                  onToggleSubtask?.invoke(sub.id)
+                },
+            ) {
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                  .size(20.dp)
+                  .clip(CircleShape)
+                  .background(if (sub.completed) MaterialTheme.colorScheme.primary else Color.Transparent)
+                  .border(
+                    1.75.dp,
+                    if (sub.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    CircleShape,
+                  ),
+              ) {
+                if (sub.completed) {
+                  Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Subtask completed",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(12.dp),
+                  )
+                }
+              }
+            }
+            Text(
+              text = sub.title,
+              style = MaterialTheme.typography.bodyMedium.copy(
+                textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
+              ),
+              color = if (sub.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            if (onDeleteSubtask != null) {
+              IconButton(
+                onClick = { onDeleteSubtask(sub.id) },
+                modifier = Modifier.minimumInteractiveComponentSize(),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Close,
+                  contentDescription = "Remove subtask ${sub.title}",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          }
+          if (idx < task.subtasks.lastIndex) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+          }
+        }
+
+        if (onAddSubtask != null && task.subtasks.size < TaskItem.MAX_SUBTASKS) {
+          if (task.hasSubtasks) Spacer(modifier = Modifier.height(6.dp))
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            OutlinedTextField(
+              value = detailSubtaskDraft,
+              onValueChange = { if (it.length <= TaskItem.MAX_SUBTASK_TITLE_LENGTH) detailSubtaskDraft = it },
+              placeholder = { Text("Add a subtask step...") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+              keyboardActions = KeyboardActions(
+                onDone = {
+                  val clean = detailSubtaskDraft.trim()
+                  if (clean.isNotEmpty()) {
+                    onAddSubtask(clean)
+                    detailSubtaskDraft = ""
+                  }
+                },
+              ),
+              shape = MaterialTheme.shapes.medium,
+              modifier = Modifier.weight(1f),
+            )
+            FilledIconButton(
+              onClick = {
+                val clean = detailSubtaskDraft.trim()
+                if (clean.isNotEmpty()) {
+                  onAddSubtask(clean)
+                  detailSubtaskDraft = ""
+                }
+              },
+              enabled = detailSubtaskDraft.isNotBlank(),
+              modifier = Modifier.size(48.dp),
+            ) {
+              Icon(Icons.Rounded.Add, contentDescription = "Add subtask")
+            }
+          }
+        }
+      }
+    }
+
     if (task.notes.isNotBlank()) {
       Spacer(modifier = Modifier.height(18.dp))
       Text(
@@ -590,7 +768,7 @@ private fun TaskDetailPane(
       )
     }
 
-    Spacer(modifier = Modifier.height(24.dp))
+    Spacer(modifier = Modifier.height(22.dp))
 
     Button(
       onClick = onToggleComplete,
@@ -602,6 +780,25 @@ private fun TaskDetailPane(
       Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
       Spacer(modifier = Modifier.width(8.dp))
       Text(if (task.completed) "Mark as active" else "Mark as completed", maxLines = 1)
+    }
+
+    if (onAddToTimeBlock != null) {
+      Spacer(modifier = Modifier.height(10.dp))
+      OutlinedButton(
+        onClick = onAddToTimeBlock,
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .testTag("detail_add_to_block_button"),
+        shape = MaterialTheme.shapes.medium,
+      ) {
+        Icon(Icons.Outlined.ViewDay, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = if (isScheduledInBlock) "Add another time block" else "Add to separate time block",
+          maxLines = 1,
+        )
+      }
     }
 
     Spacer(modifier = Modifier.height(10.dp))
@@ -655,9 +852,9 @@ private fun QuickAddTaskBar(
   }
 
   val hint = if (targetScope == TaskFilterScope.UPCOMING) {
-    "Quick add for tomorrow..."
+    "Add a to-do for tomorrow..."
   } else {
-    "Quick add a task..."
+    "Add a to-do..."
   }
 
   Row(
@@ -669,10 +866,21 @@ private fun QuickAddTaskBar(
       value = draft,
       onValueChange = { if (it.length <= TaskItem.MAX_TITLE_LENGTH) draft = it },
       placeholder = { Text(hint) },
+      leadingIcon = {
+        Icon(
+          imageVector = Icons.Rounded.Add,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+        )
+      },
       singleLine = true,
       keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
       keyboardActions = KeyboardActions(onDone = { submit() }),
-      shape = MaterialTheme.shapes.medium,
+      shape = RoundedCornerShape(14.dp),
+      colors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+      ),
       modifier = Modifier
         .weight(1f)
         .testTag("quick_add_task_input"),

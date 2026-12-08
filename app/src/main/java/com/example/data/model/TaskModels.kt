@@ -60,6 +60,20 @@ enum class CalendarRange(val shortLabel: String, val label: String) {
 @Immutable
 @Keep
 @IgnoreExtraProperties
+data class SubtaskItem(
+  val id: String = "",
+  val title: String = "",
+  val completed: Boolean = false,
+) {
+  companion object {
+    const val MAX_ID_LENGTH = 64
+    const val MAX_TITLE_LENGTH = 120
+  }
+}
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
 data class TaskItem(
   @DocumentId val id: String = "",
   val userId: String = "",
@@ -74,17 +88,46 @@ data class TaskItem(
   val dailyReminderMinute: Int = 0,
   val completed: Boolean = false,
   val completedAtMillis: Long? = null,
+  val subtasks: List<SubtaskItem> = emptyList(),
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
   val priorityTier: TaskPriority
     get() = TaskPriority.fromRaw(priority)
 
+  val hasSubtasks: Boolean
+    get() = subtasks.isNotEmpty()
+
+  val completedSubtaskCount: Int
+    get() = subtasks.count { it.completed }
+
+  val subtaskProgress: Float
+    get() = if (subtasks.isEmpty()) 0f else (completedSubtaskCount.toFloat() / subtasks.size.toFloat()).coerceIn(0f, 1f)
+
+  fun formatNotesForTimeBlock(maxLength: Int = TimeBlockItem.MAX_NOTES_LENGTH): String {
+    val cleanNotes = notes.trim()
+    val checklistLines = subtasks.mapNotNull { sub ->
+      val cleanTitle = sub.title.trim()
+      if (cleanTitle.isEmpty()) null else if (sub.completed) "[x] $cleanTitle" else "[ ] $cleanTitle"
+    }
+    return buildString {
+      if (cleanNotes.isNotEmpty()) {
+        append(cleanNotes)
+      }
+      if (checklistLines.isNotEmpty()) {
+        if (isNotEmpty()) append("\n\n")
+        append(checklistLines.joinToString("\n"))
+      }
+    }.take(maxLength)
+  }
+
   companion object {
     val DEFAULT_CATEGORIES = listOf("Work", "Personal", "Health", "Errands", "Focus")
     const val MAX_TITLE_LENGTH = 140
     const val MAX_NOTES_LENGTH = 1000
     const val MAX_CATEGORY_LENGTH = 40
+    const val MAX_SUBTASKS = 30
+    const val MAX_SUBTASK_TITLE_LENGTH = SubtaskItem.MAX_TITLE_LENGTH
   }
 }
 

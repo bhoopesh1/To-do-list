@@ -90,8 +90,12 @@ fun DashboardScreen(
   hasPendingWrites: Boolean,
   isGuest: Boolean = false,
   themeMode: ThemeMode,
+  scheduledBlockTaskIds: Set<String> = emptySet(),
   onCycleTheme: () -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onTaskClick: (TaskItem) -> Unit,
   onNavigateToTasksWithPriority: (TaskPriority?) -> Unit,
   onNavigateToOverdue: () -> Unit,
@@ -430,7 +434,11 @@ fun DashboardScreen(
             ) { task ->
               EditorialTaskCard(
                 task = task,
+                isScheduledInBlock = task.id in scheduledBlockTaskIds,
                 onToggleComplete = { onToggleTaskComplete(task) },
+                onToggleSubtask = onToggleSubtask?.let { handler -> { subId -> handler(task, subId) } },
+                onAddSubtask = onAddSubtask?.let { handler -> { title -> handler(task, title) } },
+                onAddToTimeBlock = onAddToTimeBlock?.let { handler -> { handler(task) } },
                 onClick = { onTaskClick(task) },
                 modifier = Modifier.animateItem(),
               )
