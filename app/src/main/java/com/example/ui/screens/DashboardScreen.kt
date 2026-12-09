@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyCompletionPoint
 import com.example.data.model.DashboardMetrics
 import com.example.data.model.JournalMetrics
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.ThemeMode
@@ -73,6 +74,7 @@ import com.example.data.model.UiState
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
 import com.example.ui.components.QuickThemeIconButton
+import com.example.ui.components.SubtaskReminderPickerDialog
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.priorityAccentColor
 import java.text.SimpleDateFormat
@@ -95,6 +97,9 @@ fun DashboardScreen(
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
   onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
+  onUpdateSubtaskReminder: ((TaskItem, String, Long?, Boolean) -> Unit)? = null,
+  onRequestNotificationPermission: (() -> Unit)? = null,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onTaskClick: (TaskItem) -> Unit,
   onNavigateToTasksWithPriority: (TaskPriority?) -> Unit,
@@ -108,6 +113,7 @@ fun DashboardScreen(
   val haptic = LocalHapticFeedback.current
   var dateLabel by remember { mutableStateOf(formatDashboardDateLabel()) }
   var greeting by remember { mutableStateOf(computeGreeting()) }
+  var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
 
   LifecycleResumeEffect(Unit) {
     dateLabel = formatDashboardDateLabel()
@@ -438,6 +444,10 @@ fun DashboardScreen(
                 onToggleComplete = { onToggleTaskComplete(task) },
                 onToggleSubtask = onToggleSubtask?.let { handler -> { subId -> handler(task, subId) } },
                 onAddSubtask = onAddSubtask?.let { handler -> { title -> handler(task, title) } },
+                onMoveSubtask = onMoveSubtask?.let { handler -> { from, to -> handler(task, from, to) } },
+                onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
+                  { sub -> reminderDialogTarget = task to sub }
+                },
                 onAddToTimeBlock = onAddToTimeBlock?.let { handler -> { handler(task) } },
                 onClick = { onTaskClick(task) },
                 modifier = Modifier.animateItem(),
@@ -448,6 +458,18 @@ fun DashboardScreen(
           item(key = "bottom_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(72.dp)) }
         }
       }
+    }
+
+    reminderDialogTarget?.let { (targetTask, targetSubtask) ->
+      SubtaskReminderPickerDialog(
+        subtask = targetSubtask,
+        onConfirm = { dueMillis, enabled ->
+          onUpdateSubtaskReminder?.invoke(targetTask, targetSubtask.id, dueMillis, enabled)
+          reminderDialogTarget = null
+        },
+        onRequestNotificationPermission = { onRequestNotificationPermission?.invoke() },
+        onDismiss = { reminderDialogTarget = null },
+      )
     }
   }
 }

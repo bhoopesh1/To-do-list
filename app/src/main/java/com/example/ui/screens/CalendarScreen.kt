@@ -71,11 +71,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.model.CalendarRange
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.UiState
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
+import com.example.ui.components.SubtaskReminderPickerDialog
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.priorityAccentColor
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -132,6 +134,11 @@ fun CalendarScreen(
   hasPendingWrites: Boolean,
   isGuest: Boolean,
   onToggleTaskComplete: (TaskItem) -> Unit,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
+  onUpdateSubtaskReminder: ((TaskItem, String, Long?, Boolean) -> Unit)? = null,
+  onRequestNotificationPermission: (() -> Unit)? = null,
   onEditTask: (TaskItem) -> Unit,
   onDeleteTask: (TaskItem) -> Unit,
   onNewTaskAt: (Long) -> Unit,
@@ -140,6 +147,7 @@ fun CalendarScreen(
   var selectedRange by rememberSaveable { mutableStateOf(CalendarRange.ONE_MONTH) }
   var selectedDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
   var anchorDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
+  var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
 
   LifecycleResumeEffect(Unit) {
     onRefreshToday()
@@ -390,6 +398,12 @@ fun CalendarScreen(
               dayTasks = tasksIndex.tasksFor(selectedDay),
               unscheduledTodayTasks = if (selectedDay == todayKey) unscheduledActiveTasks else emptyList(),
               onToggleTaskComplete = onToggleTaskComplete,
+              onToggleSubtask = onToggleSubtask,
+              onAddSubtask = onAddSubtask,
+              onMoveSubtask = onMoveSubtask,
+              onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
+                { task, sub -> reminderDialogTarget = task to sub }
+              },
               onEditTask = onEditTask,
               onDeleteTask = onDeleteTask,
               onAddTaskAtHour = { hour -> onNewTaskAt(selectedDay.toMillis(hour = hour, minute = 0)) },
@@ -416,6 +430,12 @@ fun CalendarScreen(
                 anchorDay = it
               },
               onToggleTaskComplete = onToggleTaskComplete,
+              onToggleSubtask = onToggleSubtask,
+              onAddSubtask = onAddSubtask,
+              onMoveSubtask = onMoveSubtask,
+              onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
+                { task, sub -> reminderDialogTarget = task to sub }
+              },
               onEditTask = onEditTask,
               onDeleteTask = onDeleteTask,
               onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
@@ -430,6 +450,12 @@ fun CalendarScreen(
               tasksIndex = tasksIndex,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
+              onToggleSubtask = onToggleSubtask,
+              onAddSubtask = onAddSubtask,
+              onMoveSubtask = onMoveSubtask,
+              onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
+                { task, sub -> reminderDialogTarget = task to sub }
+              },
               onEditTask = onEditTask,
               onDeleteTask = onDeleteTask,
               onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
@@ -443,6 +469,12 @@ fun CalendarScreen(
               tasksIndex = tasksIndex,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
+              onToggleSubtask = onToggleSubtask,
+              onAddSubtask = onAddSubtask,
+              onMoveSubtask = onMoveSubtask,
+              onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
+                { task, sub -> reminderDialogTarget = task to sub }
+              },
               onEditTask = onEditTask,
               onDeleteTask = onDeleteTask,
               onAddTaskForDay = { onNewTaskAt(it.toMillis(hour = 9, minute = 0)) },
@@ -517,6 +549,18 @@ fun CalendarScreen(
         }
       }
     }
+
+    reminderDialogTarget?.let { (targetTask, targetSubtask) ->
+      SubtaskReminderPickerDialog(
+        subtask = targetSubtask,
+        onConfirm = { dueMillis, enabled ->
+          onUpdateSubtaskReminder?.invoke(targetTask, targetSubtask.id, dueMillis, enabled)
+          reminderDialogTarget = null
+        },
+        onRequestNotificationPermission = { onRequestNotificationPermission?.invoke() },
+        onDismiss = { reminderDialogTarget = null },
+      )
+    }
   }
 }
 
@@ -527,6 +571,10 @@ private fun OneDayTimelineView(
   dayTasks: List<TaskItem>,
   unscheduledTodayTasks: List<TaskItem>,
   onToggleTaskComplete: (TaskItem) -> Unit,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
+  onEditSubtaskReminder: ((TaskItem, SubtaskItem) -> Unit)? = null,
   onEditTask: (TaskItem) -> Unit,
   onDeleteTask: (TaskItem) -> Unit,
   onAddTaskAtHour: (Int) -> Unit,
@@ -657,6 +705,10 @@ private fun OneDayTimelineView(
           tasks = hourTasks,
           onSlotClick = { onAddTaskAtHour(hour) },
           onToggleTaskComplete = onToggleTaskComplete,
+          onToggleSubtask = onToggleSubtask,
+          onAddSubtask = onAddSubtask,
+          onMoveSubtask = onMoveSubtask,
+          onEditSubtaskReminder = onEditSubtaskReminder,
           onEditTask = onEditTask,
           onDeleteTask = onDeleteTask,
         )
@@ -672,6 +724,10 @@ private fun HourTimelineRow(
   tasks: List<TaskItem>,
   onSlotClick: () -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
+  onEditSubtaskReminder: ((TaskItem, SubtaskItem) -> Unit)? = null,
   onEditTask: (TaskItem) -> Unit,
   onDeleteTask: (TaskItem) -> Unit,
 ) {
@@ -740,6 +796,10 @@ private fun HourTimelineRow(
             EditorialTaskCard(
               task = task,
               onToggleComplete = { onToggleTaskComplete(task) },
+              onToggleSubtask = onToggleSubtask?.let { cb -> { subId -> cb(task, subId) } },
+              onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
+              onMoveSubtask = onMoveSubtask?.let { cb -> { from, to -> cb(task, from, to) } },
+              onEditSubtaskReminder = onEditSubtaskReminder?.let { cb -> { sub -> cb(task, sub) } },
               onClick = { onEditTask(task) },
               onDelete = { onDeleteTask(task) },
             )
@@ -891,6 +951,10 @@ private fun OneWeekCalendarView(
   tasksIndex: CalendarTasksIndex,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
+  onEditSubtaskReminder: ((TaskItem, SubtaskItem) -> Unit)? = null,
   onEditTask: (TaskItem) -> Unit,
   onDeleteTask: (TaskItem) -> Unit,
   onAddTaskForDay: (CalendarDayKey) -> Unit,
@@ -937,6 +1001,10 @@ private fun OneWeekCalendarView(
           todayKey = todayKey,
           dayTasks = tasksIndex.tasksFor(selectedDay),
           onToggleTaskComplete = onToggleTaskComplete,
+          onToggleSubtask = onToggleSubtask,
+          onAddSubtask = onAddSubtask,
+          onMoveSubtask = onMoveSubtask,
+          onEditSubtaskReminder = onEditSubtaskReminder,
           onEditTask = onEditTask,
           onDeleteTask = onDeleteTask,
           onAddTask = { onAddTaskAtHour(selectedDay, 9) },
@@ -958,6 +1026,10 @@ private fun TwoWeeksOrMonthGridView(
   tasksIndex: CalendarTasksIndex,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
+  onEditSubtaskReminder: ((TaskItem, SubtaskItem) -> Unit)? = null,
   onEditTask: (TaskItem) -> Unit,
   onDeleteTask: (TaskItem) -> Unit,
   onAddTaskForDay: (CalendarDayKey) -> Unit,
@@ -1011,6 +1083,10 @@ private fun TwoWeeksOrMonthGridView(
             todayKey = todayKey,
             dayTasks = tasksIndex.tasksFor(selectedDay),
             onToggleTaskComplete = onToggleTaskComplete,
+            onToggleSubtask = onToggleSubtask,
+            onAddSubtask = onAddSubtask,
+            onMoveSubtask = onMoveSubtask,
+            onEditSubtaskReminder = onEditSubtaskReminder,
             onEditTask = onEditTask,
             onDeleteTask = onDeleteTask,
             onAddTask = { onAddTaskForDay(selectedDay) },
@@ -1042,6 +1118,10 @@ private fun TwoWeeksOrMonthGridView(
           todayKey = todayKey,
           dayTasks = tasksIndex.tasksFor(selectedDay),
           onToggleTaskComplete = onToggleTaskComplete,
+          onToggleSubtask = onToggleSubtask,
+          onAddSubtask = onAddSubtask,
+          onMoveSubtask = onMoveSubtask,
+          onEditSubtaskReminder = onEditSubtaskReminder,
           onEditTask = onEditTask,
           onDeleteTask = onDeleteTask,
           onAddTask = { onAddTaskForDay(selectedDay) },
@@ -1193,6 +1273,10 @@ private fun SelectedDayAgendaPane(
   todayKey: CalendarDayKey,
   dayTasks: List<TaskItem>,
   onToggleTaskComplete: (TaskItem) -> Unit,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onAddSubtask: ((TaskItem, String) -> Unit)? = null,
+  onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
+  onEditSubtaskReminder: ((TaskItem, SubtaskItem) -> Unit)? = null,
   onEditTask: (TaskItem) -> Unit,
   onDeleteTask: (TaskItem) -> Unit,
   onAddTask: () -> Unit,
@@ -1269,6 +1353,10 @@ private fun SelectedDayAgendaPane(
           EditorialTaskCard(
             task = task,
             onToggleComplete = { onToggleTaskComplete(task) },
+            onToggleSubtask = onToggleSubtask?.let { cb -> { subId -> cb(task, subId) } },
+            onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
+            onMoveSubtask = onMoveSubtask?.let { cb -> { from, to -> cb(task, from, to) } },
+            onEditSubtaskReminder = onEditSubtaskReminder?.let { cb -> { sub -> cb(task, sub) } },
             onClick = { onEditTask(task) },
             onDelete = { onDeleteTask(task) },
             modifier = Modifier.animateItem(),
@@ -1349,6 +1437,104 @@ private fun CompactSchedulePill(
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
         )
+        if (task.hasSubtasks) {
+          Spacer(modifier = Modifier.height(4.dp))
+          val pillFraction = task.subtaskProgress.coerceIn(0f, 1f)
+          val pillDoneAll = task.completedSubtaskCount >= task.subtasks.size
+          val pillFill = if (pillDoneAll) {
+            MaterialTheme.colorScheme.secondary
+          } else {
+            MaterialTheme.colorScheme.primary
+          }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("calendar_pill_progress_${task.id}"),
+          ) {
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .height(3.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+              if (pillFraction > 0.01f) {
+                Box(
+                  modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(pillFraction)
+                    .clip(RoundedCornerShape(50))
+                    .background(pillFill),
+                )
+              }
+            }
+            Text(
+              text = "${task.completedSubtaskCount}/${task.subtasks.size} · ${task.subtaskProgressPercent}%",
+              style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 9.sp,
+              ),
+              color = if (pillDoneAll) {
+                MaterialTheme.colorScheme.secondary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
+        if (task.hasSubtasks) {
+          Spacer(modifier = Modifier.height(4.dp))
+          val pillFraction = task.subtaskProgress.coerceIn(0f, 1f)
+          val pillDoneAll = task.completedSubtaskCount >= task.subtasks.size
+          val pillFill = if (pillDoneAll) {
+            MaterialTheme.colorScheme.secondary
+          } else {
+            MaterialTheme.colorScheme.primary
+          }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("calendar_pill_progress_${task.id}"),
+          ) {
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .height(3.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+              if (pillFraction > 0.01f) {
+                Box(
+                  modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(pillFraction)
+                    .clip(RoundedCornerShape(50))
+                    .background(pillFill),
+                )
+              }
+            }
+            Text(
+              text = "${task.completedSubtaskCount}/${task.subtasks.size} · ${task.subtaskProgressPercent}%",
+              style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 9.sp,
+              ),
+              color = if (pillDoneAll) {
+                MaterialTheme.colorScheme.secondary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
         if (timeText != null) {
           Text(
             text = timeText,

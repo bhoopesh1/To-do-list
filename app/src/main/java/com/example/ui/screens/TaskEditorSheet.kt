@@ -4,10 +4,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -28,11 +32,15 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
@@ -62,26 +70,39 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
+import com.example.ui.components.SubtaskReminderPickerDialog
+import com.example.ui.components.TaskSubtaskProgressRow
 import com.example.viewmodel.TaskMetricsCalculator
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.UUID
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -139,7 +160,13 @@ fun TaskEditorSheet(
   var showDatePicker by remember { mutableStateOf(false) }
   var showTimePicker by remember { mutableStateOf(false) }
   var showDailyTimePicker by remember { mutableStateOf(false) }
+  var editingReminderSubtaskId by remember { mutableStateOf<String?>(null) }
+  var draggingSubtaskId by remember { mutableStateOf<String?>(null) }
+  var dragOffsetY by remember { mutableFloatStateOf(0f) }
+  var rowHeightPx by remember { mutableIntStateOf(160) }
   var validationError by remember { mutableStateOf<String?>(null) }
+  val haptic = LocalHapticFeedback.current
+  val currentSubtasksState by rememberUpdatedState(subtasks)
 
   fun addDraftSubtask() {
     val clean = subtaskDraft.trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
@@ -254,87 +281,274 @@ fun TaskEditorSheet(
       }
       Spacer(modifier = Modifier.height(8.dp))
 
+      if (subtasks.isNotEmpty()) {
+        val doneCount = subtasks.count { it.completed }
+        val progress = (doneCount.toFloat() / subtasks.size.toFloat()).coerceIn(0f, 1f)
+        val percent = (progress * 100f).roundToInt().coerceIn(0, 100)
+        TaskSubtaskProgressRow(
+          completedCount = doneCount,
+          totalCount = subtasks.size,
+          progress = progress,
+          percent = percent,
+          taskId = editingTask?.id ?: "editor",
+          modifier = Modifier.padding(bottom = 8.dp),
+        )
+      }
+
       Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(10.dp)) {
           if (subtasks.isNotEmpty()) {
             subtasks.forEachIndexed { index, sub ->
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("editor_subtask_row_${sub.id}"),
-              ) {
-                Box(
-                  contentAlignment = Alignment.Center,
+              key(sub.id) {
+                val isDragging = draggingSubtaskId == sub.id
+                val subDueLabel = remember(sub.dueAtMillis) {
+                  TaskMetricsCalculator.formatDueLabel(sub.dueAtMillis)
+                }
+                val hasSubReminder = sub.reminderEnabled && sub.dueAtMillis != null
+
+                Column(
                   modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Checkbox) {
-                      subtasks = subtasks.map { item ->
-                        if (item.id == sub.id) item.copy(completed = !item.completed) else item
+                    .fillMaxWidth()
+                    .zIndex(if (isDragging) 1f else 0f)
+                    .graphicsLayer {
+                      translationY = if (isDragging) dragOffsetY else 0f
+                      scaleX = if (isDragging) 1.015f else 1f
+                      scaleY = if (isDragging) 1.015f else 1f
+                    }
+                    .onSizeChanged { size ->
+                      if (size.height > 0) rowHeightPx = size.height
+                    }
+                    .background(
+                      color = if (isDragging) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                      } else {
+                        Color.Transparent
+                      },
+                      shape = RoundedCornerShape(10.dp),
+                    )
+                    .padding(vertical = 4.dp)
+                    .testTag("editor_subtask_row_${sub.id}"),
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    if (subtasks.size > 1) {
+                      Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                          .size(width = 34.dp, height = 48.dp)
+                          .pointerInput(sub.id) {
+                            detectDragGestures(
+                              onDragStart = {
+                                draggingSubtaskId = sub.id
+                                dragOffsetY = 0f
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                              },
+                              onDragEnd = {
+                                draggingSubtaskId = null
+                                dragOffsetY = 0f
+                              },
+                              onDragCancel = {
+                                draggingSubtaskId = null
+                                dragOffsetY = 0f
+                              },
+                              onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetY += dragAmount.y
+                                val list = currentSubtasksState
+                                val currentIdx = list.indexOfFirst { it.id == sub.id }
+                                val threshold = (rowHeightPx * 0.65f).coerceAtLeast(48f)
+                                if (currentIdx >= 0) {
+                                  if (dragOffsetY > threshold && currentIdx < list.lastIndex) {
+                                    subtasks = TaskItem.reorderSubtask(list, currentIdx, currentIdx + 1)
+                                    dragOffsetY -= threshold
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                  } else if (dragOffsetY < -threshold && currentIdx > 0) {
+                                    subtasks = TaskItem.reorderSubtask(list, currentIdx, currentIdx - 1)
+                                    dragOffsetY += threshold
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                  }
+                                }
+                              },
+                            )
+                          }
+                          .testTag("editor_subtask_drag_${sub.id}"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Rounded.DragHandle,
+                          contentDescription = "Drag to reorder ${sub.title}",
+                          tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                          modifier = Modifier.size(18.dp),
+                        )
                       }
                     }
-                    .testTag("editor_subtask_checkbox_${sub.id}"),
-                ) {
-                  Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                      .size(20.dp)
-                      .clip(CircleShape)
-                      .background(
-                        if (sub.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
-                      )
-                      .border(
-                        width = 1.75.dp,
-                        color = if (sub.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                        shape = CircleShape,
+
+                    Box(
+                      contentAlignment = Alignment.Center,
+                      modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Checkbox) {
+                          subtasks = subtasks.map { item ->
+                            if (item.id == sub.id) item.copy(completed = !item.completed) else item
+                          }
+                        }
+                        .testTag("editor_subtask_checkbox_${sub.id}"),
+                    ) {
+                      Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                          .size(20.dp)
+                          .clip(CircleShape)
+                          .background(
+                            if (sub.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
+                          )
+                          .border(
+                            width = 1.75.dp,
+                            color = if (sub.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            shape = CircleShape,
+                          ),
+                      ) {
+                        if (sub.completed) {
+                          Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Subtask completed",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(12.dp),
+                          )
+                        }
+                      }
+                    }
+
+                    Text(
+                      text = sub.title,
+                      style = MaterialTheme.typography.bodyMedium.copy(
+                        textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
                       ),
-                  ) {
-                    if (sub.completed) {
+                      color = if (sub.completed) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                      } else {
+                        MaterialTheme.colorScheme.onBackground
+                      },
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+
+                    IconButton(
+                      onClick = { subtasks = subtasks.filterNot { it.id == sub.id } },
+                      modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("editor_subtask_remove_${sub.id}"),
+                    ) {
                       Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Subtask completed",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(12.dp),
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Remove subtask ${sub.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                       )
                     }
                   }
+
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(start = if (subtasks.size > 1) 42.dp else 10.dp, end = 4.dp),
+                  ) {
+                    Surface(
+                      onClick = { editingReminderSubtaskId = sub.id },
+                      color = if (hasSubReminder) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                      } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                      },
+                      contentColor = if (hasSubReminder) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                      } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                      },
+                      shape = RoundedCornerShape(8.dp),
+                      modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .testTag("editor_subtask_reminder_${sub.id}"),
+                    ) {
+                      Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                      ) {
+                        Icon(
+                          imageVector = if (hasSubReminder) {
+                            Icons.Outlined.NotificationsActive
+                          } else {
+                            Icons.Outlined.NotificationsNone
+                          },
+                          contentDescription = null,
+                          modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                          text = if (hasSubReminder && subDueLabel != null) {
+                            subDueLabel
+                          } else if (subDueLabel != null) {
+                            "Off · $subDueLabel"
+                          } else {
+                            "Add reminder"
+                          },
+                          style = MaterialTheme.typography.labelSmall,
+                          maxLines = 1,
+                        )
+                      }
+                    }
+
+                    if (subtasks.size > 1) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                          enabled = index > 0,
+                          onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            subtasks = TaskItem.reorderSubtask(subtasks, index, index - 1)
+                          },
+                          modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("editor_subtask_up_${sub.id}"),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = "Move ${sub.title} up",
+                            modifier = Modifier.size(16.dp),
+                          )
+                        }
+                        IconButton(
+                          enabled = index < subtasks.lastIndex,
+                          onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            subtasks = TaskItem.reorderSubtask(subtasks, index, index + 1)
+                          },
+                          modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("editor_subtask_down_${sub.id}"),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = "Move ${sub.title} down",
+                            modifier = Modifier.size(16.dp),
+                          )
+                        }
+                      }
+                    }
+                  }
                 }
-                Text(
-                  text = sub.title,
-                  style = MaterialTheme.typography.bodyMedium.copy(
-                    textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
-                  ),
-                  color = if (sub.completed) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                  } else {
-                    MaterialTheme.colorScheme.onBackground
-                  },
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                  onClick = { subtasks = subtasks.filterNot { it.id == sub.id } },
-                  modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("editor_subtask_remove_${sub.id}"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "Remove subtask ${sub.title}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                  )
+                if (index < subtasks.lastIndex) {
+                  HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 }
-              }
-              if (index < subtasks.lastIndex) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
               }
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -988,6 +1202,28 @@ fun TaskEditorSheet(
           TimePicker(state = dailyTimeState)
         }
       },
+    )
+  }
+
+  val reminderSubtask = editingReminderSubtaskId?.let { id -> subtasks.firstOrNull { it.id == id } }
+  if (reminderSubtask != null) {
+    SubtaskReminderPickerDialog(
+      subtask = reminderSubtask,
+      onConfirm = { subDueMillis, subReminderOn ->
+        subtasks = subtasks.map { item ->
+          if (item.id == reminderSubtask.id) {
+            item.copy(
+              dueAtMillis = subDueMillis,
+              reminderEnabled = subReminderOn && subDueMillis != null,
+            )
+          } else {
+            item
+          }
+        }
+        editingReminderSubtaskId = null
+      },
+      onRequestNotificationPermission = onRequestNotificationPermission,
+      onDismiss = { editingReminderSubtaskId = null },
     )
   }
 }

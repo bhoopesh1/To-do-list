@@ -40,6 +40,8 @@ class DesktopSyncCoordinator(
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val syncMutex = Mutex()
+  private val activityLock = Any()
+  private val activityDeque = ArrayDeque<SyncActivityEntry>(MAX_ACTIVITY_LOG)
   private val tombstoneStore = SyncTombstoneStore.getInstance(appContext, sessionKey)
   private val wifiMonitor = WifiHotspotMonitor(appContext)
   private val client = LanSyncClient()
@@ -58,6 +60,7 @@ class DesktopSyncCoordinator(
     tokenProvider = { _uiState.value.pairingToken },
     onGetSnapshot = { buildOutgoingSnapshot() },
     onSyncExchange = { incoming -> applyRemoteAndBuildMerged(incoming, sourceName = "Windows Desktop") },
+    onActivityEvent = ::recordActivityEvent,
   )
 
   fun start() {
@@ -136,6 +139,7 @@ class DesktopSyncCoordinator(
       autoHotspotSync = prefs.desktopAutoHotspotSync,
       serverRunning = server.isRunning,
       serverPort = prefs.desktopSyncPort,
+      serverBindError = server.lastBindError,
       pairingToken = prefs.desktopPairingToken,
       peerUrl = prefs.desktopPeerUrl,
       wifiState = wifi,
@@ -167,6 +171,415 @@ class DesktopSyncCoordinator(
     wifiMonitor.refreshWifiStateNow()
   }
 
+  fun clearActivityLog() {
+    synchronized(activityLock) {
+      activityDeque.clear()
+    }
+    _uiState.value = _uiState.value.copy(activityLog = emptyList())
+  }
+
+  private fun recordActivityEvent(entry: SyncActivityEntry) {
+    val snapshot = synchronized(activityLock) {
+      activityDeque.addFirst(entry)
+      while (activityDeque.size > MAX_ACTIVITY_LOG) {
+        activityDeque.removeLast()
+      }
+      activityDeque.toList()
+    }
+    _uiState.value = _uiState.value.copy(activityLog = snapshot)
+  }
+
+  fun runConnectionDiagnostics(overridePeerUrl: String? = null) {
+    if (_uiState.value.isRunningDiagnostics) return
+    scope.launch {
+      wifiMonitor.refreshWifiStateNow()
+      delay(80L)
+
+      val state = _uiState.value
+      val steps = mutableListOf(
+        SyncDiagnosticStep("wifi_link", "Wi-Fi & Windows Hotspot link", DiagnosticStepStatus.RUNNING, "Checking active Wi-Fi interface..."),
+        SyncDiagnosticStep("phone_server", "Phone sync listener & key", DiagnosticStepStatus.PENDING, "Waiting..."),
+        SyncDiagnosticStep("pc_reachability", "PC port & health probe", DiagnosticStepStatus.PENDING, "Waiting..."),
+        SyncDiagnosticStep("pc_auth_sync", "Pairing key & endpoint readiness", DiagnosticStepStatus.PENDING, "Waiting..."),
+      )
+      _uiState.value = _uiState.value.copy(
+        isRunningDiagnostics = true,
+        diagnosticSteps = steps.toList(),
+        lastError = null,
+      )
+
+      fun updateStep(index: Int, step: SyncDiagnosticStep) {
+        steps[index] = step
+        _uiState.value = _uiState.value.copy(diagnosticSteps = steps.toList())
+      }
+
+      try {
+        // Step 1: Wi-Fi & Hotspot check
+        val wifi = wifiMonitor.wifiState.value
+        val wifiNetwork = wifiMonitor.currentWifiNetwork()
+        val socketFactory = wifiNetwork?.socketFactory
+        if (!wifi.isWifiConnected || wifi.androidIpAddress.isNullOrBlank()) {
+          updateStep(
+            0,
+            SyncDiagnosticStep(
+              id = "wifi_link",
+              title = "Wi-Fi & Windows Hotspot link",
+              status = DiagnosticStepStatus.FAIL,
+              detail = "No active Wi-Fi IP address detected.",
+              fixHint = "Turn on Mobile Hotspot on Windows 11 and connect this phone's Wi-Fi, then tap Refresh.",
+            ),
+          )
+          updateStep(
+            1,
+            SyncDiagnosticStep(
+              id = "phone_server",
+              title = "Phone sync listener & key",
+              status = DiagnosticStepStatus.WARN,
+              detail = "Waiting for Wi-Fi connection before binding port ${state.serverPort}.",
+            ),
+          )
+          updateStep(
+            2,
+            SyncDiagnosticStep(
+              id = "pc_reachability",
+              title = "PC port & health probe",
+              status = DiagnosticStepStatus.FAIL,
+              detail = "Skipped — connect to Windows Hotspot Wi-Fi first.",
+            ),
+          )
+          updateStep(
+            3,
+            SyncDiagnosticStep(
+              id = "pc_auth_sync",
+              title = "Pairing key & endpoint readiness",
+              status = DiagnosticStepStatus.PENDING,
+              detail = "Skipped.",
+            ),
+          )
+          return@launch
+        } else {
+          val hotspotHost = wifi.gatewayIpAddress ?: "192.168.137.1"
+          val detail = if (wifi.isWindowsHotspot) {
+            "Hotspot active · Phone ${wifi.androidIpAddress} · PC host $hotspotHost"
+          } else {
+            "Wi-Fi active (${wifi.androidIpAddress})${wifi.gatewayIpAddress?.let { " · Gateway $it" }.orEmpty()}"
+          }
+          updateStep(
+            0,
+            SyncDiagnosticStep(
+              id = "wifi_link",
+              title = "Wi-Fi & Windows Hotspot link",
+              status = if (wifi.isWindowsHotspot) DiagnosticStepStatus.PASS else DiagnosticStepStatus.WARN,
+              detail = detail,
+              fixHint = if (wifi.isWindowsHotspot) null else "Not on 192.168.137.x subnet — make sure your phone and PC are on the exact same Wi-Fi or Windows Hotspot.",
+            ),
+          )
+        }
+
+        // Step 2: Phone server listener check
+        updateStep(1, steps[1].copy(status = DiagnosticStepStatus.RUNNING, detail = "Checking local listener & pairing key..."))
+        val token = preferencesRepository.ensureDesktopPairingToken()
+        val bindErr = server.lastBindError
+        if (!state.isEnabled) {
+          updateStep(
+            1,
+            SyncDiagnosticStep(
+              id = "phone_server",
+              title = "Phone sync listener & key",
+              status = DiagnosticStepStatus.FAIL,
+              detail = "Allow desktop sync is turned OFF.",
+              fixHint = "Switch ON 'Allow desktop sync' above so your Windows app can reach ${state.androidServerUrl ?: "this phone"}.",
+            ),
+          )
+        } else if (!server.isRunning || bindErr != null) {
+          updateStep(
+            1,
+            SyncDiagnosticStep(
+              id = "phone_server",
+              title = "Phone sync listener & key",
+              status = DiagnosticStepStatus.FAIL,
+              detail = bindErr ?: "HTTP listener is not running on port ${state.serverPort}.",
+              fixHint = "Try changing the port (e.g. 8766) and tapping 'Set port', or toggle 'Allow desktop sync' off and back on.",
+            ),
+          )
+        } else {
+          updateStep(
+            1,
+            SyncDiagnosticStep(
+              id = "phone_server",
+              title = "Phone sync listener & key",
+              status = DiagnosticStepStatus.PASS,
+              detail = "Listening on 0.0.0.0:${server.listeningPort} · Pairing key active (${token.take(4)}…)",
+            ),
+          )
+        }
+
+        // Step 3: PC TCP + Health probe
+        val rawTargetUrl = overridePeerUrl?.trim()?.takeIf { it.isNotEmpty() }
+          ?: state.effectiveTargetPeerUrl
+        if (rawTargetUrl.isBlank()) {
+          updateStep(
+            2,
+            SyncDiagnosticStep(
+              id = "pc_reachability",
+              title = "PC port & health probe",
+              status = DiagnosticStepStatus.WARN,
+              detail = "No Windows PC URL configured.",
+              fixHint = "If your Windows app hosts a server, enter http://192.168.137.1:${state.serverPort} below. If your Windows app connects TO this phone instead, use ${state.androidServerUrl} inside your Windows app and check Recent Activity below.",
+            ),
+          )
+          updateStep(
+            3,
+            SyncDiagnosticStep(
+              id = "pc_auth_sync",
+              title = "Pairing key & endpoint readiness",
+              status = DiagnosticStepStatus.WARN,
+              detail = "Waiting for incoming request from Windows app or a PC host URL.",
+            ),
+          )
+          return@launch
+        }
+
+        val parsedEndpoint = SyncProtocolCodec.validateLocalPeerUrl(rawTargetUrl)
+        if (parsedEndpoint.isFailure) {
+          val msg = parsedEndpoint.exceptionOrNull()?.localizedMessage ?: "Invalid PC URL"
+          updateStep(
+            2,
+            SyncDiagnosticStep(
+              id = "pc_reachability",
+              title = "PC port & health probe",
+              status = DiagnosticStepStatus.FAIL,
+              detail = msg,
+              fixHint = "Use a local LAN IP URL like http://192.168.137.1:${state.serverPort}.",
+            ),
+          )
+          updateStep(3, steps[3].copy(status = DiagnosticStepStatus.PENDING, detail = "Fix PC URL first."))
+          return@launch
+        }
+
+        val endpoint = parsedEndpoint.getOrThrow()
+        updateStep(2, steps[2].copy(status = DiagnosticStepStatus.RUNNING, detail = "Probing ${endpoint.host}:${endpoint.port} over Wi-Fi..."))
+
+        val tcpResult = client.probeTcpPort(endpoint.baseUrl, socketFactory)
+        if (tcpResult.isFailure) {
+          val err = tcpResult.exceptionOrNull()
+          val (reason, fix) = SyncDiagnosticClassifier.classifyFailure(err, null, endpoint.host, endpoint.port)
+          recordActivityEvent(
+            SyncActivityEntry(
+              direction = SyncActivityDirection.OUTGOING,
+              endpoint = "TCP ${endpoint.host}:${endpoint.port}",
+              peerAddress = endpoint.host,
+              statusCode = null,
+              summary = reason,
+              isSuccess = false,
+            ),
+          )
+          updateStep(
+            2,
+            SyncDiagnosticStep(
+              id = "pc_reachability",
+              title = "PC port & health probe",
+              status = DiagnosticStepStatus.FAIL,
+              detail = reason,
+              fixHint = fix,
+            ),
+          )
+          updateStep(
+            3,
+            SyncDiagnosticStep(
+              id = "pc_auth_sync",
+              title = "Pairing key & endpoint readiness",
+              status = DiagnosticStepStatus.PENDING,
+              detail = "Blocked until port ${endpoint.port} is reachable.",
+            ),
+          )
+          return@launch
+        }
+
+        val tcpMs = tcpResult.getOrDefault(1L)
+        val healthResult = client.checkHealth(endpoint.baseUrl, token, socketFactory)
+        var healthOk = false
+        if (healthResult.isFailure) {
+          val err = healthResult.exceptionOrNull()
+          val (reason, fix) = SyncDiagnosticClassifier.classifyFailure(err, null, endpoint.host, endpoint.port)
+          recordActivityEvent(
+            SyncActivityEntry(
+              direction = SyncActivityDirection.OUTGOING,
+              endpoint = "GET /api/v1/health",
+              peerAddress = endpoint.host,
+              statusCode = null,
+              summary = reason,
+              isSuccess = false,
+            ),
+          )
+          updateStep(
+            2,
+            SyncDiagnosticStep(
+              id = "pc_reachability",
+              title = "PC port & health probe",
+              status = DiagnosticStepStatus.FAIL,
+              detail = "TCP open (${tcpMs} ms), but HTTP failed: $reason",
+              fixHint = fix,
+            ),
+          )
+          updateStep(3, steps[3].copy(status = DiagnosticStepStatus.PENDING, detail = "HTTP health failed."))
+          return@launch
+        } else {
+          val probe = healthResult.getOrThrow()
+          recordActivityEvent(
+            SyncActivityEntry(
+              direction = SyncActivityDirection.OUTGOING,
+              endpoint = "GET /api/v1/health",
+              peerAddress = endpoint.host,
+              statusCode = probe.statusCode,
+              summary = "Health probe HTTP ${probe.statusCode} (${probe.latencyMs} ms)",
+              isSuccess = probe.statusCode in 200..299,
+            ),
+          )
+          when (probe.statusCode) {
+            in 200..299 -> {
+              healthOk = true
+              updateStep(
+                2,
+                SyncDiagnosticStep(
+                  id = "pc_reachability",
+                  title = "PC port & health probe",
+                  status = DiagnosticStepStatus.PASS,
+                  detail = "TCP + GET /api/v1/health HTTP ${probe.statusCode} (${probe.latencyMs} ms)",
+                ),
+              )
+            }
+            401, 403 -> {
+              val (reason, fix) = SyncDiagnosticClassifier.classifyFailure(null, probe.statusCode, endpoint.host, endpoint.port)
+              updateStep(
+                2,
+                SyncDiagnosticStep(
+                  id = "pc_reachability",
+                  title = "PC port & health probe",
+                  status = DiagnosticStepStatus.FAIL,
+                  detail = "Port open (${tcpMs} ms), but $reason",
+                  fixHint = fix,
+                ),
+              )
+              updateStep(3, steps[3].copy(status = DiagnosticStepStatus.FAIL, detail = reason, fixHint = fix))
+              return@launch
+            }
+            else -> {
+              updateStep(
+                2,
+                SyncDiagnosticStep(
+                  id = "pc_reachability",
+                  title = "PC port & health probe",
+                  status = DiagnosticStepStatus.WARN,
+                  detail = "Port open (${tcpMs} ms), GET /api/v1/health returned HTTP ${probe.statusCode}",
+                  fixHint = "Your PC server is reachable! If it only implements POST /api/v1/sync, this 404 on /health is harmless.",
+                ),
+              )
+            }
+          }
+        }
+
+        // Step 4: Authenticated endpoint check (read-only GET /api/v1/snapshot)
+        updateStep(3, steps[3].copy(status = DiagnosticStepStatus.RUNNING, detail = "Checking Bearer pairing key..."))
+        val authResult = client.probeSnapshotAuth(endpoint.baseUrl, token, socketFactory)
+        if (authResult.isFailure) {
+          val err = authResult.exceptionOrNull()
+          val (reason, fix) = SyncDiagnosticClassifier.classifyFailure(err, null, endpoint.host, endpoint.port)
+          recordActivityEvent(
+            SyncActivityEntry(
+              direction = SyncActivityDirection.OUTGOING,
+              endpoint = "GET /api/v1/snapshot",
+              peerAddress = endpoint.host,
+              statusCode = null,
+              summary = reason,
+              isSuccess = false,
+            ),
+          )
+          updateStep(
+            3,
+            SyncDiagnosticStep(
+              id = "pc_auth_sync",
+              title = "Pairing key & endpoint readiness",
+              status = DiagnosticStepStatus.FAIL,
+              detail = reason,
+              fixHint = fix,
+            ),
+          )
+        } else {
+          val probe = authResult.getOrThrow()
+          recordActivityEvent(
+            SyncActivityEntry(
+              direction = SyncActivityDirection.OUTGOING,
+              endpoint = "GET /api/v1/snapshot",
+              peerAddress = endpoint.host,
+              statusCode = probe.statusCode,
+              summary = "Auth probe HTTP ${probe.statusCode} (${probe.latencyMs} ms)",
+              isSuccess = probe.statusCode in 200..299 || probe.statusCode in listOf(404, 405),
+            ),
+          )
+          when (probe.statusCode) {
+            in 200..299 -> {
+              updateStep(
+                3,
+                SyncDiagnosticStep(
+                  id = "pc_auth_sync",
+                  title = "Pairing key & endpoint readiness",
+                  status = DiagnosticStepStatus.PASS,
+                  detail = "Pairing key accepted · HTTP ${probe.statusCode} (${probe.latencyMs} ms). Ready to sync!",
+                ),
+              )
+            }
+            401, 403 -> {
+              val (reason, fix) = SyncDiagnosticClassifier.classifyFailure(null, probe.statusCode, endpoint.host, endpoint.port)
+              updateStep(
+                3,
+                SyncDiagnosticStep(
+                  id = "pc_auth_sync",
+                  title = "Pairing key & endpoint readiness",
+                  status = DiagnosticStepStatus.FAIL,
+                  detail = reason,
+                  fixHint = fix,
+                ),
+              )
+            }
+            404, 405 -> {
+              updateStep(
+                3,
+                SyncDiagnosticStep(
+                  id = "pc_auth_sync",
+                  title = "Pairing key & endpoint readiness",
+                  status = if (healthOk) DiagnosticStepStatus.PASS else DiagnosticStepStatus.WARN,
+                  detail = "PC server responded (HTTP ${probe.statusCode} on GET /snapshot). Tap Sync now to test POST /api/v1/sync.",
+                  fixHint = if (healthOk) null else "Ensure your Windows 11 server routes POST /api/v1/sync and checks Authorization: Bearer <token>.",
+                ),
+              )
+            }
+            else -> {
+              val (reason, fix) = SyncDiagnosticClassifier.classifyFailure(null, probe.statusCode, endpoint.host, endpoint.port)
+              updateStep(
+                3,
+                SyncDiagnosticStep(
+                  id = "pc_auth_sync",
+                  title = "Pairing key & endpoint readiness",
+                  status = DiagnosticStepStatus.FAIL,
+                  detail = reason,
+                  fixHint = fix,
+                ),
+              )
+            }
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } finally {
+        _uiState.value = _uiState.value.copy(
+          isRunningDiagnostics = false,
+          lastDiagnosticAtMillis = System.currentTimeMillis(),
+        )
+      }
+    }
+  }
+
   fun syncWithDesktopNow(
     overridePeerUrl: String? = null,
     quiet: Boolean = false,
@@ -195,6 +608,11 @@ class DesktopSyncCoordinator(
       }
 
       val token = preferencesRepository.ensureDesktopPairingToken()
+      val wifiSocketFactory = wifiMonitor.currentWifiNetwork()?.socketFactory
+      val parsedEndpoint = SyncProtocolCodec.validateLocalPeerUrl(targetUrl).getOrNull()
+      val targetHost = parsedEndpoint?.host ?: targetUrl
+      val targetPort = parsedEndpoint?.port ?: state.serverPort
+
       _uiState.value = _uiState.value.copy(isSyncing = true, lastError = null)
 
       try {
@@ -203,23 +621,54 @@ class DesktopSyncCoordinator(
           rawPeerUrl = targetUrl,
           pairingToken = token,
           outgoingPayload = outgoing,
+          socketFactory = wifiSocketFactory,
         )
         remoteResult.onSuccess { remotePayload ->
-          applyRemoteAndBuildMerged(remotePayload, sourceName = "Windows Desktop")
+          val merged = applyRemoteAndBuildMerged(remotePayload, sourceName = "Windows Desktop")
+          recordActivityEvent(
+            SyncActivityEntry(
+              direction = SyncActivityDirection.OUTGOING,
+              endpoint = "POST /api/v1/sync",
+              peerAddress = targetHost,
+              statusCode = 200,
+              summary = "Synced ${merged.tasks.size}T · ${merged.timeBlocks.size}B · ${merged.journalEntries.size}J",
+              isSuccess = true,
+            ),
+          )
         }.onFailure { err ->
+          val statusCode = (err as? SyncExchangeException)?.statusCode
+          val (reason, _) = SyncDiagnosticClassifier.classifyFailure(err, statusCode, targetHost, targetPort)
+          recordActivityEvent(
+            SyncActivityEntry(
+              direction = SyncActivityDirection.OUTGOING,
+              endpoint = "POST /api/v1/sync",
+              peerAddress = targetHost,
+              statusCode = statusCode,
+              summary = if (quiet) "Auto-sync: $reason" else reason,
+              isSuccess = false,
+            ),
+          )
           if (!quiet) {
-            _uiState.value = _uiState.value.copy(
-              lastError = err.localizedMessage ?: "Could not reach desktop app at $targetUrl.",
-            )
+            _uiState.value = _uiState.value.copy(lastError = reason)
           }
         }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
+        val statusCode = (e as? SyncExchangeException)?.statusCode
+        val (reason, _) = SyncDiagnosticClassifier.classifyFailure(e, statusCode, targetHost, targetPort)
+        recordActivityEvent(
+          SyncActivityEntry(
+            direction = SyncActivityDirection.OUTGOING,
+            endpoint = "POST /api/v1/sync",
+            peerAddress = targetHost,
+            statusCode = statusCode,
+            summary = reason,
+            isSuccess = false,
+          ),
+        )
         if (!quiet) {
-          _uiState.value = _uiState.value.copy(
-            lastError = e.localizedMessage ?: "Desktop sync failed.",
-          )
+          _uiState.value = _uiState.value.copy(lastError = reason)
         }
       } finally {
         _uiState.value = _uiState.value.copy(isSyncing = false)
@@ -324,5 +773,6 @@ class DesktopSyncCoordinator(
 
   private companion object {
     const val TAG = "DesktopSyncCoordinator"
+    const val MAX_ACTIVITY_LOG = 10
   }
 }

@@ -86,21 +86,26 @@ class TaskRepository(
       val cleanId = item.id.trim().take(SubtaskItem.MAX_ID_LENGTH).ifEmpty {
         UUID.randomUUID().toString().take(24)
       }
+      val safeDue = item.dueAtMillis?.takeIf { it >= 0L }
       SubtaskItem(
         id = cleanId,
         title = cleanTitle,
         completed = item.completed,
+        dueAtMillis = safeDue,
+        reminderEnabled = item.reminderEnabled && safeDue != null,
       )
     }.take(TaskItem.MAX_SUBTASKS)
   }
 
   private fun serializeSubtasks(subtasks: List<SubtaskItem>): List<Map<String, Any>> {
     return sanitizeSubtasks(subtasks).map { sub ->
-      mapOf(
-        "id" to sub.id,
-        "title" to sub.title,
-        "completed" to sub.completed,
-      )
+      buildMap {
+        put("id", sub.id)
+        put("title", sub.title)
+        put("completed", sub.completed)
+        sub.dueAtMillis?.let { put("dueAtMillis", it) }
+        put("reminderEnabled", sub.reminderEnabled)
+      }
     }
   }
 

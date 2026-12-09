@@ -122,6 +122,8 @@ object SyncProtocolCodec {
             put("id", sub.id)
             put("title", sub.title)
             put("completed", sub.completed)
+            if (sub.dueAtMillis != null) put("dueAtMillis", sub.dueAtMillis)
+            put("reminderEnabled", sub.reminderEnabled)
           })
         }
       })
@@ -146,11 +148,16 @@ object SyncProtocolCodec {
           val sTitle = s.optString("title").trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
           if (sTitle.isEmpty()) continue
           val sId = sanitizeId(s.optString("id"))?.take(SubtaskItem.MAX_ID_LENGTH) ?: "sub_${i + 1}"
+          val sDue = if (s.has("dueAtMillis") && !s.isNull("dueAtMillis")) {
+            s.optLong("dueAtMillis", -1L).takeIf { it >= 0L }
+          } else null
           add(
             SubtaskItem(
               id = sId,
               title = sTitle,
               completed = s.optBoolean("completed", false),
+              dueAtMillis = sDue,
+              reminderEnabled = s.optBoolean("reminderEnabled", false) && sDue != null,
             )
           )
         }
@@ -417,7 +424,7 @@ Sync JSON Body (used for both POST request & response):
       "completed": false,
       "completedAtMillis": null,
       "subtasks": [
-        { "id": "sub_1", "title": "Draft outline", "completed": false }
+        { "id": "sub_1", "title": "Draft outline", "completed": false, "dueAtMillis": null, "reminderEnabled": false }
       ],
       "createdAtMillis": 1733600000000,
       "updatedAtMillis": 1733600000000

@@ -64,6 +64,8 @@ data class SubtaskItem(
   val id: String = "",
   val title: String = "",
   val completed: Boolean = false,
+  val dueAtMillis: Long? = null,
+  val reminderEnabled: Boolean = false,
 ) {
   companion object {
     const val MAX_ID_LENGTH = 64
@@ -104,6 +106,9 @@ data class TaskItem(
   val subtaskProgress: Float
     get() = if (subtasks.isEmpty()) 0f else (completedSubtaskCount.toFloat() / subtasks.size.toFloat()).coerceIn(0f, 1f)
 
+  val subtaskProgressPercent: Int
+    get() = if (subtasks.isEmpty()) 0 else kotlin.math.round(subtaskProgress * 100f).toInt().coerceIn(0, 100)
+
   fun formatNotesForTimeBlock(maxLength: Int = TimeBlockItem.MAX_NOTES_LENGTH): String {
     val cleanNotes = notes.trim()
     val checklistLines = subtasks.mapNotNull { sub ->
@@ -128,6 +133,19 @@ data class TaskItem(
     const val MAX_CATEGORY_LENGTH = 40
     const val MAX_SUBTASKS = 30
     const val MAX_SUBTASK_TITLE_LENGTH = SubtaskItem.MAX_TITLE_LENGTH
+
+    fun reorderSubtask(
+      subtasks: List<SubtaskItem>,
+      fromIndex: Int,
+      toIndex: Int,
+    ): List<SubtaskItem> {
+      if (fromIndex == toIndex) return subtasks
+      if (fromIndex !in subtasks.indices || toIndex !in subtasks.indices) return subtasks
+      val mutable = subtasks.toMutableList()
+      val moved = mutable.removeAt(fromIndex)
+      mutable.add(toIndex, moved)
+      return mutable
+    }
   }
 }
 

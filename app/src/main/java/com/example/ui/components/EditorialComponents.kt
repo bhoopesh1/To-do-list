@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
@@ -44,10 +45,13 @@ import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -86,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.ThemeMode
@@ -277,6 +282,8 @@ fun EditorialTaskCard(
   onToggleComplete: () -> Unit,
   onToggleSubtask: ((String) -> Unit)? = null,
   onAddSubtask: ((String) -> Unit)? = null,
+  onMoveSubtask: ((Int, Int) -> Unit)? = null,
+  onEditSubtaskReminder: ((SubtaskItem) -> Unit)? = null,
   onAddToTimeBlock: (() -> Unit)? = null,
   onClick: () -> Unit,
   onDelete: (() -> Unit)? = null,
@@ -293,6 +300,7 @@ fun EditorialTaskCard(
   var subtasksExpanded by rememberSaveable(task.id) {
     mutableStateOf(task.hasSubtasks && !task.completed)
   }
+  var reorderMode by rememberSaveable(task.id) { mutableStateOf(false) }
   var inlineSubtaskDraft by remember(task.id) { mutableStateOf("") }
 
   val haptic = LocalHapticFeedback.current
@@ -431,6 +439,17 @@ fun EditorialTaskCard(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
+            )
+          }
+
+          if (task.hasSubtasks) {
+            Spacer(modifier = Modifier.height(6.dp))
+            TaskSubtaskProgressRow(
+              completedCount = task.completedSubtaskCount,
+              totalCount = task.subtasks.size,
+              progress = task.subtaskProgress,
+              percent = task.subtaskProgressPercent,
+              taskId = task.id,
             )
           }
 
@@ -637,14 +656,68 @@ fun EditorialTaskCard(
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
           Spacer(modifier = Modifier.height(6.dp))
 
-          task.subtasks.forEach { subtask ->
+          if (task.subtasks.size > 1 && onMoveSubtask != null) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.End,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 2.dp),
+            ) {
+              Surface(
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  reorderMode = !reorderMode
+                },
+                color = if (reorderMode) {
+                  MaterialTheme.colorScheme.primaryContainer
+                } else {
+                  MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                },
+                contentColor = if (reorderMode) {
+                  MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                shape = BADGE_SHAPE,
+                modifier = Modifier.testTag("task_subtasks_reorder_toggle_${task.id}"),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.SwapVert,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text(
+                    text = if (reorderMode) "Done" else "Reorder",
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                }
+              }
+            }
+          }
+
+          task.subtasks.forEachIndexed { index, subtask ->
+            val subDueLabel = remember(subtask.dueAtMillis) {
+              TaskMetricsCalculator.formatDueLabel(subtask.dueAtMillis)
+            }
+            val subHasActiveReminder = subtask.reminderEnabled && subtask.dueAtMillis != null && !subtask.completed
+            val subOverdue = subtask.dueAtMillis != null &&
+              subtask.dueAtMillis < System.currentTimeMillis() &&
+              !subtask.completed &&
+              !task.completed
+
             Row(
               verticalAlignment = Alignment.CenterVertically,
               modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(
-                  enabled = onToggleSubtask != null,
+                  enabled = onToggleSubtask != null && !reorderMode,
                   role = Role.Checkbox,
                 ) {
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -677,20 +750,111 @@ fun EditorialTaskCard(
                 }
               }
               Spacer(modifier = Modifier.width(10.dp))
-              Text(
-                text = subtask.title,
-                style = MaterialTheme.typography.bodySmall.copy(
-                  textDecoration = if (subtask.completed) TextDecoration.LineThrough else TextDecoration.None,
-                ),
-                color = if (subtask.completed) {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                  MaterialTheme.colorScheme.onBackground
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = subtask.title,
+                  style = MaterialTheme.typography.bodySmall.copy(
+                    textDecoration = if (subtask.completed) TextDecoration.LineThrough else TextDecoration.None,
+                  ),
+                  color = if (subtask.completed) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  } else {
+                    MaterialTheme.colorScheme.onBackground
+                  },
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                if (subDueLabel != null) {
+                  Spacer(modifier = Modifier.height(2.dp))
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                      imageVector = if (subHasActiveReminder) {
+                        Icons.Outlined.NotificationsActive
+                      } else {
+                        Icons.Outlined.Schedule
+                      },
+                      contentDescription = null,
+                      tint = when {
+                        subOverdue -> MaterialTheme.colorScheme.error
+                        subHasActiveReminder -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                      },
+                      modifier = Modifier.size(11.dp),
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                      text = subDueLabel,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = when {
+                        subOverdue -> MaterialTheme.colorScheme.error
+                        subHasActiveReminder -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                      },
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
+
+              if (reorderMode && onMoveSubtask != null && task.subtasks.size > 1) {
+                IconButton(
+                  enabled = index > 0,
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onMoveSubtask(index, index - 1)
+                  },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("task_subtask_up_${subtask.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.ArrowUpward,
+                    contentDescription = "Move ${subtask.title} up",
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+                IconButton(
+                  enabled = index < task.subtasks.lastIndex,
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onMoveSubtask(index, index + 1)
+                  },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("task_subtask_down_${subtask.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.ArrowDownward,
+                    contentDescription = "Move ${subtask.title} down",
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              } else if (onEditSubtaskReminder != null) {
+                IconButton(
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onEditSubtaskReminder(subtask)
+                  },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("task_subtask_reminder_${subtask.id}"),
+                ) {
+                  Icon(
+                    imageVector = if (subHasActiveReminder) {
+                      Icons.Outlined.NotificationsActive
+                    } else {
+                      Icons.Outlined.NotificationsNone
+                    },
+                    contentDescription = "Set reminder for ${subtask.title}",
+                    tint = if (subHasActiveReminder) {
+                      MaterialTheme.colorScheme.primary
+                    } else {
+                      MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                    },
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
             }
           }
 

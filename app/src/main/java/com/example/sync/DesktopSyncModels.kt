@@ -23,17 +23,55 @@ data class WifiHotspotState(
   val isWindowsHotspot: Boolean = false,
 )
 
+enum class DiagnosticStepStatus {
+  PENDING,
+  RUNNING,
+  PASS,
+  WARN,
+  FAIL,
+}
+
+@Immutable
+data class SyncDiagnosticStep(
+  val id: String,
+  val title: String,
+  val status: DiagnosticStepStatus,
+  val detail: String = "",
+  val fixHint: String? = null,
+)
+
+enum class SyncActivityDirection {
+  INCOMING,
+  OUTGOING,
+}
+
+@Immutable
+data class SyncActivityEntry(
+  val timestampMillis: Long = System.currentTimeMillis(),
+  val direction: SyncActivityDirection,
+  val endpoint: String,
+  val peerAddress: String,
+  val statusCode: Int? = null,
+  val summary: String,
+  val isSuccess: Boolean,
+)
+
 @Immutable
 data class DesktopSyncUiState(
   val isEnabled: Boolean = true,
   val autoHotspotSync: Boolean = true,
   val serverRunning: Boolean = false,
   val serverPort: Int = 8765,
+  val serverBindError: String? = null,
   val pairingToken: String = "",
   val peerUrl: String = "",
   val wifiState: WifiHotspotState = WifiHotspotState(),
   val discoveredPeers: List<DiscoveredDesktopPeer> = emptyList(),
   val isSyncing: Boolean = false,
+  val isRunningDiagnostics: Boolean = false,
+  val lastDiagnosticAtMillis: Long = 0L,
+  val diagnosticSteps: List<SyncDiagnosticStep> = emptyList(),
+  val activityLog: List<SyncActivityEntry> = emptyList(),
   val lastSyncAtMillis: Long = 0L,
   val lastSyncSummary: String = "",
   val lastError: String? = null,

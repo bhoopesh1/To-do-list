@@ -122,6 +122,49 @@ object NotificationHelper {
     )
   }
 
+  fun showSubtaskReminder(
+    context: Context,
+    taskId: String,
+    taskTitle: String,
+    subtaskId: String,
+    subtaskTitle: String,
+    category: String,
+    priorityLabel: String,
+  ) {
+    if (!hasNotificationPermission(context)) return
+    ensureChannels(context)
+
+    val notificationId = 0x20000000 or (("$taskId::$subtaskId").hashCode() and 0x0FFFFFFF)
+    val intent = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+      putExtra(EXTRA_TASK_ID, taskId)
+      putExtra(EXTRA_DESTINATION, "TASKS")
+    }
+    val pendingIntent = PendingIntent.getActivity(
+      context,
+      notificationId,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    val bodyText = "Subtask of \"$taskTitle\" · $priorityLabel priority · $category"
+    val notification = NotificationCompat.Builder(context, CHANNEL_TASK_REMINDERS)
+      .setSmallIcon(R.drawable.ic_notification_cadence)
+      .setContentTitle(subtaskTitle)
+      .setContentText(bodyText)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setCategory(NotificationCompat.CATEGORY_REMINDER)
+      .setAutoCancel(true)
+      .setContentIntent(pendingIntent)
+      .build()
+
+    NotificationManagerCompat.from(context).notify(
+      notificationId,
+      notification,
+    )
+  }
+
   fun showMorningDigest(
     context: Context,
     pendingCount: Int,

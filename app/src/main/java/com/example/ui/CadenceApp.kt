@@ -1070,6 +1070,10 @@ private fun AuthenticatedCadenceShell(
       onSyncNow = { overrideUrl ->
         desktopSyncCoordinator.syncWithDesktopNow(overridePeerUrl = overrideUrl, quiet = false)
       },
+      onTestConnection = { overrideUrl ->
+        desktopSyncCoordinator.runConnectionDiagnostics(overridePeerUrl = overrideUrl)
+      },
+      onClearActivityLog = desktopSyncCoordinator::clearActivityLog,
       onDismiss = { showDesktopSyncSheet = false },
     )
   }
@@ -1177,6 +1181,9 @@ private fun DestinationContent(
           onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
           onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
           onAddSubtask = plannerViewModel::addSubtask,
+          onMoveSubtask = plannerViewModel::reorderSubtasks,
+          onUpdateSubtaskReminder = plannerViewModel::updateSubtaskReminder,
+          onRequestNotificationPermission = onRequestNotificationPermission,
           onAddToTimeBlock = onAddToTimeBlock,
           onTaskClick = onEditTask,
           onNavigateToTasksWithPriority = { priority ->
@@ -1239,6 +1246,9 @@ private fun DestinationContent(
           onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
           onAddSubtask = plannerViewModel::addSubtask,
           onDeleteSubtask = plannerViewModel::deleteSubtask,
+          onMoveSubtask = plannerViewModel::reorderSubtasks,
+          onUpdateSubtaskReminder = plannerViewModel::updateSubtaskReminder,
+          onRequestNotificationPermission = onRequestNotificationPermission,
           onAddToTimeBlock = onAddToTimeBlock,
           onDeleteTask = plannerViewModel::deleteTask,
           onNewTaskClick = { onNewTaskAt(null) },
@@ -1262,6 +1272,11 @@ private fun DestinationContent(
           hasPendingWrites = hasPendingWrites,
           isGuest = isGuest,
           onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
+          onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
+          onAddSubtask = plannerViewModel::addSubtask,
+          onMoveSubtask = plannerViewModel::reorderSubtasks,
+          onUpdateSubtaskReminder = plannerViewModel::updateSubtaskReminder,
+          onRequestNotificationPermission = onRequestNotificationPermission,
           onEditTask = onEditTask,
           onDeleteTask = plannerViewModel::deleteTask,
           onNewTaskAt = { dueMillis -> onNewTaskAt(dueMillis) },

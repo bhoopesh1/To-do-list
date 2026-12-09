@@ -36,15 +36,19 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -82,6 +86,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
@@ -90,7 +95,9 @@ import com.example.ui.components.CategoryBadge
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
 import com.example.ui.components.PriorityBadge
+import com.example.ui.components.SubtaskReminderPickerDialog
 import com.example.ui.components.SyncStatusPill
+import com.example.ui.components.TaskSubtaskProgressRow
 import com.example.viewmodel.TaskMetricsCalculator
 
 @Composable
@@ -121,6 +128,9 @@ fun TasksScreen(
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
   onAddSubtask: ((TaskItem, String) -> Unit)? = null,
   onDeleteSubtask: ((TaskItem, String) -> Unit)? = null,
+  onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
+  onUpdateSubtaskReminder: ((TaskItem, String, Long?, Boolean) -> Unit)? = null,
+  onRequestNotificationPermission: (() -> Unit)? = null,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onDeleteTask: (TaskItem) -> Unit,
   onNewTaskClick: () -> Unit,
@@ -131,6 +141,7 @@ fun TasksScreen(
     val haptic = LocalHapticFeedback.current
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+    var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
     val hasSecondaryFilter = selectedPriority != null || selectedCategory != null
     val showSearchBar = searchExpanded || searchQuery.isNotBlank()
     val showSecondaryFilters = filtersExpanded || hasSecondaryFilter
@@ -406,6 +417,10 @@ fun TasksScreen(
                     onToggleComplete = { onToggleTaskComplete(task) },
                     onToggleSubtask = onToggleSubtask?.let { cb -> { subtaskId -> cb(task, subtaskId) } },
                     onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
+                    onMoveSubtask = onMoveSubtask?.let { cb -> { from, to -> cb(task, from, to) } },
+                    onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
+                      { sub -> reminderDialogTarget = task to sub }
+                    },
                     onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(task) } },
                     onClick = {
                       if (isExpandedListDetail) {
@@ -465,6 +480,10 @@ fun TasksScreen(
               onToggleSubtask = onToggleSubtask?.let { cb -> { subId -> cb(selectedTask, subId) } },
               onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(selectedTask, title) } },
               onDeleteSubtask = onDeleteSubtask?.let { cb -> { subId -> cb(selectedTask, subId) } },
+              onMoveSubtask = onMoveSubtask?.let { cb -> { from, to -> cb(selectedTask, from, to) } },
+              onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
+                { sub -> reminderDialogTarget = selectedTask to sub }
+              },
               onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(selectedTask) } },
               onEdit = { onEditTask(selectedTask) },
               onDelete = { onDeleteTask(selectedTask) },
@@ -473,6 +492,18 @@ fun TasksScreen(
           }
         }
       }
+    }
+
+    reminderDialogTarget?.let { (targetTask, targetSubtask) ->
+      SubtaskReminderPickerDialog(
+        subtask = targetSubtask,
+        onConfirm = { dueMillis, enabled ->
+          onUpdateSubtaskReminder?.invoke(targetTask, targetSubtask.id, dueMillis, enabled)
+          reminderDialogTarget = null
+        },
+        onRequestNotificationPermission = { onRequestNotificationPermission?.invoke() },
+        onDismiss = { reminderDialogTarget = null },
+      )
     }
   }
 }
@@ -485,6 +516,8 @@ private fun TaskDetailPane(
   onToggleSubtask: ((String) -> Unit)? = null,
   onAddSubtask: ((String) -> Unit)? = null,
   onDeleteSubtask: ((String) -> Unit)? = null,
+  onMoveSubtask: ((Int, Int) -> Unit)? = null,
+  onEditSubtaskReminder: ((SubtaskItem) -> Unit)? = null,
   onAddToTimeBlock: (() -> Unit)? = null,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
@@ -493,6 +526,8 @@ private fun TaskDetailPane(
   val dueLabel = remember(task.dueAtMillis) { TaskMetricsCalculator.formatDueLabel(task.dueAtMillis) }
   val isOverdue = remember(task.completed, task.dueAtMillis) { TaskMetricsCalculator.isOverdue(task) }
   var detailSubtaskDraft by remember(task.id) { mutableStateOf("") }
+  var detailReorderMode by rememberSaveable(task.id) { mutableStateOf(false) }
+  val haptic = LocalHapticFeedback.current
 
   Column(
     modifier = Modifier
@@ -628,14 +663,55 @@ private fun TaskDetailPane(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      if (task.hasSubtasks) {
-        Text(
-          text = "${task.completedSubtaskCount}/${task.subtasks.size} done",
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.primary,
-        )
+      if (task.subtasks.size > 1 && onMoveSubtask != null) {
+        Surface(
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            detailReorderMode = !detailReorderMode
+          },
+          color = if (detailReorderMode) {
+            MaterialTheme.colorScheme.primaryContainer
+          } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+          },
+          contentColor = if (detailReorderMode) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+          },
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier.testTag("detail_subtasks_reorder_toggle_${task.id}"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.SwapVert,
+              contentDescription = null,
+              modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = if (detailReorderMode) "Done" else "Reorder",
+              style = MaterialTheme.typography.labelSmall,
+            )
+          }
+        }
       }
     }
+
+    if (task.hasSubtasks) {
+      Spacer(modifier = Modifier.height(8.dp))
+      TaskSubtaskProgressRow(
+        completedCount = task.completedSubtaskCount,
+        totalCount = task.subtasks.size,
+        progress = task.subtaskProgress,
+        percent = task.subtaskProgressPercent,
+        taskId = "detail_${task.id}",
+      )
+    }
+
     Spacer(modifier = Modifier.height(8.dp))
 
     Card(
@@ -646,6 +722,15 @@ private fun TaskDetailPane(
     ) {
       Column(modifier = Modifier.padding(12.dp)) {
         task.subtasks.forEachIndexed { idx, sub ->
+          val subDueLabel = remember(sub.dueAtMillis) {
+            TaskMetricsCalculator.formatDueLabel(sub.dueAtMillis)
+          }
+          val subHasReminder = sub.reminderEnabled && sub.dueAtMillis != null && !sub.completed
+          val subOverdue = sub.dueAtMillis != null &&
+            sub.dueAtMillis < System.currentTimeMillis() &&
+            !sub.completed &&
+            !task.completed
+
           Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
@@ -681,27 +766,119 @@ private fun TaskDetailPane(
                 }
               }
             }
-            Text(
-              text = sub.title,
-              style = MaterialTheme.typography.bodyMedium.copy(
-                textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
-              ),
-              color = if (sub.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
-            if (onDeleteSubtask != null) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = sub.title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                  textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
+                ),
+                color = if (sub.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+              if (subDueLabel != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Icon(
+                    imageVector = if (subHasReminder) {
+                      Icons.Outlined.NotificationsActive
+                    } else {
+                      Icons.Outlined.Schedule
+                    },
+                    contentDescription = null,
+                    tint = when {
+                      subOverdue -> MaterialTheme.colorScheme.error
+                      subHasReminder -> MaterialTheme.colorScheme.primary
+                      else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(12.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text(
+                    text = subDueLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                      subOverdue -> MaterialTheme.colorScheme.error
+                      subHasReminder -> MaterialTheme.colorScheme.primary
+                      else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                  )
+                }
+              }
+            }
+            if (detailReorderMode && onMoveSubtask != null && task.subtasks.size > 1) {
               IconButton(
-                onClick = { onDeleteSubtask(sub.id) },
-                modifier = Modifier.minimumInteractiveComponentSize(),
+                enabled = idx > 0,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onMoveSubtask(idx, idx - 1)
+                },
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("detail_subtask_up_${sub.id}"),
               ) {
                 Icon(
-                  imageVector = Icons.Outlined.Close,
-                  contentDescription = "Remove subtask ${sub.title}",
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  imageVector = Icons.Rounded.ArrowUpward,
+                  contentDescription = "Move ${sub.title} up",
                   modifier = Modifier.size(16.dp),
                 )
+              }
+              IconButton(
+                enabled = idx < task.subtasks.lastIndex,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onMoveSubtask(idx, idx + 1)
+                },
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("detail_subtask_down_${sub.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.ArrowDownward,
+                  contentDescription = "Move ${sub.title} down",
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            } else {
+              if (onEditSubtaskReminder != null) {
+                IconButton(
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onEditSubtaskReminder(sub)
+                  },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("detail_subtask_reminder_${sub.id}"),
+                ) {
+                  Icon(
+                    imageVector = if (subHasReminder) {
+                      Icons.Outlined.NotificationsActive
+                    } else {
+                      Icons.Outlined.NotificationsNone
+                    },
+                    contentDescription = "Set reminder for ${sub.title}",
+                    tint = if (subHasReminder) {
+                      MaterialTheme.colorScheme.primary
+                    } else {
+                      MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+              if (onDeleteSubtask != null) {
+                IconButton(
+                  onClick = { onDeleteSubtask(sub.id) },
+                  modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Remove subtask ${sub.title}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
               }
             }
           }

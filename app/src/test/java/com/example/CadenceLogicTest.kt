@@ -559,4 +559,153 @@ class CadenceLogicTest {
     assertTrue(spec.contains("POST http://192.168.137.48:8765/api/v1/sync"))
     assertTrue(spec.contains("http://192.168.137.1:8765"))
   }
+
+  @Test
+  fun taskItem_subtaskProgressAndReorderingWorkCorrectly() {
+    val emptyTask = TaskItem(id = "t-empty", title = "No subtasks")
+    assertTrue(!emptyTask.hasSubtasks)
+    assertEquals(0f, emptyTask.subtaskProgress, 0.0001f)
+    assertEquals(0, emptyTask.subtaskProgressPercent)
+
+    val s1 = com.example.data.model.SubtaskItem(
+      id = "s1",
+      title = "First",
+      completed = true,
+      dueAtMillis = 1_800_000_000_000L,
+      reminderEnabled = true,
+    )
+    val s2 = com.example.data.model.SubtaskItem(
+      id = "s2",
+      title = "Second",
+      completed = false,
+      dueAtMillis = 1_800_003_600_000L,
+      reminderEnabled = false,
+    )
+    val s3 = com.example.data.model.SubtaskItem(
+      id = "s3",
+      title = "Third",
+      completed = false,
+    )
+
+    val oneDone = TaskItem(id = "t-sub", title = "Checklist", subtasks = listOf(s1, s2, s3))
+    assertTrue(oneDone.hasSubtasks)
+    assertEquals(33, oneDone.subtaskProgressPercent)
+
+    val twoDone = oneDone.copy(subtasks = listOf(s1, s2.copy(completed = true), s3))
+    assertEquals(67, twoDone.subtaskProgressPercent)
+
+    val allDone = oneDone.copy(subtasks = listOf(s1, s2.copy(completed = true), s3.copy(completed = true)))
+    assertEquals(100, allDone.subtaskProgressPercent)
+
+    val movedFirstToEnd = TaskItem.reorderSubtask(oneDone.subtasks, fromIndex = 0, toIndex = 2)
+    assertEquals(listOf("s2", "s3", "s1"), movedFirstToEnd.map { it.id })
+    assertEquals(1_800_000_000_000L, movedFirstToEnd.last().dueAtMillis)
+    assertTrue(movedFirstToEnd.last().reminderEnabled)
+
+    val movedBackUp = TaskItem.reorderSubtask(movedFirstToEnd, fromIndex = 2, toIndex = 1)
+    assertEquals(listOf("s2", "s1", "s3"), movedBackUp.map { it.id })
+
+    assertEquals(oneDone.subtasks, TaskItem.reorderSubtask(oneDone.subtasks, fromIndex = -1, toIndex = 1))
+    assertEquals(oneDone.subtasks, TaskItem.reorderSubtask(oneDone.subtasks, fromIndex = 1, toIndex = 5))
+    assertEquals(oneDone.subtasks, TaskItem.reorderSubtask(oneDone.subtasks, fromIndex = 1, toIndex = 1))
+  }
+
+  @Test
+  fun reminderScheduler_subtaskRequestCodesNeverCollide() {
+    val taskIds = listOf("task-1", "task-2", "guest_abc_999")
+    val subIds = listOf("sub-a", "sub-b", "sub-c")
+    val seenCodes = mutableSetOf<Int>()
+
+    taskIds.forEach { taskId ->
+      val taskCode = ReminderScheduler.taskRequestCode(taskId)
+      val dailyCode = ReminderScheduler.dailyTaskRequestCode(taskId)
+      assertTrue(seenCodes.add(taskCode))
+      assertTrue(seenCodes.add(dailyCode))
+
+      subIds.forEach { subId ->
+        val subCode = ReminderScheduler.subtaskRequestCode(taskId, subId)
+        assertNotEquals(taskCode, subCode)
+        assertNotEquals(dailyCode, subCode)
+        assertEquals(0x20000000, subCode and 0x60000000)
+        assertTrue(seenCodes.add(subCode))
+      }
+    }
+  }
+
+  @Test
+  fun syncDiagnosticClassifier_classifiesNetworkAndHttpFailuresWithActionableHints() {
+    val refused = com.example.sync.SyncDiagnosticClassifier.classifyFailure(
+      throwable = java.net.ConnectException("Connection refused"),
+      statusCode = null,
+      targetHost = "192.168.137.1",
+      targetPort = 8765,
+    )
+    assertTrue(refused.first.contains("Connection refused"))
+    assertTrue(refused.second.contains("0.0.0.0:8765"))
+
+    val timeout = com.example.sync.SyncDiagnosticClassifier.classifyFailure(
+      throwable = java.net.SocketTimeoutException("connect timed out"),
+      statusCode = null,
+      targetHost = "192.168.137.1",
+      targetPort = 8765,
+    )
+    assertTrue(timeout.first.contains("timed out"))
+    assertTrue(timeout.second.contains("Windows Defender Firewall"))
+
+    val unknownHost = com.example.sync.SyncDiagnosticClassifier.classifyFailure(
+      throwable = java.net.UnknownHostException("desktop.local"),
+      statusCode = null,
+      targetHost = "desktop.local",
+      targetPort = 8765,
+    )
+    assertTrue(unknownHost.first.contains("Cannot resolve host"))
+    assertTrue(unknownHost.second.contains("192.168.137.1"))
+
+    val auth401 = com.example.sync.SyncDiagnosticClassifier.classifyFailure(
+      throwable = null,
+      statusCode = 401,
+      targetHost = "192.168.137.1",
+      targetPort = 8765,
+    )
+    assertTrue(auth401.first.contains("HTTP 401"))
+    assertTrue(auth401.second.contains("Bearer"))
+
+    val notFound404 = com.example.sync.SyncDiagnosticClassifier.classifyFailure(
+      throwable = null,
+      statusCode = 404,
+      targetHost = "192.168.137.1",
+      targetPort = 8765,
+    )
+    assertTrue(notFound404.first.contains("HTTP 404"))
+    assertTrue(notFound404.second.contains("/api/v1/health"))
+
+    val badJson400 = com.example.sync.SyncDiagnosticClassifier.classifyFailure(
+      throwable = null,
+      statusCode = 400,
+      targetHost = "192.168.137.1",
+      targetPort = 8765,
+    )
+    assertTrue(badJson400.first.contains("HTTP 400"))
+    assertTrue(badJson400.second.contains("timeBlocks"))
+
+    val server500 = com.example.sync.SyncDiagnosticClassifier.classifyFailure(
+      throwable = com.example.sync.SyncExchangeException(500, "boom"),
+      statusCode = null,
+      targetHost = "192.168.137.1",
+      targetPort = 8765,
+    )
+    assertTrue(server500.first.contains("HTTP 500"))
+
+    val fwCmd = com.example.sync.SyncDiagnosticClassifier.firewallRuleCommand(8765)
+    assertEquals(
+      "netsh advfirewall firewall add rule name=\"Cadence Sync\" dir=in action=allow protocol=TCP localport=8765",
+      fwCmd,
+    )
+
+    val defaultState = com.example.sync.DesktopSyncUiState()
+    assertEquals(null, defaultState.serverBindError)
+    assertEquals(false, defaultState.isRunningDiagnostics)
+    assertTrue(defaultState.diagnosticSteps.isEmpty())
+    assertTrue(defaultState.activityLog.isEmpty())
+  }
 }

@@ -112,6 +112,36 @@ class TaskNotificationReceiver : BroadcastReceiver() {
           pendingResult.finish()
         }
       }
+      return
+    }
+
+    if (action.startsWith(ReminderScheduler.ACTION_SUBTASK_REMINDER)) {
+      val taskId = intent.getStringExtra(ReminderScheduler.EXTRA_TASK_ID) ?: return
+      val taskTitle = intent.getStringExtra(ReminderScheduler.EXTRA_TASK_TITLE) ?: "Task"
+      val subtaskId = intent.getStringExtra(ReminderScheduler.EXTRA_SUBTASK_ID) ?: return
+      val subtaskTitle = intent.getStringExtra(ReminderScheduler.EXTRA_SUBTASK_TITLE) ?: "Subtask Reminder"
+      val category = intent.getStringExtra(ReminderScheduler.EXTRA_TASK_CATEGORY) ?: "Task"
+      val priority = intent.getStringExtra(ReminderScheduler.EXTRA_TASK_PRIORITY) ?: "Medium"
+
+      val pendingResult = goAsync()
+      CoroutineScope(Dispatchers.IO).launch {
+        try {
+          val prefs = PreferencesRepository(context).getCurrentPreferences()
+          if (prefs.taskRemindersEnabled) {
+            NotificationHelper.showSubtaskReminder(
+              context = context,
+              taskId = taskId,
+              taskTitle = taskTitle,
+              subtaskId = subtaskId,
+              subtaskTitle = subtaskTitle,
+              category = category,
+              priorityLabel = priority,
+            )
+          }
+        } finally {
+          pendingResult.finish()
+        }
+      }
     }
   }
 }

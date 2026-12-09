@@ -20,10 +20,13 @@ class LanSyncServer(
   private val tokenProvider: () -> String,
   private val onGetSnapshot: suspend () -> SyncPayloadDto,
   private val onSyncExchange: suspend (SyncPayloadDto) -> SyncPayloadDto,
+  private val onActivityEvent: (SyncActivityEntry) -> Unit = {},
 ) {
   private var serverSocket: ServerSocket? = null
   private var acceptJob: Job? = null
   @Volatile private var boundPort: Int = 0
+  @Volatile var lastBindError: String? = null
+    private set
 
   val isRunning: Boolean
     get() = acceptJob?.isActive == true && serverSocket?.isClosed == false
@@ -42,6 +45,7 @@ class LanSyncServer(
       }
       serverSocket = server
       boundPort = server.localPort
+      lastBindError = null
       acceptJob = scope.launch(Dispatchers.IO) {
         while (isActive && !server.isClosed) {
           val client = try {
@@ -57,6 +61,7 @@ class LanSyncServer(
       }
     } catch (e: Exception) {
       Log.w(TAG, "Failed to bind LAN sync server on port $port", e)
+      lastBindError = e.localizedMessage ?: "Port $port could not be opened."
       stop()
     }
   }
@@ -75,6 +80,7 @@ class LanSyncServer(
   private suspend fun handleClient(socket: Socket) {
     socket.use { sock ->
       sock.soTimeout = SOCKET_TIMEOUT_MS
+      val peerIp = (sock.remoteSocketAddress as? InetSocketAddress)?.address?.hostAddress ?: "PC"
       val input = BufferedInputStream(sock.getInputStream())
       val output = sock.getOutputStream()
 
@@ -83,10 +89,12 @@ class LanSyncServer(
         when (request.statusError) {
           413 -> {
             writeJsonResponse(output, 413, "Payload Too Large", """{"error":"Payload too large"}""")
+            emitIncoming(request.method.ifBlank { "HTTP" }, request.path.ifBlank { "/" }, peerIp, 413, "Rejected: payload exceeded 2 MB limit", false)
             return
           }
           400 -> {
             writeJsonResponse(output, 400, "Bad Request", """{"error":"Malformed HTTP request"}""")
+            emitIncoming(request.method.ifBlank { "HTTP" }, request.path.ifBlank { "/" }, peerIp, 400, "Rejected: malformed HTTP request", false)
             return
           }
         }
@@ -101,12 +109,14 @@ class LanSyncServer(
             put("port", boundPort)
           }.toString()
           writeJsonResponse(output, 200, "OK", body)
+          emitIncoming("GET", path, peerIp, 200, "Desktop checked health", true)
           return
         }
 
         val expectedToken = tokenProvider().trim()
         if (expectedToken.isEmpty() || !isAuthorized(request.headers, expectedToken)) {
           writeJsonResponse(output, 401, "Unauthorized", """{"error":"Invalid or missing pairing token"}""")
+          emitIncoming(request.method, path, peerIp, 401, "Rejected: Bearer pairing key mismatch", false)
           return
         }
 
@@ -115,34 +125,68 @@ class LanSyncServer(
             val snapshot = onGetSnapshot()
             val body = SyncProtocolCodec.encodeSyncPayload(snapshot)
             writeJsonResponse(output, 200, "OK", body)
+            emitIncoming("GET", path, peerIp, 200, "Desktop pulled ${snapshot.tasks.size}T/${snapshot.timeBlocks.size}B/${snapshot.journalEntries.size}J", true)
           }
           request.method == "POST" && path == "/api/v1/sync" -> {
             val decoded = SyncProtocolCodec.decodeSyncPayload(request.body)
             val incoming = decoded.getOrElse { err ->
+              val msg = err.localizedMessage ?: "Invalid sync JSON payload"
               val errorJson = JSONObject().apply {
-                put("error", err.localizedMessage ?: "Invalid sync JSON payload")
+                put("error", msg)
               }.toString()
               writeJsonResponse(output, 400, "Bad Request", errorJson)
+              emitIncoming("POST", path, peerIp, 400, "Rejected invalid JSON: $msg", false)
               return
             }
             val merged = onSyncExchange(incoming)
             val responseBody = SyncProtocolCodec.encodeSyncPayload(merged)
             writeJsonResponse(output, 200, "OK", responseBody)
+            emitIncoming(
+              "POST",
+              path,
+              peerIp,
+              200,
+              "Synced with desktop (${merged.tasks.size}T · ${merged.timeBlocks.size}B · ${merged.journalEntries.size}J)",
+              true,
+            )
           }
           else -> {
             writeJsonResponse(output, 404, "Not Found", """{"error":"Unknown endpoint"}""")
+            emitIncoming(request.method, path, peerIp, 404, "Unknown route $path", false)
           }
         }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
         Log.w(TAG, "Error handling LAN sync connection", e)
+        emitIncoming("HTTP", "/api/v1/sync", peerIp, 500, "Server error: ${e.localizedMessage ?: "sync failed"}", false)
         try {
           writeJsonResponse(output, 500, "Internal Server Error", """{"error":"Sync failed"}""")
         } catch (_: Exception) {
         }
       }
     }
+  }
+
+  private fun emitIncoming(
+    method: String,
+    path: String,
+    peerIp: String,
+    statusCode: Int,
+    summary: String,
+    isSuccess: Boolean,
+  ) {
+    onActivityEvent(
+      SyncActivityEntry(
+        timestampMillis = System.currentTimeMillis(),
+        direction = SyncActivityDirection.INCOMING,
+        endpoint = "$method $path",
+        peerAddress = peerIp,
+        statusCode = statusCode,
+        summary = summary,
+        isSuccess = isSuccess,
+      )
+    )
   }
 
   private fun isAuthorized(headers: Map<String, String>, expectedToken: String): Boolean {

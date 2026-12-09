@@ -202,11 +202,16 @@ private class SharedGuestTaskStore(private val storageFile: File) {
                 val subObj = subtasksJson.optJSONObject(j) ?: continue
                 val subTitle = subObj.optString("title").trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
                 if (subTitle.isNotEmpty()) {
+                  val subDue = if (subObj.has("dueAtMillis") && !subObj.isNull("dueAtMillis")) {
+                    subObj.optLong("dueAtMillis", -1L).takeIf { it >= 0L }
+                  } else null
                   add(
                     SubtaskItem(
                       id = subObj.optString("id").ifBlank { UUID.randomUUID().toString().take(24) },
                       title = subTitle,
                       completed = subObj.optBoolean("completed", false),
+                      dueAtMillis = subDue,
+                      reminderEnabled = subObj.optBoolean("reminderEnabled", false) && subDue != null,
                     )
                   )
                 }
@@ -271,6 +276,8 @@ private class SharedGuestTaskStore(private val storageFile: File) {
                 put("id", sub.id)
                 put("title", sub.title)
                 put("completed", sub.completed)
+                if (sub.dueAtMillis != null) put("dueAtMillis", sub.dueAtMillis)
+                put("reminderEnabled", sub.reminderEnabled)
               }
             )
           }
@@ -322,10 +329,13 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
       val cleanId = item.id.trim().take(SubtaskItem.MAX_ID_LENGTH).ifEmpty {
         UUID.randomUUID().toString().take(24)
       }
+      val safeDue = item.dueAtMillis?.takeIf { it >= 0L }
       SubtaskItem(
         id = cleanId,
         title = cleanTitle,
         completed = item.completed,
+        dueAtMillis = safeDue,
+        reminderEnabled = item.reminderEnabled && safeDue != null,
       )
     }.take(TaskItem.MAX_SUBTASKS)
   }

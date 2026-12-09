@@ -4,26 +4,91 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.SocketFactory
 import javax.net.ssl.SSLSocketFactory
+
+data class HttpProbeResult(
+  val statusCode: Int,
+  val body: String,
+  val latencyMs: Long,
+)
+
+class SyncExchangeException(
+  val statusCode: Int?,
+  message: String,
+  cause: Throwable? = null,
+) : Exception(message, cause)
 
 class LanSyncClient {
 
-  suspend fun checkHealth(rawPeerUrl: String): Result<String> = withContext(Dispatchers.IO) {
+  suspend fun probeTcpPort(
+    rawPeerUrl: String,
+    socketFactory: SocketFactory? = null,
+  ): Result<Long> = withContext(Dispatchers.IO) {
     runCatching {
       val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
+      val startedAt = System.nanoTime()
+      val socket = createClientSocket(endpoint.scheme, socketFactory)
+      socket.use { sock ->
+        sock.connect(InetSocketAddress(endpoint.host, endpoint.port), CONNECT_TIMEOUT_MS)
+      }
+      ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L)
+    }
+  }
+
+  suspend fun checkHealth(
+    rawPeerUrl: String,
+    pairingToken: String? = null,
+    socketFactory: SocketFactory? = null,
+  ): Result<HttpProbeResult> = withContext(Dispatchers.IO) {
+    runCatching {
+      val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
+      val startedAt = System.nanoTime()
       val response = executeHttpRequest(
         endpoint = endpoint,
         method = "GET",
         path = "/api/v1/health",
-        token = null,
+        token = pairingToken?.trim()?.takeIf { it.isNotEmpty() },
         body = null,
+        socketFactory = socketFactory,
       )
-      require(response.statusCode in 200..299) {
-        "Desktop responded with HTTP ${response.statusCode}"
-      }
-      response.body
+      val latencyMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L)
+      HttpProbeResult(
+        statusCode = response.statusCode,
+        body = response.body,
+        latencyMs = latencyMs,
+      )
+    }
+  }
+
+  suspend fun probeSnapshotAuth(
+    rawPeerUrl: String,
+    pairingToken: String,
+    socketFactory: SocketFactory? = null,
+  ): Result<HttpProbeResult> = withContext(Dispatchers.IO) {
+    runCatching {
+      val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
+      require(pairingToken.isNotBlank()) { "Pairing key is missing." }
+      val startedAt = System.nanoTime()
+      val response = executeHttpRequest(
+        endpoint = endpoint,
+        method = "GET",
+        path = "/api/v1/snapshot",
+        token = pairingToken.trim(),
+        body = null,
+        socketFactory = socketFactory,
+      )
+      val latencyMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L)
+      HttpProbeResult(
+        statusCode = response.statusCode,
+        body = response.body,
+        latencyMs = latencyMs,
+      )
     }
   }
 
@@ -31,6 +96,7 @@ class LanSyncClient {
     rawPeerUrl: String,
     pairingToken: String,
     outgoingPayload: SyncPayloadDto,
+    socketFactory: SocketFactory? = null,
   ): Result<SyncPayloadDto> = withContext(Dispatchers.IO) {
     runCatching {
       val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
@@ -42,13 +108,34 @@ class LanSyncClient {
         path = "/api/v1/sync",
         token = pairingToken.trim(),
         body = encodedBody,
+        socketFactory = socketFactory,
       )
       when (response.statusCode) {
         in 200..299 -> Unit
-        401 -> error("Pairing key rejected by desktop app (HTTP 401).")
-        else -> error("Desktop sync error (HTTP ${response.statusCode}).")
+        401 -> throw SyncExchangeException(
+          statusCode = 401,
+          message = "Pairing key rejected by desktop app (HTTP 401).",
+        )
+        400 -> throw SyncExchangeException(
+          statusCode = 400,
+          message = "Desktop app rejected sync payload (HTTP 400).",
+        )
+        404 -> throw SyncExchangeException(
+          statusCode = 404,
+          message = "POST /api/v1/sync not found on desktop app (HTTP 404).",
+        )
+        else -> throw SyncExchangeException(
+          statusCode = response.statusCode,
+          message = "Desktop sync error (HTTP ${response.statusCode}).",
+        )
       }
-      SyncProtocolCodec.decodeSyncPayload(response.body).getOrThrow()
+      SyncProtocolCodec.decodeSyncPayload(response.body).getOrElse { err ->
+        throw SyncExchangeException(
+          statusCode = response.statusCode,
+          message = "Invalid JSON response from desktop app: ${err.localizedMessage ?: "decode failed"}",
+          cause = err,
+        )
+      }
     }
   }
 
@@ -57,18 +144,28 @@ class LanSyncClient {
     val body: String,
   )
 
+  private fun createClientSocket(scheme: String, socketFactory: SocketFactory?): Socket {
+    if (scheme == "https") {
+      return SSLSocketFactory.getDefault().createSocket()
+    }
+    if (socketFactory != null) {
+      try {
+        return socketFactory.createSocket()
+      } catch (_: Exception) {
+      }
+    }
+    return Socket()
+  }
+
   private fun executeHttpRequest(
     endpoint: ValidatedPeerEndpoint,
     method: String,
     path: String,
     token: String?,
     body: String?,
+    socketFactory: SocketFactory? = null,
   ): HttpResponseFrame {
-    val socket = if (endpoint.scheme == "https") {
-      SSLSocketFactory.getDefault().createSocket()
-    } else {
-      Socket()
-    }
+    val socket = createClientSocket(endpoint.scheme, socketFactory)
 
     return socket.use { sock ->
       sock.connect(InetSocketAddress(endpoint.host, endpoint.port), CONNECT_TIMEOUT_MS)
@@ -215,4 +312,54 @@ class LanSyncClient {
     private const val MAX_HEADER_BYTES = 16 * 1024
     private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
   }
+}
+
+object SyncDiagnosticClassifier {
+  fun classifyFailure(
+    throwable: Throwable?,
+    statusCode: Int?,
+    targetHost: String,
+    targetPort: Int,
+  ): Pair<String, String> {
+    val effectiveCode = statusCode ?: (throwable as? SyncExchangeException)?.statusCode
+    val msg = throwable?.message.orEmpty().lowercase()
+
+    return when {
+      effectiveCode == 401 || effectiveCode == 403 -> {
+        "Pairing key rejected (HTTP $effectiveCode)" to
+          "Confirm your Windows 11 app sends the exact Pairing key in 'Authorization: Bearer <key>' or 'X-Cadence-Token'."
+      }
+      effectiveCode == 404 -> {
+        "Sync route not found on desktop (HTTP 404)" to
+          "Your PC server is reachable on port $targetPort, so Wi-Fi & Firewall are working! Check that your desktop app handles GET /api/v1/health and POST /api/v1/sync."
+      }
+      effectiveCode == 400 -> {
+        "Desktop rejected sync JSON (HTTP 400)" to
+          "Open 'Windows 11 App API Spec' below and verify your desktop app accepts tasks, timeBlocks, journalEntries, and deleted*Ids."
+      }
+      effectiveCode != null && effectiveCode >= 500 -> {
+        "Desktop server error (HTTP $effectiveCode)" to
+          "Your Windows 11 app received the sync request but returned HTTP $effectiveCode. Check your desktop app console/logs."
+      }
+      throwable is ConnectException || msg.contains("econnrefused") || msg.contains("refused") -> {
+        "Connection refused at $targetHost:$targetPort" to
+          "The Windows PC answered, but nothing accepted connections on port $targetPort. Start your desktop sync server bound to 0.0.0.0:$targetPort (not just 127.0.0.1), or switch to having your PC app call the Phone sync URL above."
+      }
+      throwable is SocketTimeoutException || msg.contains("timed out") || msg.contains("timeout") -> {
+        "Connection timed out reaching $targetHost:$targetPort" to
+          "Windows Defender Firewall is likely blocking inbound port $targetPort on the hotspot network. Allow TCP port $targetPort in Windows Firewall, or have your PC app connect to Cadence's Phone sync URL directly."
+      }
+      throwable is UnknownHostException || msg.contains("unresolved") -> {
+        "Cannot resolve host '$targetHost'" to
+          "Use the numeric hotspot gateway IP (usually 192.168.137.1) instead of a hostname."
+      }
+      else -> {
+        (throwable?.localizedMessage ?: "Could not reach desktop app") to
+          "Verify both devices are on the Windows Mobile Hotspot, your desktop server is listening on port $targetPort, and the Pairing key matches."
+      }
+    }
+  }
+
+  fun firewallRuleCommand(port: Int): String =
+    "netsh advfirewall firewall add rule name=\"Cadence Sync\" dir=in action=allow protocol=TCP localport=$port"
 }

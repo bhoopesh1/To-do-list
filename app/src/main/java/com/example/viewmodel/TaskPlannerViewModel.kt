@@ -67,8 +67,8 @@ class ReminderSyncBridge(
     )
   }
 
-  fun cancelTaskReminder(taskId: String) {
-    ReminderScheduler.cancelTaskReminder(appContext, taskId)
+  fun cancelTaskReminder(taskId: String, subtaskIds: List<String> = emptyList()) {
+    ReminderScheduler.cancelTaskReminder(appContext, taskId, subtaskIds)
   }
 }
 
@@ -463,10 +463,53 @@ class TaskPlannerViewModel(
     }
   }
 
+  fun reorderSubtasks(task: TaskItem, fromIndex: Int, toIndex: Int) {
+    val reordered = TaskItem.reorderSubtask(task.subtasks, fromIndex, toIndex)
+    if (reordered == task.subtasks) return
+    viewModelScope.launch {
+      dataSource.updateTaskSubtasks(task.id, reordered)
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not reorder subtasks."))
+        }
+    }
+  }
+
+  fun moveSubtask(task: TaskItem, subtaskId: String, delta: Int) {
+    val idx = task.subtasks.indexOfFirst { it.id == subtaskId }
+    if (idx < 0) return
+    val target = (idx + delta).coerceIn(0, task.subtasks.lastIndex)
+    reorderSubtasks(task, idx, target)
+  }
+
+  fun updateSubtaskReminder(
+    task: TaskItem,
+    subtaskId: String,
+    dueAtMillis: Long?,
+    reminderEnabled: Boolean,
+  ) {
+    val safeDue = dueAtMillis?.takeIf { it >= 0L }
+    val updated = task.subtasks.map { sub ->
+      if (sub.id == subtaskId) {
+        sub.copy(
+          dueAtMillis = safeDue,
+          reminderEnabled = reminderEnabled && safeDue != null,
+        )
+      } else {
+        sub
+      }
+    }
+    viewModelScope.launch {
+      dataSource.updateTaskSubtasks(task.id, updated)
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update subtask reminder."))
+        }
+    }
+  }
+
   fun toggleTaskCompleted(task: TaskItem) {
     val nextCompleted = !task.completed
     if (nextCompleted) {
-      reminderSyncBridge.cancelTaskReminder(task.id)
+      reminderSyncBridge.cancelTaskReminder(task.id, task.subtasks.map { it.id })
     }
     viewModelScope.launch {
       dataSource.toggleTaskCompletion(task.id, nextCompleted)
@@ -477,7 +520,7 @@ class TaskPlannerViewModel(
   }
 
   fun deleteTask(task: TaskItem) {
-    reminderSyncBridge.cancelTaskReminder(task.id)
+    reminderSyncBridge.cancelTaskReminder(task.id, task.subtasks.map { it.id })
     if (_selectedTaskId.value == task.id) {
       _selectedTaskId.value = null
     }

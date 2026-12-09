@@ -15,6 +15,7 @@ import kotlin.random.Random
 object ReminderScheduler {
   const val ACTION_TASK_REMINDER = "com.example.cadence.ACTION_TASK_REMINDER"
   const val ACTION_DAILY_TASK_REMINDER = "com.example.cadence.ACTION_DAILY_TASK_REMINDER"
+  const val ACTION_SUBTASK_REMINDER = "com.example.cadence.ACTION_SUBTASK_REMINDER"
   const val ACTION_MORNING_DIGEST = "com.example.cadence.ACTION_MORNING_DIGEST"
   const val ACTION_INTERVAL_REMINDER = "com.example.cadence.ACTION_INTERVAL_REMINDER"
   const val EXTRA_TASK_ID = "task_id"
@@ -25,6 +26,8 @@ object ReminderScheduler {
   const val EXTRA_DAILY_HOUR = "daily_hour"
   const val EXTRA_DAILY_MINUTE = "daily_minute"
   const val EXTRA_IS_DAILY_REMINDER = "is_daily_reminder"
+  const val EXTRA_SUBTASK_ID = "subtask_id"
+  const val EXTRA_SUBTASK_TITLE = "subtask_title"
 
   private const val MORNING_DIGEST_REQUEST_CODE = 42001
   private const val INTERVAL_REMINDER_REQUEST_CODE = 42002
@@ -59,19 +62,42 @@ object ReminderScheduler {
       if (anyScheduled) {
         newlyScheduledIds.add(task.id)
       }
+
+      task.subtasks.forEach { sub ->
+        val subKey = subtaskScheduleKey(task.id, sub.id)
+        val subDueAt = sub.dueAtMillis
+        if (remindersEnabled && !task.completed && !sub.completed && sub.reminderEnabled && subDueAt != null && subDueAt > now) {
+          scheduleSubtaskReminder(context, task, sub)
+          newlyScheduledIds.add(subKey)
+        } else {
+          cancelSubtaskReminder(context, task.id, sub.id)
+        }
+      }
     }
 
-    previouslyScheduledIds.forEach { oldId ->
-      if (oldId !in newlyScheduledIds) {
-        cancelTaskReminder(context, oldId)
+    previouslyScheduledIds.forEach { oldKey ->
+      if (oldKey !in newlyScheduledIds) {
+        val parsedSub = parseSubtaskScheduleKey(oldKey)
+        if (parsedSub != null) {
+          cancelSubtaskReminder(context, parsedSub.first, parsedSub.second)
+        } else {
+          cancelTaskReminder(context, oldKey)
+        }
       }
     }
 
     return newlyScheduledIds
   }
 
-  fun cancelAllTaskReminders(context: Context, taskIds: Set<String>) {
-    taskIds.forEach { id -> cancelTaskReminder(context, id) }
+  fun cancelAllTaskReminders(context: Context, scheduledKeys: Set<String>) {
+    scheduledKeys.forEach { key ->
+      val parsedSub = parseSubtaskScheduleKey(key)
+      if (parsedSub != null) {
+        cancelSubtaskReminder(context, parsedSub.first, parsedSub.second)
+      } else {
+        cancelTaskReminder(context, key)
+      }
+    }
   }
 
   fun scheduleTaskReminder(context: Context, task: TaskItem) {
@@ -150,9 +176,57 @@ object ReminderScheduler {
     scheduleAlarmSafe(alarmManager, nextTrigger, pendingIntent)
   }
 
-  fun cancelTaskReminder(context: Context, taskId: String) {
+  fun cancelTaskReminder(context: Context, taskId: String, subtaskIds: List<String> = emptyList()) {
     cancelDeadlineTaskReminder(context, taskId)
     cancelDailyTaskReminder(context, taskId)
+    subtaskIds.forEach { subId -> cancelSubtaskReminder(context, taskId, subId) }
+  }
+
+  fun scheduleSubtaskReminder(
+    context: Context,
+    task: TaskItem,
+    subtask: com.example.data.model.SubtaskItem,
+  ) {
+    val dueAt = subtask.dueAtMillis ?: return
+    if (dueAt <= System.currentTimeMillis() || task.completed || subtask.completed || !subtask.reminderEnabled) {
+      return
+    }
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val intent = Intent(context, TaskNotificationReceiver::class.java).apply {
+      action = ACTION_SUBTASK_REMINDER_KEY(task.id, subtask.id)
+      putExtra(EXTRA_TASK_ID, task.id)
+      putExtra(EXTRA_TASK_TITLE, task.title)
+      putExtra(EXTRA_TASK_CATEGORY, task.category)
+      putExtra(EXTRA_TASK_PRIORITY, task.priorityTier.label)
+      putExtra(EXTRA_DEADLINE_MILLIS, dueAt)
+      putExtra(EXTRA_SUBTASK_ID, subtask.id)
+      putExtra(EXTRA_SUBTASK_TITLE, subtask.title)
+    }
+    val pendingIntent = PendingIntent.getBroadcast(
+      context,
+      subtaskRequestCode(task.id, subtask.id),
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    scheduleAlarmSafe(alarmManager, dueAt, pendingIntent)
+  }
+
+  fun cancelSubtaskReminder(context: Context, taskId: String, subtaskId: String) {
+    if (taskId.isBlank() || subtaskId.isBlank()) return
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val intent = Intent(context, TaskNotificationReceiver::class.java).apply {
+      action = ACTION_SUBTASK_REMINDER_KEY(taskId, subtaskId)
+    }
+    val pendingIntent = PendingIntent.getBroadcast(
+      context,
+      subtaskRequestCode(taskId, subtaskId),
+      intent,
+      PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+    )
+    if (pendingIntent != null) {
+      alarmManager.cancel(pendingIntent)
+      pendingIntent.cancel()
+    }
   }
 
   private fun cancelDeadlineTaskReminder(context: Context, taskId: String) {
@@ -387,9 +461,26 @@ object ReminderScheduler {
   fun dailyTaskRequestCode(taskId: String): Int =
     0x40000000 or (taskId.hashCode() and 0x0FFFFFFF)
 
+  fun subtaskRequestCode(taskId: String, subtaskId: String): Int =
+    0x20000000 or (("$taskId::$subtaskId").hashCode() and 0x0FFFFFFF)
+
+  private fun subtaskScheduleKey(taskId: String, subtaskId: String): String =
+    "sub::$taskId::$subtaskId"
+
+  private fun parseSubtaskScheduleKey(key: String): Pair<String, String>? {
+    if (!key.startsWith("sub::")) return null
+    val rest = key.removePrefix("sub::")
+    val sep = rest.indexOf("::")
+    if (sep <= 0 || sep + 2 >= rest.length) return null
+    return rest.substring(0, sep) to rest.substring(sep + 2)
+  }
+
   private fun ACTION_TASK_REMINDERS_KEY(taskId: String): String =
     "$ACTION_TASK_REMINDER.$taskId"
 
   private fun ACTION_DAILY_TASK_REMINDERS_KEY(taskId: String): String =
     "$ACTION_DAILY_TASK_REMINDER.$taskId"
+
+  private fun ACTION_SUBTASK_REMINDER_KEY(taskId: String, subtaskId: String): String =
+    "$ACTION_SUBTASK_REMINDER.$taskId.$subtaskId"
 }

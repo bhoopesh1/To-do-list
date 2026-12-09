@@ -38,17 +38,23 @@ class WifiHotspotMonitor(context: Context) {
   private var registrationListener: NsdManager.RegistrationListener? = null
   private var discoveryListener: NsdManager.DiscoveryListener? = null
   private var multicastLock: WifiManager.MulticastLock? = null
+  @Volatile private var activeWifiNetwork: Network? = null
 
   private val wifiNetworkCallback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: Network) {
+      activeWifiNetwork = network
       refreshWifiState(network)
     }
 
     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+      activeWifiNetwork = network
       refreshWifiState(network, linkProperties)
     }
 
     override fun onLost(network: Network) {
+      if (activeWifiNetwork == network) {
+        activeWifiNetwork = null
+      }
       refreshActiveWifiFallback()
     }
   }
@@ -80,6 +86,8 @@ class WifiHotspotMonitor(context: Context) {
   fun refreshWifiStateNow() {
     refreshActiveWifiFallback()
   }
+
+  fun currentWifiNetwork(): Network? = activeWifiNetwork
 
   fun startMdns(port: Int) {
     val manager = nsdManager ?: return
@@ -244,6 +252,7 @@ class WifiHotspotMonitor(context: Context) {
       caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     }
 
+    activeWifiNetwork = wifiNetwork
     if (wifiNetwork != null) {
       refreshWifiState(wifiNetwork)
     } else {

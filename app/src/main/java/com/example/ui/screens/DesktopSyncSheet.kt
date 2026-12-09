@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,12 +23,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LaptopWindows
+import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Router
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Button
@@ -63,8 +72,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.sync.DesktopSyncUiState
+import com.example.sync.DiagnosticStepStatus
+import com.example.sync.SyncActivityDirection
+import com.example.sync.SyncActivityEntry
+import com.example.sync.SyncDiagnosticClassifier
+import com.example.sync.SyncDiagnosticStep
 import com.example.sync.SyncProtocolCodec
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +94,8 @@ fun DesktopSyncSheet(
   onRegenerateToken: () -> Unit,
   onRefreshNetwork: () -> Unit,
   onSyncNow: (String?) -> Unit,
+  onTestConnection: (String?) -> Unit = {},
+  onClearActivityLog: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -92,6 +111,25 @@ fun DesktopSyncSheet(
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
     copiedHint = "$label copied"
+  }
+
+  fun resolveValidatedPeerDraftOrNull(): Pair<Boolean, String?> {
+    val trimmed = peerUrlDraft.trim()
+    if (trimmed.isEmpty()) {
+      validationError = null
+      return true to null
+    }
+    val check = SyncProtocolCodec.validateLocalPeerUrl(trimmed)
+    return if (check.isFailure) {
+      validationError = check.exceptionOrNull()?.localizedMessage
+      false to null
+    } else {
+      val normalized = check.getOrThrow().baseUrl
+      validationError = null
+      peerUrlDraft = normalized
+      onSavePeerUrl(normalized)
+      true to normalized
+    }
   }
 
   val lastSyncLabel = remember(syncState.lastSyncAtMillis, syncState.lastSyncSummary) {
@@ -212,6 +250,44 @@ fun DesktopSyncSheet(
         }
       }
 
+      // Quick Sync Process Guide (Two Ways to Sync)
+      Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.padding(14.dp),
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = Icons.Outlined.Info,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "How two-way hotspot sync works",
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+          }
+          Text(
+            text = "• Option A (Easiest, no PC firewall setup): In your Windows 11 app, send POST /api/v1/sync to the Phone sync URL below with Authorization: Bearer <Pairing key>.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "• Option B (Phone pushes to PC): Listen on 0.0.0.0:${syncState.serverPort} in your Windows app (allow port ${syncState.serverPort} in Windows Firewall), then tap Test connection or Sync now.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
       if (copiedHint != null) {
         Surface(
           color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
@@ -227,7 +303,7 @@ fun DesktopSyncSheet(
         }
       }
 
-      val activeError = validationError ?: syncState.lastError
+      val activeError = validationError ?: syncState.lastError ?: syncState.serverBindError
       if (activeError != null) {
         Surface(
           color = MaterialTheme.colorScheme.errorContainer,
@@ -267,13 +343,17 @@ fun DesktopSyncSheet(
             Column(modifier = Modifier.weight(1f)) {
               Text("Allow desktop sync", style = MaterialTheme.typography.titleSmall)
               Text(
-                text = if (syncState.serverRunning) {
-                  "Listening on port ${syncState.serverPort} · mDNS active"
-                } else {
-                  "Expose sync endpoint while on Wi-Fi"
+                text = when {
+                  syncState.serverBindError != null -> "Listener failed: ${syncState.serverBindError}"
+                  syncState.serverRunning -> "Listening on port ${syncState.serverPort} · mDNS active"
+                  else -> "Expose sync endpoint while on Wi-Fi"
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (syncState.serverBindError != null) {
+                  MaterialTheme.colorScheme.error
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
               )
             }
             Switch(
@@ -453,7 +533,9 @@ fun DesktopSyncSheet(
                   onSavePort(parsed)
                 }
               },
-              modifier = Modifier.heightIn(min = 48.dp),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("desktop_set_port_button"),
             ) {
               Text("Set port")
             }
@@ -461,7 +543,7 @@ fun DesktopSyncSheet(
         }
       }
 
-      // Optional Windows PC Host Target (for Android-initiated / auto push-pull sync)
+      // Windows PC Host Target (for Android-initiated / auto push-pull sync + Diagnostics)
       Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RoundedCornerShape(16.dp),
@@ -544,20 +626,9 @@ fun DesktopSyncSheet(
           ) {
             OutlinedButton(
               onClick = {
-                val trimmed = peerUrlDraft.trim()
-                if (trimmed.isEmpty()) {
-                  validationError = null
+                val (valid, normalized) = resolveValidatedPeerDraftOrNull()
+                if (valid && normalized == null) {
                   onSavePeerUrl("")
-                } else {
-                  SyncProtocolCodec.validateLocalPeerUrl(trimmed)
-                    .onSuccess { validated ->
-                      validationError = null
-                      peerUrlDraft = validated.baseUrl
-                      onSavePeerUrl(validated.baseUrl)
-                    }
-                    .onFailure { err ->
-                      validationError = err.localizedMessage
-                    }
                 }
               },
               modifier = Modifier
@@ -568,46 +639,85 @@ fun DesktopSyncSheet(
               Text("Save host")
             }
 
-            Button(
-              enabled = syncState.isEnabled && !syncState.isSyncing,
+            OutlinedButton(
+              enabled = !syncState.isRunningDiagnostics,
               onClick = {
-                val trimmed = peerUrlDraft.trim()
-                if (trimmed.isNotEmpty()) {
-                  val check = SyncProtocolCodec.validateLocalPeerUrl(trimmed)
-                  if (check.isFailure) {
-                    validationError = check.exceptionOrNull()?.localizedMessage
-                    return@Button
-                  }
-                  val normalized = check.getOrThrow().baseUrl
-                  peerUrlDraft = normalized
-                  onSavePeerUrl(normalized)
-                  onSyncNow(normalized)
-                } else {
-                  onSyncNow(null)
+                val (valid, normalized) = resolveValidatedPeerDraftOrNull()
+                if (valid) {
+                  onTestConnection(normalized)
                 }
               },
               modifier = Modifier
-                .weight(1.2f)
+                .weight(1.15f)
                 .heightIn(min = 48.dp)
-                .testTag("desktop_sync_now_button"),
+                .testTag("desktop_test_connection_button"),
             ) {
-              if (syncState.isSyncing) {
+              if (syncState.isRunningDiagnostics) {
                 CircularProgressIndicator(
                   strokeWidth = 2.dp,
-                  color = MaterialTheme.colorScheme.onPrimary,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Testing...")
+              } else {
+                Icon(
+                  imageVector = Icons.Outlined.NetworkCheck,
+                  contentDescription = null,
                   modifier = Modifier.size(18.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Syncing...")
-              } else {
-                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Sync now")
+                Text("Test connection")
               }
+            }
+          }
+
+          Button(
+            enabled = syncState.isEnabled && !syncState.isSyncing,
+            onClick = {
+              val (valid, normalized) = resolveValidatedPeerDraftOrNull()
+              if (valid) {
+                onSyncNow(normalized)
+              }
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("desktop_sync_now_button"),
+          ) {
+            if (syncState.isSyncing) {
+              CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Syncing...")
+            } else {
+              Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Sync now")
             }
           }
         }
       }
+
+      // 4-Step Connection Diagnostics Card
+      AnimatedVisibility(visible = syncState.diagnosticSteps.isNotEmpty()) {
+        DiagnosticsResultCard(
+          steps = syncState.diagnosticSteps,
+          lastDiagnosticAtMillis = syncState.lastDiagnosticAtMillis,
+          serverPort = syncState.serverPort,
+          onCopyFirewallCommand = { command ->
+            copyToClipboard("Windows Firewall rule", command)
+          },
+        )
+      }
+
+      // Live Incoming & Outgoing Sync Activity Log
+      ActivityLogCard(
+        entries = syncState.activityLog,
+        onClear = onClearActivityLog,
+      )
 
       // Desktop Companion API Integration Spec Helper
       Surface(
@@ -632,7 +742,9 @@ fun DesktopSyncSheet(
             }
             TextButton(
               onClick = { showApiGuide = !showApiGuide },
-              modifier = Modifier.testTag("desktop_toggle_api_guide"),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("desktop_toggle_api_guide"),
             ) {
               Text(if (showApiGuide) "Hide" else "View")
             }
@@ -685,9 +797,382 @@ fun DesktopSyncSheet(
   }
 }
 
+@Composable
+private fun DiagnosticsResultCard(
+  steps: List<SyncDiagnosticStep>,
+  lastDiagnosticAtMillis: Long,
+  serverPort: Int,
+  onCopyFirewallCommand: (String) -> Unit,
+) {
+  val firewallRelevant = remember(steps) {
+    steps.any { step ->
+      (step.status == DiagnosticStepStatus.FAIL || step.status == DiagnosticStepStatus.WARN) &&
+        (
+          step.detail.contains("timed out", ignoreCase = true) ||
+            step.detail.contains("refused", ignoreCase = true) ||
+            (step.fixHint?.contains("Firewall", ignoreCase = true) == true)
+          )
+    }
+  }
+  val firewallCmd = remember(serverPort) {
+    SyncDiagnosticClassifier.firewallRuleCommand(serverPort)
+  }
+
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    shape = RoundedCornerShape(16.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("desktop_diagnostics_card"),
+  ) {
+    Column(
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.padding(14.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector = Icons.Outlined.NetworkCheck,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = "Connection diagnostics",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+        }
+        if (lastDiagnosticAtMillis > 0L) {
+          val testedLabel = DateUtils.getRelativeTimeSpanString(
+            lastDiagnosticAtMillis,
+            System.currentTimeMillis(),
+            DateUtils.SECOND_IN_MILLIS,
+          )
+          Text(
+            text = testedLabel.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      steps.forEachIndexed { index, step ->
+        if (index > 0) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        }
+        DiagnosticStepRow(step = step)
+      }
+
+      if (firewallRelevant) {
+        Surface(
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+          contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(12.dp),
+          ) {
+            Text(
+              text = "Windows Firewall allow command (run as Admin on PC)",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = firewallCmd,
+              style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+            )
+            OutlinedButton(
+              onClick = { onCopyFirewallCommand(firewallCmd) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("desktop_copy_firewall_cmd"),
+            ) {
+              Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Copy Firewall Command")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DiagnosticStepRow(step: SyncDiagnosticStep) {
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      when (step.status) {
+        DiagnosticStepStatus.RUNNING -> {
+          CircularProgressIndicator(
+            strokeWidth = 2.dp,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        DiagnosticStepStatus.PASS -> {
+          Icon(
+            imageVector = Icons.Outlined.CheckCircle,
+            contentDescription = "Passed",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        DiagnosticStepStatus.WARN -> {
+          Icon(
+            imageVector = Icons.Outlined.WarningAmber,
+            contentDescription = "Warning",
+            tint = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        DiagnosticStepStatus.FAIL -> {
+          Icon(
+            imageVector = Icons.Outlined.ErrorOutline,
+            contentDescription = "Failed",
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        DiagnosticStepStatus.PENDING -> {
+          Icon(
+            imageVector = Icons.Outlined.Schedule,
+            contentDescription = "Pending",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+      Spacer(modifier = Modifier.width(10.dp))
+      Text(
+        text = step.title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.weight(1f),
+      )
+    }
+
+    if (step.detail.isNotBlank()) {
+      Text(
+        text = step.detail,
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 28.dp),
+      )
+    }
+
+    step.fixHint?.takeIf { it.isNotBlank() }?.let { hint ->
+      Surface(
+        color = when (step.status) {
+          DiagnosticStepStatus.FAIL -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+          DiagnosticStepStatus.WARN -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+          else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        },
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(start = 28.dp, top = 2.dp),
+      ) {
+        Text(
+          text = hint,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ActivityLogCard(
+  entries: List<SyncActivityEntry>,
+  onClear: () -> Unit,
+) {
+  val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    shape = RoundedCornerShape(16.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("desktop_activity_log_card"),
+  ) {
+    Column(
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.padding(14.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector = Icons.Outlined.History,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = "Recent Sync Activity",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+        }
+        TextButton(
+          enabled = entries.isNotEmpty(),
+          onClick = onClear,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("desktop_clear_activity_log"),
+        ) {
+          Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Clear")
+        }
+      }
+
+      if (entries.isEmpty()) {
+        Text(
+          text = "No sync traffic logged yet. Incoming requests from your Windows 11 app and outgoing sync attempts appear here live.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      } else {
+        entries.forEachIndexed { index, entry ->
+          if (index > 0) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+          }
+          ActivityLogEntryRow(
+            entry = entry,
+            formattedTime = timeFormatter.format(Date(entry.timestampMillis)),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ActivityLogEntryRow(
+  entry: SyncActivityEntry,
+  formattedTime: String,
+) {
+  val isIncoming = entry.direction == SyncActivityDirection.INCOMING
+  val badgeBg = when {
+    !entry.isSuccess -> MaterialTheme.colorScheme.errorContainer
+    isIncoming -> MaterialTheme.colorScheme.secondaryContainer
+    else -> MaterialTheme.colorScheme.primaryContainer
+  }
+  val badgeFg = when {
+    !entry.isSuccess -> MaterialTheme.colorScheme.onErrorContainer
+    isIncoming -> MaterialTheme.colorScheme.onSecondaryContainer
+    else -> MaterialTheme.colorScheme.onPrimaryContainer
+  }
+
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Surface(
+        color = badgeBg,
+        contentColor = badgeFg,
+        shape = RoundedCornerShape(6.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+          Icon(
+            imageVector = if (isIncoming) Icons.Outlined.ArrowDownward else Icons.Outlined.ArrowUpward,
+            contentDescription = if (isIncoming) "Incoming" else "Outgoing",
+            modifier = Modifier.size(12.dp),
+          )
+          Spacer(modifier = Modifier.width(3.dp))
+          Text(
+            text = if (isIncoming) "IN" else "OUT",
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontFamily = JetBrainsMonoFontFamily,
+              fontWeight = FontWeight.Bold,
+            ),
+          )
+        }
+      }
+
+      Text(
+        text = entry.endpoint,
+        style = MaterialTheme.typography.labelMedium.copy(
+          fontFamily = JetBrainsMonoFontFamily,
+          fontWeight = FontWeight.SemiBold,
+        ),
+        color = MaterialTheme.colorScheme.onBackground,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+
+      entry.statusCode?.let { code ->
+        Surface(
+          color = if (entry.isSuccess) {
+            MaterialTheme.colorScheme.surfaceVariant
+          } else {
+            MaterialTheme.colorScheme.errorContainer
+          },
+          shape = RoundedCornerShape(6.dp),
+        ) {
+          Text(
+            text = "HTTP $code",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+            color = if (entry.isSuccess) {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+              MaterialTheme.colorScheme.onErrorContainer
+            },
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+          )
+        }
+      }
+    }
+
+    Text(
+      text = entry.summary,
+      style = MaterialTheme.typography.bodySmall,
+      color = if (entry.isSuccess) {
+        MaterialTheme.colorScheme.onSurface
+      } else {
+        MaterialTheme.colorScheme.error
+      },
+    )
+
+    Text(
+      text = "$formattedTime · ${entry.peerAddress}",
+      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
+}
+
 private data class Quad<A, B, C, D>(
   val first: A,
   val second: B,
   val third: C,
   val fourth: D,
 )
+
