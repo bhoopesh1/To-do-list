@@ -100,6 +100,9 @@ data class TaskItem(
   val hasSubtasks: Boolean
     get() = subtasks.isNotEmpty()
 
+  val canCompleteTask: Boolean
+    get() = !hasSubtasks || subtasks.all { it.completed }
+
   val completedSubtaskCount: Int
     get() = subtasks.count { it.completed }
 

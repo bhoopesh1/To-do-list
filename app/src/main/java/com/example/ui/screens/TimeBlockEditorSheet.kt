@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -74,6 +75,7 @@ fun TimeBlockEditorSheet(
   initialDurationMinutes: Int,
   slotMinutes: Int = 60,
   dayStartMinute: Int = 0,
+  existingDayBlocks: List<TimeBlockItem> = emptyList(),
   availableCategories: List<String>,
   activeTasks: List<TaskItem>,
   onDismiss: () -> Unit,
@@ -139,6 +141,26 @@ fun TimeBlockEditorSheet(
   }
   val quickTasks = remember(activeTasks) {
     activeTasks.filter { !it.completed }.take(12)
+  }
+  val conflictingBlock = remember(existingDayBlocks, startMinuteOfDay, durationMinutes, editingBlock?.id) {
+    TimeBlockTimelineLayout.findConflictingBlock(
+      dayBlocks = existingDayBlocks,
+      startMinuteOfDay = startMinuteOfDay,
+      durationMinutes = durationMinutes,
+      excludingBlockId = editingBlock?.id,
+    )
+  }
+  val suggestedFreeStart = remember(conflictingBlock, existingDayBlocks, startMinuteOfDay, durationMinutes, editingBlock?.id) {
+    if (conflictingBlock == null) {
+      null
+    } else {
+      TimeBlockTimelineLayout.nextAvailableStartMinute(
+        dayBlocks = existingDayBlocks,
+        preferredStartMinute = startMinuteOfDay,
+        durationMinutes = durationMinutes,
+        excludingBlockId = editingBlock?.id,
+      )
+    }
   }
 
   ModalBottomSheet(
@@ -455,6 +477,53 @@ fun TimeBlockEditorSheet(
               modifier = Modifier.testTag("block_editor_duration_custom"),
             )
           }
+
+          if (conflictingBlock != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+              color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+              contentColor = MaterialTheme.colorScheme.onErrorContainer,
+              shape = MaterialTheme.shapes.small,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("block_editor_conflict_banner"),
+            ) {
+              Column(modifier = Modifier.padding(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  val conflictRange = TimeBlockFormatters.formatRange(
+                    conflictingBlock.startMinuteOfDay,
+                    conflictingBlock.durationMinutes,
+                  )
+                  Text(
+                    text = "Busy time ($conflictRange · \"${conflictingBlock.title}\") cannot be assigned to different work.",
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                }
+                if (suggestedFreeStart != null) {
+                  Spacer(modifier = Modifier.height(6.dp))
+                  OutlinedButton(
+                    onClick = { startMinuteOfDay = suggestedFreeStart },
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                      .heightIn(min = 40.dp)
+                      .testTag("block_editor_use_free_time_button"),
+                  ) {
+                    Text(
+                      text = "Use free time (${TimeBlockFormatters.formatRange(suggestedFreeStart, durationMinutes)})",
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
+            }
+          }
         }
       }
 
@@ -570,6 +639,9 @@ fun TimeBlockEditorSheet(
               validationError = "Please enter a block title"
               return@Button
             }
+            if (conflictingBlock != null) {
+              return@Button
+            }
             onSave(
               title,
               notes,
@@ -581,6 +653,7 @@ fun TimeBlockEditorSheet(
               linkedTaskId,
             )
           },
+          enabled = conflictingBlock == null,
           modifier = Modifier
             .weight(1.4f)
             .heightIn(min = 50.dp)

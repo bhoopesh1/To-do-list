@@ -508,6 +508,14 @@ class TaskPlannerViewModel(
 
   fun toggleTaskCompleted(task: TaskItem) {
     val nextCompleted = !task.completed
+    if (nextCompleted && !task.canCompleteTask) {
+      _events.tryEmit(
+        PlannerEvent.ShowError(
+          "Complete all subtasks first (${task.completedSubtaskCount}/${task.subtasks.size} done).",
+        ),
+      )
+      return
+    }
     if (nextCompleted) {
       reminderSyncBridge.cancelTaskReminder(task.id, task.subtasks.map { it.id })
     }

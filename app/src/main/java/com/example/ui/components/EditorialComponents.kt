@@ -7,9 +7,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -273,7 +275,7 @@ fun CategoryBadge(
   )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun EditorialTaskCard(
   task: TaskItem,
@@ -285,6 +287,7 @@ fun EditorialTaskCard(
   onMoveSubtask: ((Int, Int) -> Unit)? = null,
   onEditSubtaskReminder: ((SubtaskItem) -> Unit)? = null,
   onAddToTimeBlock: (() -> Unit)? = null,
+  onSingleTap: (() -> Unit)? = null,
   onClick: () -> Unit,
   onDelete: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
@@ -325,12 +328,27 @@ fun EditorialTaskCard(
     label = "taskContainerColor",
   )
 
+  val cardShape = RoundedCornerShape(14.dp)
   Card(
-    onClick = onClick,
     modifier = modifier
       .fillMaxWidth()
+      .clip(cardShape)
+      .combinedClickable(
+        onClick = {
+          if (onSingleTap != null) {
+            onSingleTap()
+          } else if (task.hasSubtasks || onAddSubtask != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            subtasksExpanded = !subtasksExpanded
+          }
+        },
+        onDoubleClick = {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          onClick()
+        },
+      )
       .testTag("task_card_${task.id}"),
-    shape = RoundedCornerShape(14.dp),
+    shape = cardShape,
     colors = CardDefaults.cardColors(containerColor = containerColor),
     border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),

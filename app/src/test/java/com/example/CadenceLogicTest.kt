@@ -346,7 +346,7 @@ class CadenceLogicTest {
     assertTrue(plan.rows[rowIdx + 1] is com.example.data.model.TimeBlockTimelineRow.EmptySlot)
     assertEquals(660, (plan.rows[rowIdx + 1] as com.example.data.model.TimeBlockTimelineRow.EmptySlot).slotStart)
 
-    // Overlapping block at 10:00 AM must still appear without being swallowed
+    // Legacy overlapping block at 10:00 AM stays grouped inside the busy 9:00–11:00 span so 10:30 AM is never open
     val overlapBlock = com.example.data.model.TimeBlockItem(
       id = "b-sync",
       title = "Quick Sync",
@@ -362,10 +362,15 @@ class CadenceLogicTest {
       dayBlocks = listOf(twoHourBlock, overlapBlock),
     )
     val overlapOccupied = overlapPlan.rows.filterIsInstance<com.example.data.model.TimeBlockTimelineRow.OccupiedSpan>()
-    assertEquals(2, overlapOccupied.size)
-    assertEquals(listOf(540, 570), overlapOccupied[0].coveredSlotStarts)
+    assertEquals(1, overlapOccupied.size)
+    assertEquals(listOf(540, 570, 600, 630), overlapOccupied[0].coveredSlotStarts)
     assertEquals(4, overlapOccupied[0].totalCoveredSlotCount)
-    assertEquals(listOf(600), overlapOccupied[1].coveredSlotStarts)
+    assertEquals(listOf("b-sync"), overlapOccupied[0].additionalOverlappingBlocks.map { it.id })
+    val emptyStartsAfterOverlap = overlapPlan.rows
+      .filterIsInstance<com.example.data.model.TimeBlockTimelineRow.EmptySlot>()
+      .map { it.slotStart }
+    assertTrue(600 !in emptyStartsAfterOverlap)
+    assertTrue(630 !in emptyStartsAfterOverlap)
   }
 
   @Test
@@ -788,5 +793,161 @@ class CadenceLogicTest {
       ),
     )
     assertEquals("http://192.168.137.1:3000", detectedHostState.effectiveTargetPeerUrl)
+  }
+
+  @Test
+  fun timeBlockTimelineLayout_exposesRemainingGapsBeforeAfterAndBetweenBusyBlocks() {
+    val previousLocale = java.util.Locale.getDefault()
+    try {
+      java.util.Locale.setDefault(java.util.Locale.US)
+      assertEquals(
+        "12:00 AM - 1:00 AM",
+        com.example.data.model.TimeBlockFormatters.formatSlotRange(0, 60),
+      )
+
+      // Case 1: 3h grid (180m) with 9:00 AM - 10:00 AM busy -> 10:00 AM - 12:00 PM remaining 2h gap after
+      val slots3h = generateSequence(0) { it + 180 }.takeWhile { it < 1440 }.toList()
+      val medProject = com.example.data.model.TimeBlockItem(
+        id = "med-1",
+        title = "Med Project",
+        dayKey = "2026-12-10",
+        startMinuteOfDay = 540, // 9:00 AM
+        durationMinutes = 60,   // ends 10:00 AM
+      )
+      val planAfter = com.example.data.model.TimeBlockTimelineLayout.buildTimelinePlan(
+        slotStarts = slots3h,
+        slotMinutes = 180,
+        dayStartMinute = 0,
+        dayEndMinute = 1440,
+        dayBlocks = listOf(medProject),
+      )
+      val gapAfter = planAfter.rows
+        .filterIsInstance<com.example.data.model.TimeBlockTimelineRow.EmptySlot>()
+        .first { it.isRemainingGap }
+      assertEquals(600, gapAfter.slotStart)
+      assertEquals(720, gapAfter.slotEnd)
+      assertEquals(120, gapAfter.durationMinutes)
+
+      // Case 2: 3h grid with 10:00 AM - 11:00 AM busy -> BOTH 9:00-10:00 (before) and 11:00-12:00 (after) gaps
+      val midBlock = com.example.data.model.TimeBlockItem(
+        id = "med-mid",
+        title = "Mid Focus",
+        dayKey = "2026-12-10",
+        startMinuteOfDay = 600, // 10:00 AM
+        durationMinutes = 60,   // ends 11:00 AM
+      )
+      val planBoth = com.example.data.model.TimeBlockTimelineLayout.buildTimelinePlan(
+        slotStarts = slots3h,
+        slotMinutes = 180,
+        dayStartMinute = 0,
+        dayEndMinute = 1440,
+        dayBlocks = listOf(midBlock),
+      )
+      val bothGaps = planBoth.rows
+        .filterIsInstance<com.example.data.model.TimeBlockTimelineRow.EmptySlot>()
+        .filter { it.isRemainingGap }
+      assertEquals(2, bothGaps.size)
+      assertEquals(540 to 600, bothGaps[0].slotStart to bothGaps[0].slotEnd)
+      assertEquals(660 to 720, bothGaps[1].slotStart to bothGaps[1].slotEnd)
+
+      // Case 3: 30m grid with 9:00 AM - 10:00 AM busy -> 9:30 AM must NOT appear as open slot
+      val slots30m = generateSequence(480) { it + 30 }.takeWhile { it < 720 }.toList()
+      val plan30m = com.example.data.model.TimeBlockTimelineLayout.buildTimelinePlan(
+        slotStarts = slots30m,
+        slotMinutes = 30,
+        dayStartMinute = 480,
+        dayEndMinute = 720,
+        dayBlocks = listOf(medProject),
+      )
+      val open30mStarts = plan30m.rows
+        .filterIsInstance<com.example.data.model.TimeBlockTimelineRow.EmptySlot>()
+        .map { it.slotStart }
+      assertTrue(540 !in open30mStarts)
+      assertTrue(570 !in open30mStarts)
+      assertTrue(600 in open30mStarts)
+    } finally {
+      java.util.Locale.setDefault(previousLocale)
+    }
+  }
+
+  @Test
+  fun timeBlockTimelineLayout_detectsBusyOverlapAndFindsNextFreeStart() {
+    val existing = listOf(
+      com.example.data.model.TimeBlockItem(
+        id = "b-med",
+        title = "Med Project",
+        dayKey = "2026-12-10",
+        startMinuteOfDay = 540, // 9:00 AM
+        durationMinutes = 60,   // till 10:00 AM
+      ),
+    )
+
+    // Trying to assign 9:30 AM - 10:00 AM conflicts with busy time
+    assertEquals(
+      "b-med",
+      com.example.data.model.TimeBlockTimelineLayout.findConflictingBlock(
+        dayBlocks = existing,
+        startMinuteOfDay = 570,
+        durationMinutes = 30,
+      )?.id,
+    )
+    // Partial overlap from 8:30 AM - 9:30 AM also conflicts
+    assertEquals(
+      "b-med",
+      com.example.data.model.TimeBlockTimelineLayout.findConflictingBlock(
+        dayBlocks = existing,
+        startMinuteOfDay = 510,
+        durationMinutes = 60,
+      )?.id,
+    )
+    // Editing the same block itself is allowed
+    assertEquals(
+      null,
+      com.example.data.model.TimeBlockTimelineLayout.findConflictingBlock(
+        dayBlocks = existing,
+        startMinuteOfDay = 540,
+        durationMinutes = 60,
+        excludingBlockId = "b-med",
+      ),
+    )
+    // Starting right at 10:00 AM (600) is free
+    assertEquals(
+      null,
+      com.example.data.model.TimeBlockTimelineLayout.findConflictingBlock(
+        dayBlocks = existing,
+        startMinuteOfDay = 600,
+        durationMinutes = 30,
+      ),
+    )
+    // Next free start from 9:00 AM skips to 10:00 AM (600)
+    assertEquals(
+      600,
+      com.example.data.model.TimeBlockTimelineLayout.nextAvailableStartMinute(
+        dayBlocks = existing,
+        preferredStartMinute = 540,
+        durationMinutes = 30,
+      ),
+    )
+  }
+
+  @Test
+  fun taskItem_canCompleteTaskRequiresAllSubtasksDone() {
+    val noSubtasks = TaskItem(id = "t1", title = "Simple Task")
+    assertTrue(noSubtasks.canCompleteTask)
+
+    val partialSubtasks = TaskItem(
+      id = "t2",
+      title = "Med Project",
+      subtasks = listOf(
+        com.example.data.model.SubtaskItem(id = "s1", title = "Ideate", completed = true),
+        com.example.data.model.SubtaskItem(id = "s2", title = "Code", completed = false),
+      ),
+    )
+    assertTrue(!partialSubtasks.canCompleteTask)
+
+    val allDoneSubtasks = partialSubtasks.copy(
+      subtasks = partialSubtasks.subtasks.map { it.copy(completed = true) },
+    )
+    assertTrue(allDoneSubtasks.canCompleteTask)
   }
 }

@@ -3,10 +3,11 @@ package com.example.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
-import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
+import com.example.data.model.TimeBlockTimelineLayout
 import com.example.data.model.UiState
 import com.example.data.repository.TimeBlockDataSource
 import com.example.sync.SyncTombstoneStore
@@ -40,12 +41,6 @@ class TimeBlockViewModel(
 
   private val _selectedDayKey = MutableStateFlow(TimeBlockFormatters.dayKeyForMillis())
   val selectedDayKey: StateFlow<String> = _selectedDayKey.asStateFlow()
-
-  private val _combineModeActive = MutableStateFlow(false)
-  val combineModeActive: StateFlow<Boolean> = _combineModeActive.asStateFlow()
-
-  private val _combineSelectedIds = MutableStateFlow<List<String>>(emptyList())
-  val combineSelectedIds: StateFlow<List<String>> = _combineSelectedIds.asStateFlow()
 
   private val _events = MutableSharedFlow<TimeBlockEvent>(extraBufferCapacity = 8)
   val events: SharedFlow<TimeBlockEvent> = _events.asSharedFlow()
@@ -101,7 +96,6 @@ class TimeBlockViewModel(
 
   fun setDayKey(dayKey: String) {
     _selectedDayKey.value = dayKey
-    _combineSelectedIds.value = emptyList()
   }
 
   fun shiftDay(deltaDays: Int) {
@@ -110,26 +104,6 @@ class TimeBlockViewModel(
 
   fun jumpToToday() {
     setDayKey(TimeBlockFormatters.dayKeyForMillis())
-  }
-
-  fun toggleCombineMode() {
-    val next = !_combineModeActive.value
-    _combineModeActive.value = next
-    _combineSelectedIds.value = emptyList()
-  }
-
-  fun clearCombineSelection() {
-    _combineModeActive.value = false
-    _combineSelectedIds.value = emptyList()
-  }
-
-  fun toggleBlockForCombine(blockId: String) {
-    val current = _combineSelectedIds.value
-    _combineSelectedIds.value = when {
-      blockId in current -> current - blockId
-      current.size >= 2 -> listOf(current[1], blockId)
-      else -> current + blockId
-    }
   }
 
   fun saveTimeBlock(
@@ -146,6 +120,25 @@ class TimeBlockViewModel(
     val cleanTitle = title.trim()
     if (cleanTitle.isEmpty()) {
       _events.tryEmit(TimeBlockEvent.ShowError("Please enter a block title."))
+      return
+    }
+    val dayBlocks = allBlocksList.value.filter { it.dayKey == dayKey }
+    val conflict = TimeBlockTimelineLayout.findConflictingBlock(
+      dayBlocks = dayBlocks,
+      startMinuteOfDay = startMinuteOfDay,
+      durationMinutes = durationMinutes,
+      excludingBlockId = editingBlock?.id,
+    )
+    if (conflict != null) {
+      val conflictRange = TimeBlockFormatters.formatRange(
+        conflict.startMinuteOfDay,
+        conflict.durationMinutes,
+      )
+      _events.tryEmit(
+        TimeBlockEvent.ShowError(
+          "Busy time cannot be reassigned: overlaps \"${conflict.title}\" ($conflictRange).",
+        ),
+      )
       return
     }
     viewModelScope.launch {
@@ -188,7 +181,15 @@ class TimeBlockViewModel(
     }
   }
 
-  fun toggleCompleted(block: TimeBlockItem) {
+  fun toggleCompleted(block: TimeBlockItem, linkedTask: TaskItem? = null) {
+    if (!block.completed && linkedTask != null && linkedTask.hasSubtasks && linkedTask.subtasks.any { !it.completed }) {
+      _events.tryEmit(
+        TimeBlockEvent.ShowError(
+          "Complete all subtasks for \"${block.title}\" first (${linkedTask.completedSubtaskCount}/${linkedTask.subtasks.size} done).",
+        ),
+      )
+      return
+    }
     viewModelScope.launch {
       dataSource.toggleCompleted(block.id, !block.completed)
         .onFailure { err ->
@@ -198,7 +199,6 @@ class TimeBlockViewModel(
   }
 
   fun deleteTimeBlock(block: TimeBlockItem) {
-    _combineSelectedIds.value = _combineSelectedIds.value - block.id
     viewModelScope.launch {
       dataSource.deleteTimeBlock(block.id)
         .onSuccess {
@@ -208,57 +208,6 @@ class TimeBlockViewModel(
         .onFailure { err ->
           _events.tryEmit(TimeBlockEvent.ShowError(err.localizedMessage ?: "Could not delete block."))
         }
-    }
-  }
-
-  fun combineTwoBlocks(blockA: TimeBlockItem, blockB: TimeBlockItem) {
-    if (blockA.id == blockB.id) return
-    val ordered = listOf(blockA, blockB).sortedBy { it.startMinuteOfDay }
-    val first = ordered[0]
-    val second = ordered[1]
-
-    val mergedDuration = (first.durationMinutes + second.durationMinutes).coerceIn(
-      TimeBlockItem.MIN_DURATION_MINUTES,
-      TimeBlockItem.MAX_DURATION_MINUTES,
-    )
-    val mergedTitle = if (first.title.equals(second.title, ignoreCase = true)) {
-      first.title
-    } else {
-      "${first.title} + ${second.title}".take(TimeBlockItem.MAX_TITLE_LENGTH)
-    }
-    val mergedNotes = listOf(first.notes, second.notes)
-      .filter { it.isNotBlank() }
-      .distinct()
-      .joinToString("\n")
-      .take(TimeBlockItem.MAX_NOTES_LENGTH)
-    val mergedPriority = if (first.priorityTier.sortRank <= second.priorityTier.sortRank) {
-      first.priorityTier
-    } else {
-      second.priorityTier
-    }
-
-    viewModelScope.launch {
-      dataSource.combineTwoBlocks(
-        primaryBlock = first,
-        secondaryBlock = second,
-        mergedTitle = mergedTitle,
-        mergedNotes = mergedNotes,
-        mergedStartMinuteOfDay = first.startMinuteOfDay,
-        mergedDurationMinutes = mergedDuration,
-        mergedPriority = mergedPriority,
-        mergedCategory = first.category,
-        mergedCompleted = first.completed && second.completed,
-      ).onSuccess {
-        tombstoneStore?.recordBlockDeletion(second.id)
-        clearCombineSelection()
-        _events.tryEmit(
-          TimeBlockEvent.ShowMessage(
-            "Combined 2 blocks (${TimeBlockDuration.formatMinutes(mergedDuration)})",
-          ),
-        )
-      }.onFailure { err ->
-        _events.tryEmit(TimeBlockEvent.ShowError(err.localizedMessage ?: "Failed to combine blocks."))
-      }
     }
   }
 

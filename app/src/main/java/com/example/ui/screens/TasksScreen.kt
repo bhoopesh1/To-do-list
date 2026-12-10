@@ -422,13 +422,8 @@ fun TasksScreen(
                       { sub -> reminderDialogTarget = task to sub }
                     },
                     onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(task) } },
-                    onClick = {
-                      if (isExpandedListDetail) {
-                        onSelectTask(task)
-                      } else {
-                        onEditTask(task)
-                      }
-                    },
+                    onSingleTap = if (isExpandedListDetail) { { onSelectTask(task) } } else null,
+                    onClick = { onEditTask(task) },
                     onDelete = { onDeleteTask(task) },
                     modifier = Modifier.animateItem(),
                   )

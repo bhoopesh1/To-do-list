@@ -83,6 +83,7 @@ import com.example.data.model.TaskItem
 import com.example.data.model.ThemeMode
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
+import com.example.data.model.TimeBlockTimelineLayout
 import com.example.data.model.UiState
 import com.example.data.preferences.ConnectivityObserver
 import com.example.data.preferences.PreferencesRepository
@@ -701,7 +702,7 @@ private fun AuthenticatedCadenceShell(
         ?: timeBlockViewModel.selectedDayKey.value
       timeBlockViewModel.setDayKey(targetDayKey)
 
-      val startMinute = task.dueAtMillis?.let { dueMillis ->
+      val preferredStart = task.dueAtMillis?.let { dueMillis ->
         val cal = java.util.Calendar.getInstance().apply { timeInMillis = dueMillis }
         val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
         if (minuteOfDay == 23 * 60 + 59) {
@@ -711,9 +712,16 @@ private fun AuthenticatedCadenceShell(
         }
       } ?: tbPrefs.defaultStartMinute
 
+      val dayBlocks = timeBlockViewModel.allBlocksList.value.filter { it.dayKey == targetDayKey }
+      val freeStart = TimeBlockTimelineLayout.nextAvailableStartMinute(
+        dayBlocks = dayBlocks,
+        preferredStartMinute = preferredStart,
+        durationMinutes = tbPrefs.slotMinutes,
+      ) ?: preferredStart
+
       editingBlock = null
       blockEditorPrefillTask = task
-      blockEditorInitialStartMinute = startMinute
+      blockEditorInitialStartMinute = freeStart
       blockEditorInitialDuration = tbPrefs.slotMinutes
       showBlockEditorSheet = true
     }
@@ -1005,7 +1013,12 @@ private fun AuthenticatedCadenceShell(
     val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
     val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
     val selectedDayKey by timeBlockViewModel.selectedDayKey.collectAsStateWithLifecycle()
+    val allBlocks by timeBlockViewModel.allBlocksList.collectAsStateWithLifecycle()
     val tbPrefs by preferencesViewModel.timeBlockPrefs.collectAsStateWithLifecycle()
+    val effectiveDayKey = editingBlock?.dayKey ?: selectedDayKey
+    val existingDayBlocks = remember(allBlocks, effectiveDayKey) {
+      allBlocks.filter { it.dayKey == effectiveDayKey }
+    }
     TimeBlockEditorSheet(
       editingBlock = editingBlock,
       prefillTask = blockEditorPrefillTask,
@@ -1014,6 +1027,7 @@ private fun AuthenticatedCadenceShell(
       initialDurationMinutes = blockEditorInitialDuration,
       slotMinutes = tbPrefs.slotMinutes,
       dayStartMinute = tbPrefs.dayStartMinute,
+      existingDayBlocks = existingDayBlocks,
       availableCategories = availableCategories,
       activeTasks = (tasksState as? UiState.Success)?.data.orEmpty(),
       onDismiss = {
@@ -1288,8 +1302,8 @@ private fun DestinationContent(
         val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
         val selectedDayKey by timeBlockViewModel.selectedDayKey.collectAsStateWithLifecycle()
         val selectedDayBlocks by timeBlockViewModel.selectedDayBlocks.collectAsStateWithLifecycle()
-        val combineModeActive by timeBlockViewModel.combineModeActive.collectAsStateWithLifecycle()
-        val combineSelectedIds by timeBlockViewModel.combineSelectedIds.collectAsStateWithLifecycle()
+        val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
+        val tasksById = remember(allTasks) { allTasks.associateBy { it.id } }
         val tbPrefs by preferencesViewModel.timeBlockPrefs.collectAsStateWithLifecycle()
         val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
         val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
@@ -1297,11 +1311,10 @@ private fun DestinationContent(
           blocksState = blocksState,
           selectedDayKey = selectedDayKey,
           selectedDayBlocks = selectedDayBlocks,
+          tasksById = tasksById,
           slotMinutes = tbPrefs.slotMinutes,
           dayStartMinute = tbPrefs.dayStartMinute,
           dayEndMinute = tbPrefs.dayEndMinute,
-          combineModeActive = combineModeActive,
-          combineSelectedIds = combineSelectedIds,
           isOnline = isOnline,
           hasPendingWrites = hasPendingWrites,
           isGuest = isGuest,
@@ -1309,13 +1322,10 @@ private fun DestinationContent(
           onNextDay = { timeBlockViewModel.shiftDay(1) },
           onJumpToday = timeBlockViewModel::jumpToToday,
           onOpenSettings = onOpenBlockSettings,
-          onToggleCombineMode = timeBlockViewModel::toggleCombineMode,
-          onClearCombineMode = timeBlockViewModel::clearCombineSelection,
-          onToggleSelectForCombine = timeBlockViewModel::toggleBlockForCombine,
-          onCombineSelected = timeBlockViewModel::combineTwoBlocks,
-          onCombineNext = timeBlockViewModel::combineTwoBlocks,
           onToggleCompleted = timeBlockViewModel::toggleCompleted,
           onEditBlock = onEditBlock,
+          onOpenLinkedTask = onEditTask,
+          onToggleLinkedSubtask = plannerViewModel::toggleSubtaskCompleted,
           onDeleteBlock = timeBlockViewModel::deleteTimeBlock,
           onNewBlockAt = onNewBlockAt,
         )
