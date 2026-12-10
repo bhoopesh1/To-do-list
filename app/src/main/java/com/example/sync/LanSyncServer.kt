@@ -15,12 +15,14 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.Locale
 
 class LanSyncServer(
   private val tokenProvider: () -> String,
   private val onGetSnapshot: suspend () -> SyncPayloadDto,
   private val onSyncExchange: suspend (SyncPayloadDto) -> SyncPayloadDto,
   private val onActivityEvent: (SyncActivityEntry) -> Unit = {},
+  private val onPeerSeen: (String) -> Unit = {},
 ) {
   private var serverSocket: ServerSocket? = null
   private var acceptJob: Job? = null
@@ -100,6 +102,9 @@ class LanSyncServer(
         }
 
         val path = request.path.substringBefore('?')
+        if (peerIp.isNotBlank() && peerIp != "127.0.0.1" && peerIp != "::1") {
+          onPeerSeen(peerIp)
+        }
         if (request.method == "GET" && path == "/api/v1/health") {
           val body = JSONObject().apply {
             put("app", "Cadence")
@@ -195,11 +200,12 @@ class LanSyncServer(
       authHeader.substring(7).trim()
     } else ""
     val headerToken = headers["x-cadence-token"].orEmpty().trim()
-    val supplied = bearerToken.ifEmpty { headerToken }
-    if (supplied.isEmpty()) return false
+    val supplied = bearerToken.ifEmpty { headerToken }.uppercase(Locale.US)
+    val expectedNormalized = expectedToken.trim().uppercase(Locale.US)
+    if (supplied.isEmpty() || expectedNormalized.isEmpty()) return false
     return MessageDigest.isEqual(
       supplied.toByteArray(Charsets.UTF_8),
-      expectedToken.toByteArray(Charsets.UTF_8),
+      expectedNormalized.toByteArray(Charsets.UTF_8),
     )
   }
 
@@ -301,6 +307,6 @@ class LanSyncServer(
     private const val TAG = "LanSyncServer"
     private const val SOCKET_TIMEOUT_MS = 10_000
     private const val MAX_HEADER_BYTES = 16 * 1024
-    private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+    private const val MAX_BODY_BYTES = 4 * 1024 * 1024
   }
 }

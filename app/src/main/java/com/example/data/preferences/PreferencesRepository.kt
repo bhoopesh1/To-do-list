@@ -253,11 +253,14 @@ class PreferencesRepository(private val context: Context) {
   suspend fun ensureDesktopPairingToken(): String {
     var resultToken = ""
     dataStore.edit { prefs ->
-      val existing = prefs[KEY_DESKTOP_PAIRING_TOKEN].orEmpty().trim()
-      if (existing.length >= 6) {
+      val existing = prefs[KEY_DESKTOP_PAIRING_TOKEN].orEmpty().trim().uppercase()
+      if (existing.length >= 4) {
         resultToken = existing
+        if (prefs[KEY_DESKTOP_PAIRING_TOKEN] != existing) {
+          prefs[KEY_DESKTOP_PAIRING_TOKEN] = existing
+        }
       } else {
-        resultToken = generatePairingToken()
+        resultToken = generatePairingToken(6)
         prefs[KEY_DESKTOP_PAIRING_TOKEN] = resultToken
       }
     }
@@ -265,9 +268,18 @@ class PreferencesRepository(private val context: Context) {
   }
 
   suspend fun regenerateDesktopPairingToken(): String {
-    val next = generatePairingToken()
+    val next = generatePairingToken(6)
     dataStore.edit { it[KEY_DESKTOP_PAIRING_TOKEN] = next }
     return next
+  }
+
+  suspend fun setDesktopPairingToken(rawToken: String): Result<String> {
+    val cleaned = rawToken.trim().uppercase().replace(Regex("[^A-Z0-9_-]"), "").take(32)
+    if (cleaned.length < 4) {
+      return Result.failure(IllegalArgumentException("Pairing key must be 4 to 32 letters or numbers."))
+    }
+    dataStore.edit { it[KEY_DESKTOP_PAIRING_TOKEN] = cleaned }
+    return Result.success(cleaned)
   }
 
   suspend fun recordDesktopSyncSuccess(timestampMillis: Long, summary: String) {
@@ -289,7 +301,7 @@ class PreferencesRepository(private val context: Context) {
     private const val PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     private val secureRandom = SecureRandom()
 
-    private fun generatePairingToken(length: Int = 8): String {
+    private fun generatePairingToken(length: Int = 6): String {
       return buildString(length) {
         repeat(length) {
           append(PAIRING_ALPHABET[secureRandom.nextInt(PAIRING_ALPHABET.length)])

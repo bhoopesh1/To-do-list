@@ -107,6 +107,32 @@ object SyncMergeEngine {
     )
   }
 
+  fun preserveSubtaskReminders(localTask: TaskItem, remoteTask: TaskItem): TaskItem {
+    if (localTask.subtasks.isEmpty() || remoteTask.subtasks.isEmpty()) return remoteTask
+    val localById = localTask.subtasks.associateBy { it.id }
+    val mergedSubtasks = remoteTask.subtasks.map { remoteSub ->
+      val localSub = localById[remoteSub.id]
+      if (
+        localSub != null &&
+        remoteSub.dueAtMillis == null &&
+        !remoteSub.reminderEnabled &&
+        (localSub.dueAtMillis != null || localSub.reminderEnabled)
+      ) {
+        remoteSub.copy(
+          dueAtMillis = localSub.dueAtMillis,
+          reminderEnabled = localSub.reminderEnabled && localSub.dueAtMillis != null && !remoteSub.completed,
+        )
+      } else {
+        remoteSub
+      }
+    }
+    return if (mergedSubtasks == remoteTask.subtasks) {
+      remoteTask
+    } else {
+      remoteTask.copy(subtasks = mergedSubtasks)
+    }
+  }
+
   fun computeMergePlan(
     localTasks: List<TaskItem>,
     localBlocks: List<TimeBlockItem>,
@@ -115,7 +141,7 @@ object SyncMergeEngine {
     remotePayload: SyncPayloadDto,
     localTimestampFallbacks: Map<String, Long> = emptyMap(),
   ): FullSyncMergePlan {
-    val taskPlan = mergeDomain(
+    val rawTaskPlan = mergeDomain(
       localItems = localTasks,
       remoteItems = remotePayload.tasks,
       localTombstones = localTombstones.deletedTasks,
@@ -126,6 +152,23 @@ object SyncMergeEngine {
           ?: item.createdAt?.toDate()?.time
           ?: localTimestampFallbacks[item.id]
           ?: 0L
+      },
+    )
+
+    val localTasksById = localTasks.associateBy { it.id }
+    val preservedUpserts = rawTaskPlan.upsertsFromRemote.map { target ->
+      val localMatch = localTasksById[target.item.id]
+      if (localMatch != null) {
+        target.copy(item = preserveSubtaskReminders(localMatch, target.item))
+      } else {
+        target
+      }
+    }
+    val preservedUpsertMap = preservedUpserts.associateBy { it.item.id }
+    val taskPlan = rawTaskPlan.copy(
+      upsertsFromRemote = preservedUpserts,
+      mergedItems = rawTaskPlan.mergedItems.map { item ->
+        preservedUpsertMap[item.id]?.item ?: item
       },
     )
 

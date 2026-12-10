@@ -57,6 +57,16 @@ data class SyncActivityEntry(
 )
 
 @Immutable
+data class DetectedDesktopHostInfo(
+  val baseUrl: String,
+  val pairingToken: String? = null,
+  val requireMasterEachTime: Boolean? = null,
+  val pendingReviewCount: Int = 0,
+  val pendingReviewPeerLabel: String? = null,
+  val lastCheckedMillis: Long = System.currentTimeMillis(),
+)
+
+@Immutable
 data class DesktopSyncUiState(
   val isEnabled: Boolean = true,
   val autoHotspotSync: Boolean = true,
@@ -67,6 +77,7 @@ data class DesktopSyncUiState(
   val peerUrl: String = "",
   val wifiState: WifiHotspotState = WifiHotspotState(),
   val discoveredPeers: List<DiscoveredDesktopPeer> = emptyList(),
+  val detectedDesktopHost: DetectedDesktopHostInfo? = null,
   val isSyncing: Boolean = false,
   val isRunningDiagnostics: Boolean = false,
   val lastDiagnosticAtMillis: Long = 0L,
@@ -86,6 +97,7 @@ data class DesktopSyncUiState(
     get() = when {
       peerUrl.isNotBlank() -> peerUrl.trim()
       discoveredPeers.isNotEmpty() -> discoveredPeers.first().baseUrl
+      detectedDesktopHost != null -> detectedDesktopHost.baseUrl
       autoHotspotSync && wifiState.isWindowsHotspot && wifiState.gatewayIpAddress != null ->
         "http://${wifiState.gatewayIpAddress}:$serverPort"
       else -> ""

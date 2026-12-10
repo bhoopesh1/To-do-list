@@ -1066,6 +1066,7 @@ private fun AuthenticatedCadenceShell(
       onSavePeerUrl = preferencesViewModel::setDesktopPeerUrl,
       onSavePort = preferencesViewModel::setDesktopSyncPort,
       onRegenerateToken = preferencesViewModel::regenerateDesktopPairingToken,
+      onSetPairingToken = preferencesViewModel::setDesktopPairingToken,
       onRefreshNetwork = desktopSyncCoordinator::refreshWifiStatus,
       onSyncNow = { overrideUrl ->
         desktopSyncCoordinator.syncWithDesktopNow(overridePeerUrl = overrideUrl, quiet = false)

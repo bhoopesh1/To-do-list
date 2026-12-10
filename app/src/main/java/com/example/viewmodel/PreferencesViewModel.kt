@@ -309,4 +309,10 @@ class PreferencesViewModel(
       preferencesRepository.regenerateDesktopPairingToken()
     }
   }
+
+  fun setDesktopPairingToken(token: String) {
+    viewModelScope.launch {
+      preferencesRepository.setDesktopPairingToken(token)
+    }
+  }
 }

@@ -25,7 +25,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.SocketFactory
 
 class DesktopSyncCoordinator(
   appContext: Context,
@@ -50,6 +52,9 @@ class DesktopSyncCoordinator(
   private val _uiState = MutableStateFlow(DesktopSyncUiState())
   val uiState: StateFlow<DesktopSyncUiState> = _uiState.asStateFlow()
 
+  private val httpDiscoveredPeers = MutableStateFlow<List<DiscoveredDesktopPeer>>(emptyList())
+  @Volatile private var lastIncomingPeerIp: String? = null
+  private var discoveryJob: Job? = null
   private var debouncedAutoSyncJob: Job? = null
   private var lastKnownSignature: String? = null
   private var suppressNextAutoPush = false
@@ -61,6 +66,7 @@ class DesktopSyncCoordinator(
     onGetSnapshot = { buildOutgoingSnapshot() },
     onSyncExchange = { incoming -> applyRemoteAndBuildMerged(incoming, sourceName = "Windows Desktop") },
     onActivityEvent = ::recordActivityEvent,
+    onPeerSeen = ::handleIncomingPeerSeen,
   )
 
   fun start() {
@@ -77,8 +83,10 @@ class DesktopSyncCoordinator(
         preferencesRepository.preferences,
         wifiMonitor.wifiState,
         wifiMonitor.discoveredPeers,
-      ) { prefs, wifi, peers ->
-        Triple(prefs, wifi, peers)
+        httpDiscoveredPeers,
+      ) { prefs, wifi, nsdPeers, httpPeers ->
+        val mergedPeers = (httpPeers + nsdPeers).distinctBy { it.baseUrl }
+        Triple(prefs, wifi, mergedPeers)
       }.collectLatest { (prefs, wifi, peers) ->
         reconcileServerAndState(prefs, wifi, peers)
       }
@@ -108,6 +116,7 @@ class DesktopSyncCoordinator(
   fun stop() {
     if (!started) return
     started = false
+    discoveryJob?.cancel()
     debouncedAutoSyncJob?.cancel()
     server.stop()
     wifiMonitor.stop()
@@ -132,6 +141,7 @@ class DesktopSyncCoordinator(
         server.stop()
         wifiMonitor.stopMdns()
       }
+      httpDiscoveredPeers.value = emptyList()
     }
 
     _uiState.value = _uiState.value.copy(
@@ -144,14 +154,26 @@ class DesktopSyncCoordinator(
       peerUrl = prefs.desktopPeerUrl,
       wifiState = wifi,
       discoveredPeers = peers,
+      detectedDesktopHost = if (wifi.isWifiConnected) _uiState.value.detectedDesktopHost else null,
       lastSyncAtMillis = prefs.lastDesktopSyncAtMillis,
       lastSyncSummary = prefs.lastDesktopSyncSummary,
     )
 
     val justConnectedWifi = !wasWifiConnected && wifi.isWifiConnected
     wasWifiConnected = wifi.isWifiConnected
-    if (justConnectedWifi && prefs.desktopSyncEnabled && prefs.desktopAutoHotspotSync) {
-      scheduleAutoSyncIfConfigured(quiet = true, delayMs = 700L)
+    if (justConnectedWifi) {
+      discoverDesktopHostsNow()
+      if (prefs.desktopSyncEnabled && prefs.desktopAutoHotspotSync) {
+        scheduleAutoSyncIfConfigured(quiet = true, delayMs = 700L)
+      }
+    }
+  }
+
+  private fun handleIncomingPeerSeen(peerIp: String) {
+    val changed = lastIncomingPeerIp != peerIp
+    lastIncomingPeerIp = peerIp
+    if (changed || _uiState.value.detectedDesktopHost == null) {
+      discoverDesktopHostsNow()
     }
   }
 
@@ -169,6 +191,114 @@ class DesktopSyncCoordinator(
 
   fun refreshWifiStatus() {
     wifiMonitor.refreshWifiStateNow()
+    discoverDesktopHostsNow()
+  }
+
+  fun discoverDesktopHostsNow() {
+    if (!started) return
+    discoveryJob?.cancel()
+    discoveryJob = scope.launch {
+      delay(60L)
+      val state = _uiState.value
+      val wifi = state.wifiState
+      if (!wifi.isWifiConnected) {
+        httpDiscoveredPeers.value = emptyList()
+        _uiState.value = _uiState.value.copy(detectedDesktopHost = null)
+        return@launch
+      }
+
+      val socketFactory = wifiMonitor.currentWifiNetwork()?.socketFactory
+      val phoneIp = wifi.androidIpAddress
+      val candidates = linkedSetOf<String>()
+      state.peerUrl.trim().takeIf { it.isNotEmpty() }?.let { candidates += it }
+      lastIncomingPeerIp?.takeIf { it != phoneIp }?.let { ip ->
+        candidates += "http://$ip:${state.serverPort}"
+        candidates += "http://$ip:8765"
+        candidates += "http://$ip:3000"
+      }
+      wifi.gatewayIpAddress?.takeIf { it != phoneIp }?.let { gw ->
+        candidates += "http://$gw:${state.serverPort}"
+        candidates += "http://$gw:8765"
+        candidates += "http://$gw:3000"
+      }
+      if (wifi.isWindowsHotspot && phoneIp != "192.168.137.1") {
+        candidates += "http://192.168.137.1:8765"
+        candidates += "http://192.168.137.1:3000"
+      }
+
+      val foundPeers = mutableListOf<DiscoveredDesktopPeer>()
+      var statusHostInfo: DetectedDesktopHostInfo? = null
+
+      for (candidateUrl in candidates) {
+        val parsed = SyncProtocolCodec.validateLocalPeerUrl(candidateUrl).getOrNull() ?: continue
+        if (parsed.host == phoneIp) continue
+
+        val health = client.checkHealth(
+          rawPeerUrl = parsed.baseUrl,
+          pairingToken = null,
+          socketFactory = socketFactory,
+          connectTimeoutMs = 850,
+        ).getOrNull() ?: continue
+
+        if (health.statusCode !in 200..299) continue
+        val healthJson = runCatching { JSONObject(health.body) }.getOrNull()
+        val appName = healthJson?.optString("app", "").orEmpty()
+        val platform = healthJson?.optString("platform", "").orEmpty()
+        if (appName != "Cadence" && platform.isBlank()) continue
+
+        val label = if (platform == "desktop-host") "Cadence Desktop" else "Cadence Peer"
+        foundPeers += DiscoveredDesktopPeer(
+          serviceName = label,
+          host = parsed.host,
+          port = parsed.port,
+        )
+
+        if (statusHostInfo == null) {
+          statusHostInfo = fetchBestDesktopHostInfo(
+            host = parsed.host,
+            primaryCandidatePort = parsed.port,
+            preferredSyncBaseUrl = parsed.baseUrl,
+            socketFactory = socketFactory,
+          )
+        }
+        // Once we found a live Desktop host on this IP, keep probing only different hosts
+        if (platform == "desktop-host" && statusHostInfo != null) {
+          break
+        }
+      }
+
+      httpDiscoveredPeers.value = foundPeers.distinctBy { it.baseUrl }.take(6)
+      if (statusHostInfo != null || foundPeers.isEmpty()) {
+        _uiState.value = _uiState.value.copy(detectedDesktopHost = statusHostInfo)
+      }
+    }
+  }
+
+  private suspend fun fetchBestDesktopHostInfo(
+    host: String,
+    primaryCandidatePort: Int,
+    preferredSyncBaseUrl: String,
+    socketFactory: SocketFactory?,
+  ): DetectedDesktopHostInfo? {
+    val portsToTry = listOf(primaryCandidatePort, 3000, 8765).distinct()
+    for (p in portsToTry) {
+      val probe = client.probeDesktopHostStatus(
+        rawPeerUrl = "http://$host:$p",
+        socketFactory = socketFactory,
+      ).getOrNull()
+      if (probe != null) {
+        val syncPort = probe.lanSyncPort ?: primaryCandidatePort
+        return DetectedDesktopHostInfo(
+          baseUrl = if (syncPort in 1024..65535) "http://$host:$syncPort" else preferredSyncBaseUrl,
+          pairingToken = probe.pairingToken,
+          requireMasterEachTime = probe.requireMasterEachTime,
+          pendingReviewCount = probe.pendingReviewCount,
+          pendingReviewPeerLabel = probe.pendingReviewPeerLabel,
+          lastCheckedMillis = System.currentTimeMillis(),
+        )
+      }
+    }
+    return null
   }
 
   fun clearActivityLog() {
@@ -439,6 +569,14 @@ class DesktopSyncCoordinator(
           when (probe.statusCode) {
             in 200..299 -> {
               healthOk = true
+              fetchBestDesktopHostInfo(
+                host = endpoint.host,
+                primaryCandidatePort = endpoint.port,
+                preferredSyncBaseUrl = endpoint.baseUrl,
+                socketFactory = socketFactory,
+              )?.let { hostInfo ->
+                _uiState.value = _uiState.value.copy(detectedDesktopHost = hostInfo)
+              }
               updateStep(
                 2,
                 SyncDiagnosticStep(
@@ -625,16 +763,42 @@ class DesktopSyncCoordinator(
         )
         remoteResult.onSuccess { remotePayload ->
           val merged = applyRemoteAndBuildMerged(remotePayload, sourceName = "Windows Desktop")
-          recordActivityEvent(
-            SyncActivityEntry(
-              direction = SyncActivityDirection.OUTGOING,
-              endpoint = "POST /api/v1/sync",
-              peerAddress = targetHost,
-              statusCode = 200,
-              summary = "Synced ${merged.tasks.size}T · ${merged.timeBlocks.size}B · ${merged.journalEntries.size}J",
-              isSuccess = true,
-            ),
+          val hostInfo = fetchBestDesktopHostInfo(
+            host = targetHost,
+            primaryCandidatePort = targetPort,
+            preferredSyncBaseUrl = targetUrl,
+            socketFactory = wifiSocketFactory,
           )
+          if (hostInfo != null) {
+            _uiState.value = _uiState.value.copy(detectedDesktopHost = hostInfo)
+          }
+
+          val pendingCount = hostInfo?.pendingReviewCount ?: 0
+          if (pendingCount > 0) {
+            val reviewMsg = "Journal synced · Waiting on PC Master Review ($pendingCount item${if (pendingCount == 1) "" else "s"})"
+            _uiState.value = _uiState.value.copy(lastSyncSummary = reviewMsg)
+            recordActivityEvent(
+              SyncActivityEntry(
+                direction = SyncActivityDirection.OUTGOING,
+                endpoint = "POST /api/v1/sync",
+                peerAddress = targetHost,
+                statusCode = 200,
+                summary = reviewMsg,
+                isSuccess = true,
+              ),
+            )
+          } else {
+            recordActivityEvent(
+              SyncActivityEntry(
+                direction = SyncActivityDirection.OUTGOING,
+                endpoint = "POST /api/v1/sync",
+                peerAddress = targetHost,
+                statusCode = 200,
+                summary = "Synced ${merged.tasks.size}T · ${merged.timeBlocks.size}B · ${merged.journalEntries.size}J",
+                isSuccess = true,
+              ),
+            )
+          }
         }.onFailure { err ->
           val statusCode = (err as? SyncExchangeException)?.statusCode
           val (reason, _) = SyncDiagnosticClassifier.classifyFailure(err, statusCode, targetHost, targetPort)
@@ -755,6 +919,10 @@ class DesktopSyncCoordinator(
       lastSyncAtMillis = now,
       lastSyncSummary = summary,
       lastError = null,
+      detectedDesktopHost = _uiState.value.detectedDesktopHost?.copy(
+        pendingReviewCount = 0,
+        lastCheckedMillis = now,
+      ),
     )
 
     SyncPayloadDto(

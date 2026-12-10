@@ -2,6 +2,7 @@ package com.example.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.net.ConnectException
@@ -10,12 +11,23 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.SocketFactory
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocketFactory
 
 data class HttpProbeResult(
   val statusCode: Int,
   val body: String,
   val latencyMs: Long,
+)
+
+data class DesktopHostStatusProbe(
+  val baseUrl: String,
+  val pairingToken: String?,
+  val requireMasterEachTime: Boolean?,
+  val pendingReviewCount: Int,
+  val pendingReviewPeerLabel: String?,
+  val lanSyncPort: Int?,
+  val suggestedHotspotUrl: String?,
 )
 
 class SyncExchangeException(
@@ -45,23 +57,70 @@ class LanSyncClient {
     rawPeerUrl: String,
     pairingToken: String? = null,
     socketFactory: SocketFactory? = null,
+    connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
   ): Result<HttpProbeResult> = withContext(Dispatchers.IO) {
     runCatching {
       val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
       val startedAt = System.nanoTime()
-      val response = executeHttpRequest(
+      val response = executeHttpRequestWithFallback(
         endpoint = endpoint,
         method = "GET",
         path = "/api/v1/health",
         token = pairingToken?.trim()?.takeIf { it.isNotEmpty() },
         body = null,
         socketFactory = socketFactory,
+        connectTimeoutMs = connectTimeoutMs,
       )
       val latencyMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L)
       HttpProbeResult(
         statusCode = response.statusCode,
         body = response.body,
         latencyMs = latencyMs,
+      )
+    }
+  }
+
+  suspend fun probeDesktopHostStatus(
+    rawPeerUrl: String,
+    socketFactory: SocketFactory? = null,
+    connectTimeoutMs: Int = FAST_DISCOVERY_TIMEOUT_MS,
+  ): Result<DesktopHostStatusProbe> = withContext(Dispatchers.IO) {
+    runCatching {
+      val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
+      val response = executeHttpRequestWithFallback(
+        endpoint = endpoint,
+        method = "GET",
+        path = "/api/v1/host/status",
+        token = null,
+        body = null,
+        socketFactory = socketFactory,
+        connectTimeoutMs = connectTimeoutMs,
+      )
+      require(response.statusCode in 200..299) {
+        "Desktop status unavailable (HTTP ${response.statusCode})"
+      }
+      val json = JSONObject(response.body)
+      val token = json.optString("pairingToken", "").trim().takeIf { it.length >= 4 }
+      val requireMaster = if (json.has("requireMasterEachTime") && !json.isNull("requireMasterEachTime")) {
+        json.optBoolean("requireMasterEachTime")
+      } else null
+      val lanPort = json.optInt("lanSyncPort", 0).takeIf { it in 1024..65535 }
+      val suggestedHotspot = json.optString("suggestedHotspotUrl", "").trim().takeIf { it.isNotEmpty() }
+      val pendingObj = json.optJSONObject("pendingSession")
+      val pendingPeer = pendingObj?.optString("peerLabel", "")?.trim()?.takeIf { it.isNotEmpty() }
+      val pendingTotal = pendingObj
+        ?.optJSONObject("diffReport")
+        ?.optJSONObject("counts")
+        ?.optInt("total", 0)
+        ?: 0
+      DesktopHostStatusProbe(
+        baseUrl = endpoint.baseUrl,
+        pairingToken = token,
+        requireMasterEachTime = requireMaster,
+        pendingReviewCount = pendingTotal.coerceAtLeast(0),
+        pendingReviewPeerLabel = pendingPeer,
+        lanSyncPort = lanPort,
+        suggestedHotspotUrl = suggestedHotspot,
       )
     }
   }
@@ -75,7 +134,7 @@ class LanSyncClient {
       val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
       require(pairingToken.isNotBlank()) { "Pairing key is missing." }
       val startedAt = System.nanoTime()
-      val response = executeHttpRequest(
+      val response = executeHttpRequestWithFallback(
         endpoint = endpoint,
         method = "GET",
         path = "/api/v1/snapshot",
@@ -102,7 +161,7 @@ class LanSyncClient {
       val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
       require(pairingToken.isNotBlank()) { "Pairing key is missing." }
       val encodedBody = SyncProtocolCodec.encodeSyncPayload(outgoingPayload)
-      val response = executeHttpRequest(
+      val response = executeHttpRequestWithFallback(
         endpoint = endpoint,
         method = "POST",
         path = "/api/v1/sync",
@@ -157,6 +216,30 @@ class LanSyncClient {
     return Socket()
   }
 
+  private fun executeHttpRequestWithFallback(
+    endpoint: ValidatedPeerEndpoint,
+    method: String,
+    path: String,
+    token: String?,
+    body: String?,
+    socketFactory: SocketFactory? = null,
+    connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+  ): HttpResponseFrame {
+    return try {
+      executeHttpRequest(endpoint, method, path, token, body, socketFactory, connectTimeoutMs)
+    } catch (e: SSLException) {
+      if (endpoint.scheme == "https") {
+        val httpFallback = endpoint.copy(
+          scheme = "http",
+          baseUrl = "http://${endpoint.host}:${endpoint.port}",
+        )
+        executeHttpRequest(httpFallback, method, path, token, body, socketFactory, connectTimeoutMs)
+      } else {
+        throw e
+      }
+    }
+  }
+
   private fun executeHttpRequest(
     endpoint: ValidatedPeerEndpoint,
     method: String,
@@ -164,11 +247,12 @@ class LanSyncClient {
     token: String?,
     body: String?,
     socketFactory: SocketFactory? = null,
+    connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
   ): HttpResponseFrame {
     val socket = createClientSocket(endpoint.scheme, socketFactory)
 
     return socket.use { sock ->
-      sock.connect(InetSocketAddress(endpoint.host, endpoint.port), CONNECT_TIMEOUT_MS)
+      sock.connect(InetSocketAddress(endpoint.host, endpoint.port), connectTimeoutMs)
       sock.soTimeout = READ_TIMEOUT_MS
 
       val bodyBytes = body?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
@@ -308,6 +392,7 @@ class LanSyncClient {
 
   companion object {
     private const val CONNECT_TIMEOUT_MS = 4_000
+    private const val FAST_DISCOVERY_TIMEOUT_MS = 900
     private const val READ_TIMEOUT_MS = 8_000
     private const val MAX_HEADER_BYTES = 16 * 1024
     private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024

@@ -59,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,6 +94,7 @@ fun DesktopSyncSheet(
   onSavePeerUrl: (String) -> Unit,
   onSavePort: (Int) -> Unit,
   onRegenerateToken: () -> Unit,
+  onSetPairingToken: (String) -> Unit = {},
   onRefreshNetwork: () -> Unit,
   onSyncNow: (String?) -> Unit,
   onTestConnection: (String?) -> Unit = {},
@@ -103,9 +106,14 @@ fun DesktopSyncSheet(
 
   var peerUrlDraft by remember(syncState.peerUrl) { mutableStateOf(syncState.peerUrl) }
   var portDraft by remember(syncState.serverPort) { mutableStateOf(syncState.serverPort.toString()) }
+  var customKeyDraft by remember { mutableStateOf("") }
   var validationError by remember { mutableStateOf<String?>(null) }
   var copiedHint by remember { mutableStateOf<String?>(null) }
   var showApiGuide by remember { mutableStateOf(false) }
+
+  LaunchedEffect(Unit) {
+    onRefreshNetwork()
+  }
 
   fun copyToClipboard(label: String, value: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
@@ -247,6 +255,92 @@ fun DesktopSyncSheet(
             text = lastSyncLabel,
             style = MaterialTheme.typography.labelSmall,
           )
+        }
+      }
+
+      // Detected Cadence Desktop Companion Status (Auto-discovered over Hotspot / LAN)
+      syncState.detectedDesktopHost?.let { desktopHost ->
+        val pcToken = desktopHost.pairingToken?.takeIf { it.isNotBlank() }
+        val mismatchedToken = pcToken?.takeIf { !it.equals(syncState.pairingToken, ignoreCase = true) }
+        val keyMismatch = mismatchedToken != null
+        Surface(
+          color = if (desktopHost.pendingReviewCount > 0 || keyMismatch) {
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f)
+          } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+          },
+          contentColor = if (desktopHost.pendingReviewCount > 0 || keyMismatch) {
+            MaterialTheme.colorScheme.onTertiaryContainer
+          } else {
+            MaterialTheme.colorScheme.onSecondaryContainer
+          },
+          shape = RoundedCornerShape(16.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("desktop_detected_host_card"),
+        ) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(14.dp),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = Icons.Outlined.CheckCircle,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "Cadence Desktop App Found",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                  text = desktopHost.baseUrl,
+                  style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                )
+              }
+            }
+
+            if (mismatchedToken != null) {
+              Text(
+                text = "Your PC app uses key $mismatchedToken, while this phone uses ${syncState.pairingToken.ifBlank { "(none)" }}. Tap below to match keys automatically.",
+                style = MaterialTheme.typography.bodySmall,
+              )
+              Button(
+                onClick = {
+                  validationError = null
+                  onSetPairingToken(mismatchedToken)
+                  if (peerUrlDraft.isBlank()) {
+                    peerUrlDraft = desktopHost.baseUrl
+                    onSavePeerUrl(desktopHost.baseUrl)
+                  }
+                  copiedHint = "Matched pairing key to PC ($mismatchedToken)"
+                },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .testTag("desktop_match_pc_key_button"),
+              ) {
+                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Match PC Key ($mismatchedToken)")
+              }
+            }
+
+            if (desktopHost.pendingReviewCount > 0) {
+              Text(
+                text = "Your PC has ${desktopHost.pendingReviewCount} Task/Block change${if (desktopHost.pendingReviewCount == 1) "" else "s"} open in the Master Review window. Confirm choices on your PC to finish syncing Tasks & Blocks.",
+                style = MaterialTheme.typography.bodySmall,
+              )
+            } else if (!keyMismatch && desktopHost.requireMasterEachTime == true) {
+              Text(
+                text = "Pairing key matches PC. Note: 'Review master each time' is ON in your Desktop app — confirm prompts in the PC window when changes differ.",
+                style = MaterialTheme.typography.bodySmall,
+              )
+            }
+          }
         }
       }
 
@@ -504,6 +598,52 @@ fun DesktopSyncSheet(
             }
           }
 
+          // Enter/paste Desktop's pairing key directly on phone
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            OutlinedTextField(
+              value = customKeyDraft,
+              onValueChange = { input ->
+                customKeyDraft = input.uppercase(Locale.US).filter {
+                  it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-'
+                }.take(32)
+                validationError = null
+              },
+              label = { Text("Enter PC pairing key") },
+              placeholder = { Text("e.g. AB12CD") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Characters,
+                autoCorrectEnabled = false,
+              ),
+              modifier = Modifier
+                .weight(1f)
+                .testTag("desktop_custom_token_input"),
+            )
+            OutlinedButton(
+              enabled = customKeyDraft.length >= 4,
+              onClick = {
+                val cleaned = customKeyDraft.trim().uppercase(Locale.US)
+                if (cleaned.length < 4) {
+                  validationError = "Pairing key must be 4 to 32 characters."
+                } else {
+                  validationError = null
+                  onSetPairingToken(cleaned)
+                  customKeyDraft = ""
+                  copiedHint = "Pairing key updated to $cleaned"
+                }
+              },
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("desktop_apply_custom_token_button"),
+            ) {
+              Text("Use key")
+            }
+          }
+
           // Optional port override
           Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -600,7 +740,7 @@ fun DesktopSyncSheet(
                     validationError = null
                     onSavePeerUrl(peer.baseUrl)
                   },
-                  label = { Text("${peer.serviceName} (${peer.host})") },
+                  label = { Text("${peer.serviceName} (${peer.host}:${peer.port})") },
                 )
               }
             }

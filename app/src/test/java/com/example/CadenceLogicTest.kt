@@ -708,4 +708,85 @@ class CadenceLogicTest {
     assertTrue(defaultState.diagnosticSteps.isEmpty())
     assertTrue(defaultState.activityLog.isEmpty())
   }
+
+  @Test
+  fun syncMergeEngine_preservesSubtaskRemindersAndDetectedDesktopFallback() {
+    val tOld = com.google.firebase.Timestamp(java.util.Date(1_000_000L))
+    val tNew = com.google.firebase.Timestamp(java.util.Date(2_000_000L))
+    val reminderAt1 = 1_850_000_000_000L
+    val reminderAt2 = 1_850_003_600_000L
+
+    val localTask = TaskItem(
+      id = "task-sub-rem",
+      title = "Release Launch",
+      subtasks = listOf(
+        com.example.data.model.SubtaskItem(
+          id = "sub-1",
+          title = "Tag build",
+          completed = false,
+          dueAtMillis = reminderAt1,
+          reminderEnabled = true,
+        ),
+        com.example.data.model.SubtaskItem(
+          id = "sub-2",
+          title = "Notify team",
+          completed = false,
+          dueAtMillis = reminderAt2,
+          reminderEnabled = true,
+        ),
+      ),
+      updatedAt = tOld,
+    )
+
+    // Desktop Temp_web_app strips dueAtMillis and reminderEnabled on subtasks and stamps newer updatedAt
+    val desktopUpdatedTask = TaskItem(
+      id = "task-sub-rem",
+      title = "Release Launch Updated",
+      subtasks = listOf(
+        com.example.data.model.SubtaskItem(
+          id = "sub-1",
+          title = "Tag build",
+          completed = false,
+          dueAtMillis = null,
+          reminderEnabled = false,
+        ),
+        com.example.data.model.SubtaskItem(
+          id = "sub-2",
+          title = "Notify team",
+          completed = true,
+          dueAtMillis = null,
+          reminderEnabled = false,
+        ),
+      ),
+      updatedAt = tNew,
+    )
+
+    val plan = com.example.sync.SyncMergeEngine.computeMergePlan(
+      localTasks = listOf(localTask),
+      localBlocks = emptyList(),
+      localJournalEntries = emptyList(),
+      localTombstones = com.example.sync.TombstoneSnapshot(),
+      remotePayload = com.example.sync.SyncPayloadDto(tasks = listOf(desktopUpdatedTask)),
+    )
+
+    val mergedTask = plan.tasks.upsertsFromRemote.single().item
+    assertEquals("Release Launch Updated", mergedTask.title)
+    assertEquals(reminderAt1, mergedTask.subtasks[0].dueAtMillis)
+    assertTrue(mergedTask.subtasks[0].reminderEnabled)
+    // Subtask 2 was completed on Desktop: keep timestamp history, disable alarm
+    assertEquals(reminderAt2, mergedTask.subtasks[1].dueAtMillis)
+    assertTrue(!mergedTask.subtasks[1].reminderEnabled)
+
+    val detectedHostState = com.example.sync.DesktopSyncUiState(
+      isEnabled = true,
+      autoHotspotSync = false,
+      detectedDesktopHost = com.example.sync.DetectedDesktopHostInfo(
+        baseUrl = "http://192.168.137.1:3000",
+        pairingToken = "ABC123",
+        requireMasterEachTime = true,
+        pendingReviewCount = 2,
+      ),
+    )
+    assertEquals("http://192.168.137.1:3000", detectedHostState.effectiveTargetPeerUrl)
+  }
 }
