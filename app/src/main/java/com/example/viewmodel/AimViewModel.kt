@@ -45,6 +45,7 @@ private data class AimFilterCriteria(
   val status: AimStatus? = null,
   val category: String? = null,
   val horizon: AimHorizon? = null,
+  val maxHorizonYears: Int? = null,
   val query: String = "",
 )
 
@@ -68,6 +69,9 @@ class AimViewModel(
 
   private val _selectedHorizonFilter = MutableStateFlow<AimHorizon?>(null)
   val selectedHorizonFilter: StateFlow<AimHorizon?> = _selectedHorizonFilter.asStateFlow()
+
+  private val _maxHorizonYearsFilter = MutableStateFlow<Int?>(null)
+  val maxHorizonYearsFilter: StateFlow<Int?> = _maxHorizonYearsFilter.asStateFlow()
 
   private val _searchQuery = MutableStateFlow("")
   val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -139,12 +143,14 @@ class AimViewModel(
     _selectedStatusFilter,
     _selectedCategoryFilter,
     _selectedHorizonFilter,
+    _maxHorizonYearsFilter,
     _searchQuery,
-  ) { status, category, horizon, query ->
+  ) { status, category, horizon, maxYears, query ->
     AimFilterCriteria(
       status = status,
       category = category,
       horizon = horizon,
+      maxHorizonYears = maxYears,
       query = query,
     )
   }
@@ -159,6 +165,7 @@ class AimViewModel(
       selectedStatus = criteria.status,
       selectedCategory = criteria.category,
       selectedHorizon = criteria.horizon,
+      maxHorizonYears = criteria.maxHorizonYears,
       searchQuery = criteria.query,
     )
   }
@@ -230,7 +237,15 @@ class AimViewModel(
   }
 
   fun toggleHorizonFilter(horizon: AimHorizon?) {
-    _selectedHorizonFilter.value = if (_selectedHorizonFilter.value == horizon) null else horizon
+    val next = if (_selectedHorizonFilter.value == horizon) null else horizon
+    _selectedHorizonFilter.value = next
+    if (next != null && next != AimHorizon.LONG_TERM) {
+      _maxHorizonYearsFilter.value = null
+    }
+  }
+
+  fun setMaxHorizonYearsFilter(years: Int?) {
+    _maxHorizonYearsFilter.value = years?.coerceIn(AimItem.MIN_CUSTOM_YEARS, AimItem.MAX_CUSTOM_YEARS)
   }
 
   fun setSearchQuery(query: String) {
@@ -245,6 +260,7 @@ class AimViewModel(
     _selectedStatusFilter.value = null
     _selectedCategoryFilter.value = null
     _selectedHorizonFilter.value = null
+    _maxHorizonYearsFilter.value = null
     _searchQuery.value = ""
   }
 
@@ -254,6 +270,7 @@ class AimViewModel(
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int?,
     status: AimStatus,
     targetAtMillis: Long?,
     milestones: List<AimMilestoneItem>,
@@ -263,6 +280,7 @@ class AimViewModel(
       _events.tryEmit(AimEvent.ShowError("Please enter a goal title."))
       return
     }
+    val safeHorizonYears = AimItem.normalizeHorizonYears(horizon, horizonYears)
     viewModelScope.launch {
       val result = if (editingAim == null) {
         dataSource.createAim(
@@ -270,6 +288,7 @@ class AimViewModel(
           description = description,
           category = category,
           horizon = horizon,
+          horizonYears = safeHorizonYears,
           status = status,
           targetAtMillis = targetAtMillis,
           milestones = milestones,
@@ -281,6 +300,7 @@ class AimViewModel(
           description = description,
           category = category,
           horizon = horizon,
+          horizonYears = safeHorizonYears,
           status = status,
           targetAtMillis = targetAtMillis,
           existingCompletedAtMillis = editingAim.completedAtMillis,
@@ -394,6 +414,7 @@ class AimViewModel(
         description = aim.description,
         category = aim.category,
         horizon = aim.horizonTier,
+        horizonYears = aim.customHorizonYears,
         status = aim.statusTier,
         targetAtMillis = aim.targetAtMillis,
         milestones = aim.milestones,

@@ -950,7 +950,7 @@ private fun DashboardAimsCard(
                     overflow = TextOverflow.Ellipsis,
                   )
                   Text(
-                    text = "${aim.category} · ${aim.horizonTier.label}",
+                    text = "${aim.category} · ${aim.horizonDisplayLabel()}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -958,7 +958,7 @@ private fun DashboardAimsCard(
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                  text = if (aim.hasMilestones) "${aim.milestoneProgressPercent}%" else aim.horizonTier.shortLabel,
+                  text = if (aim.hasMilestones) "${aim.milestoneProgressPercent}%" else aim.horizonShortDisplayLabel(),
                   style = MaterialTheme.typography.labelMedium.copy(
                     fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
                   ),

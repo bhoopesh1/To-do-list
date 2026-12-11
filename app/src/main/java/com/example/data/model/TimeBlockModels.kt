@@ -230,6 +230,15 @@ data class TimeBlockTimelinePlan(
   val rowIndexBySlotIndex: List<Int>,
 )
 
+data class JumpTargetResolution(
+  val targetMinute: Int,
+  val rowIndex: Int,
+  val rowKey: String,
+  val isOccupied: Boolean,
+  val suggestedBlockStartMinute: Int,
+  val suggestedBlockDurationMinutes: Int,
+)
+
 object TimeBlockTimelineLayout {
 
   fun blocksOverlap(
@@ -446,6 +455,83 @@ object TimeBlockTimelineLayout {
     return TimeBlockTimelinePlan(
       rows = rows,
       rowIndexBySlotIndex = rowIndexBySlotIndex,
+    )
+  }
+
+  fun resolveJumpTarget(
+    timelinePlan: TimeBlockTimelinePlan,
+    dayBlocks: List<TimeBlockItem>,
+    slotMinutes: Int,
+    dayStartMinute: Int,
+    dayEndMinute: Int,
+    targetMinute: Int,
+  ): JumpTargetResolution? {
+    val rows = timelinePlan.rows
+    if (rows.isEmpty()) return null
+
+    val safeDayStart = dayStartMinute.coerceIn(0, 1380)
+    val safeDayEnd = dayEndMinute.coerceIn(safeDayStart + 60, 1440)
+    val safeSlot = slotMinutes.coerceIn(5, 1440)
+    val clampedMinute = targetMinute.coerceIn(safeDayStart, (safeDayEnd - 1).coerceAtLeast(safeDayStart))
+
+    var matchedIndex = rows.indexOfFirst { row ->
+      when (row) {
+        is TimeBlockTimelineRow.EmptySlot -> clampedMinute in row.slotStart until row.slotEnd
+        is TimeBlockTimelineRow.OccupiedSpan ->
+          clampedMinute in row.occupiedStartMinute until row.occupiedEndMinute
+      }
+    }
+
+    if (matchedIndex < 0) {
+      matchedIndex = rows.indices.minByOrNull { idx ->
+        when (val row = rows[idx]) {
+          is TimeBlockTimelineRow.EmptySlot -> when {
+            clampedMinute < row.slotStart -> row.slotStart - clampedMinute
+            clampedMinute >= row.slotEnd -> clampedMinute - row.slotEnd + 1
+            else -> 0
+          }
+          is TimeBlockTimelineRow.OccupiedSpan -> when {
+            clampedMinute < row.occupiedStartMinute -> row.occupiedStartMinute - clampedMinute
+            clampedMinute >= row.occupiedEndMinute -> clampedMinute - row.occupiedEndMinute + 1
+            else -> 0
+          }
+        }
+      } ?: 0
+    }
+
+    val matchedRow = rows[matchedIndex]
+    val preferredDuration = if (safeSlot <= 180) safeSlot else 60
+    val (isOccupied, suggestedStart, suggestedDuration) = when (matchedRow) {
+      is TimeBlockTimelineRow.EmptySlot -> {
+        val start = if (
+          clampedMinute in matchedRow.slotStart until matchedRow.slotEnd &&
+          matchedRow.slotEnd - clampedMinute >= TimeBlockItem.MIN_DURATION_MINUTES
+        ) {
+          clampedMinute
+        } else {
+          matchedRow.slotStart
+        }
+        val room = (matchedRow.slotEnd - start).coerceAtLeast(TimeBlockItem.MIN_DURATION_MINUTES)
+        Triple(false, start, preferredDuration.coerceAtMost(room))
+      }
+      is TimeBlockTimelineRow.OccupiedSpan -> {
+        val nextFree = nextAvailableStartMinute(
+          dayBlocks = dayBlocks,
+          preferredStartMinute = clampedMinute,
+          durationMinutes = preferredDuration.coerceAtMost(60),
+          dayEndMinute = safeDayEnd,
+        ) ?: clampedMinute.coerceIn(0, 1435)
+        Triple(true, nextFree, preferredDuration.coerceAtMost(60))
+      }
+    }
+
+    return JumpTargetResolution(
+      targetMinute = clampedMinute,
+      rowIndex = matchedIndex,
+      rowKey = matchedRow.rowKey,
+      isOccupied = isOccupied,
+      suggestedBlockStartMinute = suggestedStart,
+      suggestedBlockDurationMinutes = suggestedDuration,
     )
   }
 }

@@ -526,6 +526,50 @@ test("Aims: owner can create, list, update status/milestones/fields, link tasks/
   );
   await assertFails(bobDb.collection(`users/${ALICE_UID}/aims`).doc("aim_1").delete());
 
+  // Custom multi-year horizon (2 to 200 years) create & update succeeds
+  await assertSucceeds(
+    aliceAims.doc("aim_multi_25").set(
+      validAimPayload(ALICE_UID, { horizon: "LONG_TERM", horizonYears: 25 })
+    )
+  );
+  await assertSucceeds(
+    aliceAims.doc("aim_multi_25").update({
+      horizon: "LONG_TERM",
+      horizonYears: 200,
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+  // Clearing horizonYears back to shorter horizon succeeds
+  await assertSucceeds(
+    aliceAims.doc("aim_multi_25").update({
+      horizon: "THIS_YEAR",
+      horizonYears: null,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Rejects invalid horizonYears (< 2, > 200, non-int, or paired with non-LONG_TERM)
+  await assertFails(
+    aliceAims.doc("aim_bad_years_low").set(
+      validAimPayload(ALICE_UID, { horizon: "LONG_TERM", horizonYears: 1 })
+    )
+  );
+  await assertFails(
+    aliceAims.doc("aim_bad_years_high").set(
+      validAimPayload(ALICE_UID, { horizon: "LONG_TERM", horizonYears: 201 })
+    )
+  );
+  await assertFails(
+    aliceAims.doc("aim_bad_years_type").set(
+      validAimPayload(ALICE_UID, { horizon: "LONG_TERM", horizonYears: "10" })
+    )
+  );
+  await assertFails(
+    aliceAims.doc("aim_bad_years_tier").set(
+      validAimPayload(ALICE_UID, { horizon: "QUARTER", horizonYears: 10 })
+    )
+  );
+
   // Rejects invalid horizon, invalid status, @DocumentId id, ghost key, empty milestone title, oversized milestones
   await assertFails(aliceAims.doc("aim_bad_h").set(validAimPayload(ALICE_UID, { horizon: "DECADE" })));
   await assertFails(aliceAims.doc("aim_bad_s").set(validAimPayload(ALICE_UID, { status: "DELETED" })));
@@ -539,6 +583,7 @@ test("Aims: owner can create, list, update status/milestones/fields, link tasks/
 
   // Owner delete succeeds
   await assertSucceeds(aliceAims.doc("aim_1").delete());
+  await assertSucceeds(aliceAims.doc("aim_multi_25").delete());
 });
 
 

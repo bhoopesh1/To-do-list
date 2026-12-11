@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateIntAsState
@@ -7,7 +8,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,13 +28,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.Battery3Bar
 import androidx.compose.material.icons.outlined.Bedtime
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelfImprovement
 import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material.icons.outlined.Spa
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -58,14 +62,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -73,8 +75,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +91,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.JournalEntryItem
@@ -145,305 +148,882 @@ fun JournalScreen(
 ) {
   val todayKey = remember { TimeBlockFormatters.dayKeyForMillis() }
   var promptOffset by rememberSaveable { mutableIntStateOf(0) }
+  var showCompactPageIndex by rememberSaveable { mutableStateOf(false) }
+  var showCompactTools by rememberSaveable { mutableStateOf(false) }
   val activePrompt = remember(todayKey, promptOffset) {
     JournalPrompts.promptForDay(todayKey, promptOffset)
   }
   val haptic = LocalHapticFeedback.current
-  var compactReadingEntry by remember { mutableStateOf<JournalEntryItem?>(null) }
+
+  val activeIndex = remember(filteredEntries, selectedEntry?.id) {
+    if (filteredEntries.isEmpty()) {
+      -1
+    } else {
+      val idx = filteredEntries.indexOfFirst { it.id == selectedEntry?.id }
+      if (idx >= 0) idx else 0
+    }
+  }
+  val activeEntry = filteredEntries.getOrNull(activeIndex)
+  val hasActiveFilters = searchQuery.isNotBlank() || selectedMoodFilter != null || pinnedOnly
+
+  val deleteAndAdvance: (JournalEntryItem) -> Unit = { entry ->
+    if (entry.id == selectedEntry?.id) {
+      val nextTarget = filteredEntries.firstOrNull { it.id != entry.id }
+      if (nextTarget != null) {
+        onSelectEntry(nextTarget)
+      } else {
+        onClearSelectedEntry()
+      }
+    }
+    onDeleteEntry(entry)
+  }
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val isExpanded = maxWidth >= 840.dp
 
-    Row(modifier = Modifier.fillMaxSize()) {
-      LazyColumn(
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    if (isExpanded) {
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier
-          .weight(if (isExpanded) 0.56f else 1f)
-          .fillMaxHeight()
-          .testTag("journal_list"),
+          .fillMaxSize()
+          .padding(horizontal = 20.dp, vertical = 16.dp),
       ) {
-        // Editorial Header
-        item(key = "journal_header", contentType = "header") {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "DAILY JOURNAL",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              Spacer(modifier = Modifier.height(4.dp))
-              Text(
-                text = "Reflections",
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-              )
-            }
-
-            SyncStatusPill(
+        // Left Page Index Sidebar
+        LazyColumn(
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier
+            .weight(0.37f)
+            .fillMaxHeight()
+            .testTag("journal_page_index_sidebar"),
+        ) {
+          item(key = "journal_header", contentType = "header") {
+            JournalHeaderRow(
               isOnline = isOnline,
               hasPendingWrites = hasPendingWrites,
               isGuest = isGuest,
             )
           }
-        }
 
-        // Streak & Writing Insights Hero Card
-        item(key = "journal_insights", contentType = "insights") {
-          JournalInsightsCard(
-            metrics = metrics,
-            onWriteToday = { onNewEntry(todayKey, activePrompt) },
-          )
-        }
+          item(key = "journal_insights", contentType = "insights") {
+            JournalInsightsCard(
+              metrics = metrics,
+              onWriteToday = { onNewEntry(todayKey, activePrompt) },
+            )
+          }
 
-        // Guided Daily Prompt Card
-        item(key = "daily_prompt", contentType = "prompt_card") {
-          DailyPromptCard(
-            prompt = activePrompt,
-            onCyclePrompt = {
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              promptOffset++
-            },
-            onReflectWithPrompt = {
-              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-              onNewEntry(todayKey, activePrompt)
-            },
-          )
-        }
+          item(key = "daily_prompt", contentType = "prompt_card") {
+            DailyPromptCard(
+              prompt = activePrompt,
+              onCyclePrompt = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                promptOffset++
+              },
+              onReflectWithPrompt = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onNewEntry(todayKey, activePrompt)
+              },
+            )
+          }
 
-        // Search Bar
-        item(key = "journal_search", contentType = "search") {
-          OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            singleLine = true,
-            placeholder = { Text("Search reflections, gratitude, or tags...") },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            trailingIcon = {
-              if (searchQuery.isNotEmpty()) {
-                IconButton(onClick = { onSearchQueryChange("") }) {
-                  Icon(Icons.Outlined.Close, contentDescription = "Clear search")
-                }
-              }
-            },
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-              unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("journal_search_input"),
-          )
-        }
+          item(key = "journal_search", contentType = "search") {
+            JournalSearchBar(
+              searchQuery = searchQuery,
+              onSearchQueryChange = onSearchQueryChange,
+            )
+          }
 
-        // Mood + Pinned Filter Strip
-        item(key = "journal_filters", contentType = "filters") {
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState()),
-          ) {
-            FilterChip(
-              selected = pinnedOnly,
-              onClick = {
+          item(key = "journal_filters", contentType = "filters") {
+            JournalFilterStrip(
+              metrics = metrics,
+              selectedMoodFilter = selectedMoodFilter,
+              pinnedOnly = pinnedOnly,
+              onTogglePinnedOnly = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onTogglePinnedOnly()
               },
-              label = {
-                Text(
-                  if (metrics.pinnedCount > 0) "Pinned (${metrics.pinnedCount})" else "Pinned",
-                )
+              onToggleMoodFilter = { mood ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleMoodFilter(mood)
               },
-              leadingIcon = {
-                Icon(
-                  imageVector = if (pinnedOnly) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                  contentDescription = null,
-                  modifier = Modifier.size(16.dp),
-                )
-              },
-              modifier = Modifier.testTag("journal_filter_pinned"),
             )
+          }
 
-            JournalMood.entries.forEach { mood ->
-              val selected = selectedMoodFilter == mood
-              val count = metrics.moodCounts[mood] ?: 0
-              val (containerTint, contentTint) = moodColors(mood)
-              FilterChip(
-                selected = selected,
+          item(key = "journal_index_heading", contentType = "index_header") {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            ) {
+              Text(
+                text = "PAGE INDEX (${filteredEntries.size})",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              if (hasActiveFilters) {
+                TextButton(
+                  onClick = onClearFilters,
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                  Text("Clear filters")
+                }
+              }
+            }
+          }
+
+          if (entriesState is UiState.Success && filteredEntries.isNotEmpty()) {
+            itemsIndexed(
+              items = filteredEntries,
+              key = { _, entry -> entry.id },
+              contentType = { _, _ -> "journal_page_index_row" },
+            ) { index, entry ->
+              JournalPageIndexRow(
+                pageNumber = index + 1,
+                entry = entry,
+                todayKey = todayKey,
+                isSelected = activeEntry?.id == entry.id,
                 onClick = {
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  onToggleMoodFilter(mood)
+                  onSelectEntry(entry)
                 },
-                label = {
-                  Text(if (count > 0) "${mood.label} ($count)" else mood.label)
-                },
-                leadingIcon = {
-                  Icon(
-                    imageVector = moodIcon(mood),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                  )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = containerTint,
-                  selectedLabelColor = contentTint,
-                  selectedLeadingIconColor = contentTint,
-                ),
-                modifier = Modifier.testTag("journal_filter_${mood.name.lowercase()}"),
+                modifier = Modifier.animateItem(),
               )
             }
           }
+
+          item(key = "journal_sidebar_bottom") {
+            Spacer(modifier = Modifier.height(80.dp))
+          }
         }
 
-        // Content List
-        when (entriesState) {
-          is UiState.Loading -> {
-            item(key = "journal_loading") {
+        // Right Active Page View Pane
+        Column(
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier
+            .weight(0.63f)
+            .fillMaxHeight()
+            .testTag("journal_page_view_pane"),
+        ) {
+          when (entriesState) {
+            is UiState.Loading -> {
               Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(180.dp),
+                modifier = Modifier.fillMaxSize(),
               ) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
               }
             }
+
+            is UiState.Error -> {
+              JournalErrorCard(message = entriesState.message)
+            }
+
+            is UiState.Success -> {
+              if (entriesState.data.isEmpty()) {
+                JournalEmptyCard(
+                  onStartWriting = { onNewEntry(todayKey, activePrompt) },
+                )
+              } else if (activeEntry == null) {
+                JournalNoMatchesCard(onClearFilters = onClearFilters)
+              } else {
+                JournalPageNavigationBar(
+                  activeIndex = activeIndex,
+                  totalPages = filteredEntries.size,
+                  activeDayLabel = TimeBlockFormatters.formatDayTitle(activeEntry.dayKey, todayKey),
+                  canNavigatePrev = activeIndex > 0,
+                  canNavigateNext = activeIndex < filteredEntries.lastIndex,
+                  onPrevPage = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    filteredEntries.getOrNull(activeIndex - 1)?.let(onSelectEntry)
+                  },
+                  onNextPage = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    filteredEntries.getOrNull(activeIndex + 1)?.let(onSelectEntry)
+                  },
+                  onIndicatorClick = null,
+                )
+
+                ActiveJournalPageCard(
+                  entry = activeEntry,
+                  pageNumber = activeIndex + 1,
+                  totalPages = filteredEntries.size,
+                  todayKey = todayKey,
+                  onTogglePinned = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onTogglePinned(activeEntry)
+                  },
+                  onEdit = { onEditEntry(activeEntry) },
+                  onDelete = { deleteAndAdvance(activeEntry) },
+                  modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                )
+              }
+            }
+          }
+        }
+      }
+    } else {
+      // Compact Page View with toggleable Page Index & Insights/Filter Drawer
+      val compactPageScroll = rememberScrollState()
+      LaunchedEffect(activeEntry?.id) {
+        compactPageScroll.scrollTo(0)
+      }
+
+      Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+          .fillMaxSize()
+          .verticalScroll(compactPageScroll)
+          .padding(horizontal = 18.dp, vertical = 14.dp)
+          .padding(bottom = 84.dp)
+          .testTag("journal_page_view_compact"),
+      ) {
+        JournalHeaderRow(
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          isGuest = isGuest,
+        )
+
+        // Compact Utility Action Bar
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        ) {
+          FilterChip(
+            selected = showCompactPageIndex,
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              showCompactPageIndex = !showCompactPageIndex
+            },
+            label = {
+              Text(
+                if (filteredEntries.isNotEmpty()) "Page Index (${filteredEntries.size})" else "Page Index",
+              )
+            },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.AutoMirrored.Outlined.List,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            modifier = Modifier.testTag("journal_index_toggle_button"),
+          )
+
+          FilterChip(
+            selected = showCompactTools || hasActiveFilters,
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              showCompactTools = !showCompactTools
+            },
+            label = {
+              val filterCount = (if (selectedMoodFilter != null) 1 else 0) +
+                (if (pinnedOnly) 1 else 0) +
+                (if (searchQuery.isNotBlank()) 1 else 0)
+              Text(if (filterCount > 0) "Filters & Streak ($filterCount)" else "Filters & Streak")
+            },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Outlined.Tune,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            modifier = Modifier.testTag("journal_tools_toggle_button"),
+          )
+
+          Surface(
+            color = if (metrics.currentStreak > 0) {
+              MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            } else {
+              MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            },
+            shape = RoundedCornerShape(10.dp),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier
+                .clickable { showCompactTools = !showCompactTools }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.LocalFireDepartment,
+                contentDescription = null,
+                tint = if (metrics.currentStreak > 0) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(15.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = "${metrics.currentStreak}d",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
           }
 
-          is UiState.Error -> {
-            item(key = "journal_error") {
-              Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                shape = MaterialTheme.shapes.large,
+          if (!metrics.hasTodayEntry) {
+            Button(
+              onClick = { onNewEntry(todayKey, activePrompt) },
+              shape = MaterialTheme.shapes.small,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+              modifier = Modifier
+                .heightIn(min = 36.dp)
+                .testTag("journal_write_today_button"),
+            ) {
+              Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Write")
+            }
+          }
+        }
+
+        // Collapsible Page Index Sidebar Drawer (Compact)
+        AnimatedVisibility(visible = showCompactPageIndex && filteredEntries.isNotEmpty()) {
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.large,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("journal_compact_index_panel"),
+          ) {
+            Column(
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.padding(14.dp),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
               ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                  Text("Journal sync issue", style = MaterialTheme.typography.titleMedium)
-                  Spacer(modifier = Modifier.height(4.dp))
-                  Text(entriesState.message, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                  text = "PAGE INDEX (${filteredEntries.size})",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+                TextButton(
+                  onClick = { showCompactPageIndex = false },
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                  Text("Hide")
+                }
+              }
+
+              LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(max = 260.dp),
+              ) {
+                itemsIndexed(
+                  items = filteredEntries,
+                  key = { _, entry -> entry.id },
+                ) { index, entry ->
+                  JournalPageIndexRow(
+                    pageNumber = index + 1,
+                    entry = entry,
+                    todayKey = todayKey,
+                    isSelected = activeEntry?.id == entry.id,
+                    onClick = {
+                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                      onSelectEntry(entry)
+                      showCompactPageIndex = false
+                    },
+                  )
                 }
               }
             }
+          }
+        }
+
+        // Collapsible Insights, Prompt & Filters Drawer
+        AnimatedVisibility(visible = showCompactTools) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            JournalInsightsCard(
+              metrics = metrics,
+              onWriteToday = { onNewEntry(todayKey, activePrompt) },
+            )
+            DailyPromptCard(
+              prompt = activePrompt,
+              onCyclePrompt = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                promptOffset++
+              },
+              onReflectWithPrompt = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onNewEntry(todayKey, activePrompt)
+              },
+            )
+            JournalSearchBar(
+              searchQuery = searchQuery,
+              onSearchQueryChange = onSearchQueryChange,
+            )
+            JournalFilterStrip(
+              metrics = metrics,
+              selectedMoodFilter = selectedMoodFilter,
+              pinnedOnly = pinnedOnly,
+              onTogglePinnedOnly = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onTogglePinnedOnly()
+              },
+              onToggleMoodFilter = { mood ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleMoodFilter(mood)
+              },
+            )
+          }
+        }
+
+        when (entriesState) {
+          is UiState.Loading -> {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp),
+            ) {
+              CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+          }
+
+          is UiState.Error -> {
+            JournalErrorCard(message = entriesState.message)
           }
 
           is UiState.Success -> {
             if (entriesState.data.isEmpty()) {
-              item(key = "journal_empty") {
-                JournalEmptyCard(
-                  onStartWriting = { onNewEntry(todayKey, activePrompt) },
-                )
-              }
-            } else if (filteredEntries.isEmpty()) {
-              item(key = "journal_no_matches") {
-                Surface(
-                  color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                  shape = MaterialTheme.shapes.large,
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp),
-                  ) {
-                    Text(
-                      text = "No matching entries",
-                      style = MaterialTheme.typography.titleMedium,
-                      color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                      text = "Try clearing your mood filter or search query.",
-                      style = MaterialTheme.typography.bodyMedium,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedButton(onClick = onClearFilters) {
-                      Text("Reset filters")
-                    }
-                  }
-                }
-              }
+              JournalInsightsCard(
+                metrics = metrics,
+                onWriteToday = { onNewEntry(todayKey, activePrompt) },
+              )
+              DailyPromptCard(
+                prompt = activePrompt,
+                onCyclePrompt = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  promptOffset++
+                },
+                onReflectWithPrompt = {
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  onNewEntry(todayKey, activePrompt)
+                },
+              )
+              JournalEmptyCard(
+                onStartWriting = { onNewEntry(todayKey, activePrompt) },
+              )
+            } else if (activeEntry == null) {
+              JournalNoMatchesCard(onClearFilters = onClearFilters)
             } else {
-              items(
-                items = filteredEntries,
-                key = { it.id },
-                contentType = { "journal_card" },
-              ) { entry ->
-                JournalEntryCard(
-                  entry = entry,
-                  todayKey = todayKey,
-                  isSelected = isExpanded && selectedEntry?.id == entry.id,
-                  onClick = {
-                    if (isExpanded) {
-                      onSelectEntry(entry)
-                    } else {
-                      compactReadingEntry = entry
-                    }
-                  },
-                  onTogglePinned = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onTogglePinned(entry)
-                  },
-                  onEdit = { onEditEntry(entry) },
-                  onDelete = { onDeleteEntry(entry) },
-                  modifier = Modifier.animateItem(),
-                )
-              }
+              JournalPageNavigationBar(
+                activeIndex = activeIndex,
+                totalPages = filteredEntries.size,
+                activeDayLabel = TimeBlockFormatters.formatDayTitle(activeEntry.dayKey, todayKey),
+                canNavigatePrev = activeIndex > 0,
+                canNavigateNext = activeIndex < filteredEntries.lastIndex,
+                onPrevPage = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  filteredEntries.getOrNull(activeIndex - 1)?.let(onSelectEntry)
+                },
+                onNextPage = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  filteredEntries.getOrNull(activeIndex + 1)?.let(onSelectEntry)
+                },
+                onIndicatorClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  showCompactPageIndex = !showCompactPageIndex
+                },
+              )
+
+              ActiveJournalPageCard(
+                entry = activeEntry,
+                pageNumber = activeIndex + 1,
+                totalPages = filteredEntries.size,
+                todayKey = todayKey,
+                onTogglePinned = {
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  onTogglePinned(activeEntry)
+                },
+                onEdit = { onEditEntry(activeEntry) },
+                onDelete = { deleteAndAdvance(activeEntry) },
+                scrollableInternally = false,
+                modifier = Modifier.fillMaxWidth(),
+              )
             }
           }
         }
+      }
+    }
+  }
+}
 
-        item(key = "journal_bottom_spacer") {
-          Spacer(modifier = Modifier.height(80.dp))
+@Composable
+private fun JournalHeaderRow(
+  isOnline: Boolean,
+  hasPendingWrites: Boolean,
+  isGuest: Boolean,
+) {
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = "DAILY JOURNAL",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Spacer(modifier = Modifier.height(4.dp))
+      Text(
+        text = "Reflections",
+        style = MaterialTheme.typography.headlineLarge,
+        color = MaterialTheme.colorScheme.onBackground,
+      )
+    }
+
+    SyncStatusPill(
+      isOnline = isOnline,
+      hasPendingWrites = hasPendingWrites,
+      isGuest = isGuest,
+    )
+  }
+}
+
+@Composable
+private fun JournalSearchBar(
+  searchQuery: String,
+  onSearchQueryChange: (String) -> Unit,
+) {
+  OutlinedTextField(
+    value = searchQuery,
+    onValueChange = onSearchQueryChange,
+    singleLine = true,
+    placeholder = { Text("Search reflections, gratitude, or tags...") },
+    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+    trailingIcon = {
+      if (searchQuery.isNotEmpty()) {
+        IconButton(onClick = { onSearchQueryChange("") }) {
+          Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+        }
+      }
+    },
+    shape = RoundedCornerShape(14.dp),
+    colors = OutlinedTextFieldDefaults.colors(
+      focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+      unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    ),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("journal_search_input"),
+  )
+}
+
+@Composable
+private fun JournalFilterStrip(
+  metrics: JournalMetrics,
+  selectedMoodFilter: JournalMood?,
+  pinnedOnly: Boolean,
+  onTogglePinnedOnly: () -> Unit,
+  onToggleMoodFilter: (JournalMood) -> Unit,
+) {
+  Row(
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .horizontalScroll(rememberScrollState()),
+  ) {
+    FilterChip(
+      selected = pinnedOnly,
+      onClick = onTogglePinnedOnly,
+      label = {
+        Text(if (metrics.pinnedCount > 0) "Pinned (${metrics.pinnedCount})" else "Pinned")
+      },
+      leadingIcon = {
+        Icon(
+          imageVector = if (pinnedOnly) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+          contentDescription = null,
+          modifier = Modifier.size(16.dp),
+        )
+      },
+      modifier = Modifier.testTag("journal_filter_pinned"),
+    )
+
+    JournalMood.entries.forEach { mood ->
+      val selected = selectedMoodFilter == mood
+      val count = metrics.moodCounts[mood] ?: 0
+      val (containerTint, contentTint) = moodColors(mood)
+      FilterChip(
+        selected = selected,
+        onClick = { onToggleMoodFilter(mood) },
+        label = {
+          Text(if (count > 0) "${mood.label} ($count)" else mood.label)
+        },
+        leadingIcon = {
+          Icon(
+            imageVector = moodIcon(mood),
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+        },
+        colors = FilterChipDefaults.filterChipColors(
+          selectedContainerColor = containerTint,
+          selectedLabelColor = contentTint,
+          selectedLeadingIconColor = contentTint,
+        ),
+        modifier = Modifier.testTag("journal_filter_${mood.name.lowercase()}"),
+      )
+    }
+  }
+}
+
+@Composable
+private fun JournalPageNavigationBar(
+  activeIndex: Int,
+  totalPages: Int,
+  activeDayLabel: String,
+  canNavigatePrev: Boolean,
+  canNavigateNext: Boolean,
+  onPrevPage: () -> Unit,
+  onNextPage: () -> Unit,
+  onIndicatorClick: (() -> Unit)?,
+) {
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    shape = MaterialTheme.shapes.medium,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+      OutlinedButton(
+        onClick = onPrevPage,
+        enabled = canNavigatePrev,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("journal_prev_page_button"),
+      ) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+          contentDescription = "Previous page",
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+        Text("Prev")
+      }
+
+      Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+          .weight(1f, fill = false)
+          .padding(horizontal = 8.dp)
+          .clip(RoundedCornerShape(12.dp))
+          .then(
+            if (onIndicatorClick != null) {
+              Modifier.clickable(onClick = onIndicatorClick)
+            } else {
+              Modifier
+            },
+          )
+          .testTag("journal_page_indicator"),
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        ) {
+          Text(
+            text = "Page ${activeIndex + 1} of $totalPages",
+            style = MaterialTheme.typography.labelLarge.copy(
+              fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+              fontWeight = FontWeight.SemiBold,
+            ),
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            maxLines = 1,
+          )
+          Text(
+            text = activeDayLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
 
-      if (isExpanded) {
-        VerticalJournalDetailPane(
-          entry = selectedEntry,
-          todayKey = todayKey,
-          onTogglePinned = { entry -> onTogglePinned(entry) },
-          onEdit = { entry -> onEditEntry(entry) },
-          onDelete = { entry ->
-            onClearSelectedEntry()
-            onDeleteEntry(entry)
-          },
-          onNewEntry = { onNewEntry(todayKey, activePrompt) },
-          modifier = Modifier
-            .weight(0.44f)
-            .fillMaxHeight()
-            .padding(top = 16.dp, end = 20.dp, bottom = 16.dp),
+      OutlinedButton(
+        onClick = onNextPage,
+        enabled = canNavigateNext,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("journal_next_page_button"),
+      ) {
+        Text("Next")
+        Spacer(modifier = Modifier.width(2.dp))
+        Icon(
+          imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+          contentDescription = "Next page",
+          modifier = Modifier.size(18.dp),
         )
       }
     }
   }
+}
 
-  val readerEntry = compactReadingEntry
-  if (readerEntry != null) {
-    JournalReaderSheet(
-      entry = readerEntry,
+@Composable
+private fun JournalPageIndexRow(
+  pageNumber: Int,
+  entry: JournalEntryItem,
+  todayKey: String,
+  isSelected: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val mood = entry.moodTier
+  val (moodBg, moodFg) = moodColors(mood)
+  val borderColor by animateColorAsState(
+    targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+    animationSpec = tween(150),
+    label = "journalIndexBorder",
+  )
+  val containerColor by animateColorAsState(
+    targetValue = if (isSelected) {
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+    } else {
+      MaterialTheme.colorScheme.surfaceContainerLowest
+    },
+    animationSpec = tween(150),
+    label = "journalIndexBg",
+  )
+
+  Card(
+    onClick = onClick,
+    shape = MaterialTheme.shapes.medium,
+    colors = CardDefaults.cardColors(containerColor = containerColor),
+    border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("journal_page_index_${entry.id}"),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+      Surface(
+        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.size(width = 32.dp, height = 28.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text(
+            text = pageNumber.toString(),
+            style = MaterialTheme.typography.labelMedium.copy(
+              fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+            ),
+          )
+        }
+      }
+
+      Column(modifier = Modifier.weight(1f)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = TimeBlockFormatters.formatDayTitle(entry.dayKey, todayKey),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+          )
+          MoodBadge(mood = mood, background = moodBg, foreground = moodFg)
+          if (entry.pinned) {
+            Icon(
+              imageVector = Icons.Filled.Bookmark,
+              contentDescription = "Pinned",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(13.dp),
+            )
+          }
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = entry.title,
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onBackground,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      Text(
+        text = "${entry.wordCount}w",
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+        ),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ActiveJournalPageCard(
+  entry: JournalEntryItem,
+  pageNumber: Int,
+  totalPages: Int,
+  todayKey: String,
+  onTogglePinned: () -> Unit,
+  onEdit: () -> Unit,
+  onDelete: () -> Unit,
+  modifier: Modifier = Modifier,
+  scrollableInternally: Boolean = true,
+) {
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    shape = MaterialTheme.shapes.large,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier = modifier.testTag("journal_page_card"),
+  ) {
+    val bodyModifier = if (scrollableInternally) {
+      Modifier
+        .fillMaxSize()
+        .verticalScroll(rememberScrollState())
+        .padding(22.dp)
+        .padding(bottom = 72.dp)
+    } else {
+      Modifier
+        .fillMaxWidth()
+        .padding(18.dp)
+    }
+
+    JournalFullEntryBody(
+      entry = entry,
+      pageNumber = pageNumber,
+      totalPages = totalPages,
       todayKey = todayKey,
-      onDismiss = { compactReadingEntry = null },
-      onTogglePinned = {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onTogglePinned(readerEntry)
-        compactReadingEntry = readerEntry.copy(pinned = !readerEntry.pinned)
-      },
-      onEdit = {
-        compactReadingEntry = null
-        onEditEntry(readerEntry)
-      },
-      onDelete = {
-        compactReadingEntry = null
-        onDeleteEntry(readerEntry)
-      },
+      onTogglePinned = onTogglePinned,
+      onEdit = onEdit,
+      onDelete = onDelete,
+      modifier = bodyModifier,
     )
   }
 }
@@ -528,7 +1108,6 @@ private fun JournalInsightsCard(
             onClick = onWriteToday,
             shape = MaterialTheme.shapes.small,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            modifier = Modifier.testTag("journal_write_today_button"),
           ) {
             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
@@ -615,7 +1194,7 @@ private fun DailyPromptCard(
         IconButton(
           onClick = onCyclePrompt,
           modifier = Modifier
-            .size(36.dp)
+            .minimumInteractiveComponentSize()
             .testTag("cycle_journal_prompt_button"),
         ) {
           Icon(
@@ -651,201 +1230,6 @@ private fun DailyPromptCard(
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun JournalEntryCard(
-  entry: JournalEntryItem,
-  todayKey: String,
-  isSelected: Boolean,
-  onClick: () -> Unit,
-  onTogglePinned: () -> Unit,
-  onEdit: () -> Unit,
-  onDelete: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val mood = entry.moodTier
-  val (moodBg, moodFg) = moodColors(mood)
-  val borderColor by animateColorAsState(
-    targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-    animationSpec = tween(150),
-    label = "journalCardBorder",
-  )
-
-  Card(
-    onClick = onClick,
-    shape = MaterialTheme.shapes.medium,
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-    border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
-    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-    modifier = modifier
-      .fillMaxWidth()
-      .testTag("journal_card_${entry.id}"),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(16.dp),
-    ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier.weight(1f),
-        ) {
-          Text(
-            text = TimeBlockFormatters.formatDayTitle(entry.dayKey, todayKey),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          MoodBadge(mood = mood, background = moodBg, foreground = moodFg)
-          EnergyDots(level = entry.energyLevel)
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          IconButton(
-            onClick = onTogglePinned,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .testTag("journal_pin_${entry.id}"),
-          ) {
-            Icon(
-              imageVector = if (entry.pinned) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-              contentDescription = if (entry.pinned) "Unpin entry" else "Pin entry",
-              tint = if (entry.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-          IconButton(
-            onClick = onEdit,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .testTag("journal_edit_${entry.id}"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Edit,
-              contentDescription = "Edit entry",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(18.dp),
-            )
-          }
-        }
-      }
-
-      Spacer(modifier = Modifier.height(6.dp))
-      Text(
-        text = entry.title,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onBackground,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-
-      if (entry.content.isNotBlank()) {
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-          text = entry.content,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 3,
-          overflow = TextOverflow.Ellipsis,
-        )
-      } else if (entry.promptAnswer.isNotBlank()) {
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-          text = entry.promptAnswer,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 3,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-
-      if (entry.gratitude.isNotBlank()) {
-        Spacer(modifier = Modifier.height(8.dp))
-        Surface(
-          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-          shape = MaterialTheme.shapes.small,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.FavoriteBorder,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.secondary,
-              modifier = Modifier.size(14.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = entry.gratitude,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSecondaryContainer,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-      }
-
-      Spacer(modifier = Modifier.height(10.dp))
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.weight(1f),
-        ) {
-          entry.tags.forEach { tag ->
-            Text(
-              text = "#$tag",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier
-                .background(
-                  MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                  RoundedCornerShape(6.dp),
-                )
-                .padding(horizontal = 7.dp, vertical = 3.dp),
-            )
-          }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(
-            text = "${entry.wordCount} w",
-            style = MaterialTheme.typography.labelSmall.copy(
-              fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          IconButton(
-            onClick = onDelete,
-            modifier = Modifier
-              .size(36.dp)
-              .testTag("journal_delete_${entry.id}"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.DeleteOutline,
-              contentDescription = "Delete entry",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(17.dp),
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
 @Composable
 private fun MoodBadge(
   mood: JournalMood,
@@ -874,17 +1258,53 @@ private fun MoodBadge(
 }
 
 @Composable
-private fun EnergyDots(level: Int) {
-  val activeColor = MaterialTheme.colorScheme.primary
-  val idleColor = MaterialTheme.colorScheme.outlineVariant
-  Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-    for (i in 1..5) {
-      Box(
-        modifier = Modifier
-          .size(6.dp)
-          .clip(CircleShape)
-          .background(if (i <= level) activeColor else idleColor),
+private fun JournalErrorCard(message: String) {
+  Surface(
+    color = MaterialTheme.colorScheme.errorContainer,
+    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    shape = MaterialTheme.shapes.large,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(modifier = Modifier.padding(18.dp)) {
+      Text("Journal sync issue", style = MaterialTheme.typography.titleMedium)
+      Spacer(modifier = Modifier.height(4.dp))
+      Text(message, style = MaterialTheme.typography.bodyMedium)
+    }
+  }
+}
+
+@Composable
+private fun JournalNoMatchesCard(onClearFilters: () -> Unit) {
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    shape = MaterialTheme.shapes.large,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(24.dp),
+    ) {
+      Text(
+        text = "No matching pages",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onBackground,
       )
+      Spacer(modifier = Modifier.height(6.dp))
+      Text(
+        text = "Try clearing your mood filter or search query.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Spacer(modifier = Modifier.height(12.dp))
+      OutlinedButton(
+        onClick = onClearFilters,
+        modifier = Modifier.minimumInteractiveComponentSize(),
+      ) {
+        Text("Reset filters")
+      }
     }
   }
 }
@@ -899,7 +1319,9 @@ private fun JournalEmptyCard(onStartWriting: () -> Unit) {
   ) {
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
-      modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 24.dp, vertical = 28.dp),
     ) {
       Surface(
         color = MaterialTheme.colorScheme.primaryContainer,
@@ -933,104 +1355,8 @@ private fun JournalEmptyCard(onStartWriting: () -> Unit) {
       ) {
         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(6.dp))
-        Text("Write first entry")
+        Text("Write first page")
       }
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun JournalReaderSheet(
-  entry: JournalEntryItem,
-  todayKey: String,
-  onDismiss: () -> Unit,
-  onTogglePinned: () -> Unit,
-  onEdit: () -> Unit,
-  onDelete: () -> Unit,
-) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = MaterialTheme.colorScheme.surface,
-  ) {
-    JournalFullEntryBody(
-      entry = entry,
-      todayKey = todayKey,
-      onTogglePinned = onTogglePinned,
-      onEdit = onEdit,
-      onDelete = onDelete,
-      modifier = Modifier
-        .fillMaxWidth()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 22.dp, vertical = 10.dp)
-        .padding(bottom = 28.dp),
-    )
-  }
-}
-
-@Composable
-private fun VerticalJournalDetailPane(
-  entry: JournalEntryItem?,
-  todayKey: String,
-  onTogglePinned: (JournalEntryItem) -> Unit,
-  onEdit: (JournalEntryItem) -> Unit,
-  onDelete: (JournalEntryItem) -> Unit,
-  onNewEntry: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  Surface(
-    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-    shape = MaterialTheme.shapes.large,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = modifier,
-  ) {
-    if (entry == null) {
-      Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(28.dp),
-      ) {
-        Icon(
-          imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.size(36.dp),
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-          text = "Select an entry to read",
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-          text = "Or capture today's reflection in a fresh page.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        OutlinedButton(onClick = onNewEntry) {
-          Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("New entry")
-        }
-      }
-    } else {
-      JournalFullEntryBody(
-        entry = entry,
-        todayKey = todayKey,
-        onTogglePinned = { onTogglePinned(entry) },
-        onEdit = { onEdit(entry) },
-        onDelete = { onDelete(entry) },
-        modifier = Modifier
-          .fillMaxSize()
-          .verticalScroll(rememberScrollState())
-          .padding(22.dp),
-      )
     }
   }
 }
@@ -1039,6 +1365,8 @@ private fun VerticalJournalDetailPane(
 @Composable
 private fun JournalFullEntryBody(
   entry: JournalEntryItem,
+  pageNumber: Int,
+  totalPages: Int,
   todayKey: String,
   onTogglePinned: () -> Unit,
   onEdit: () -> Unit,
@@ -1054,23 +1382,55 @@ private fun JournalFullEntryBody(
       horizontalArrangement = Arrangement.SpaceBetween,
       modifier = Modifier.fillMaxWidth(),
     ) {
-      Text(
-        text = TimeBlockFormatters.formatDayTitle(entry.dayKey, todayKey).uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.primary,
-      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = TimeBlockFormatters.formatDayTitle(entry.dayKey, todayKey).uppercase(),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+          text = "PAGE $pageNumber OF $totalPages",
+          style = MaterialTheme.typography.labelSmall.copy(
+            fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+          ),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
       Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onTogglePinned) {
+        IconButton(
+          onClick = onTogglePinned,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("journal_pin_${entry.id}"),
+        ) {
           Icon(
             imageVector = if (entry.pinned) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-            contentDescription = if (entry.pinned) "Unpin" else "Pin",
+            contentDescription = if (entry.pinned) "Unpin page" else "Pin page",
             tint = if (entry.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        IconButton(onClick = onDelete) {
+        IconButton(
+          onClick = onEdit,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("journal_edit_${entry.id}"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Edit,
+            contentDescription = "Edit page",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        IconButton(
+          onClick = onDelete,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("journal_delete_${entry.id}"),
+        ) {
           Icon(
             imageVector = Icons.Outlined.DeleteOutline,
-            contentDescription = "Delete entry",
+            contentDescription = "Delete page",
             tint = MaterialTheme.colorScheme.error,
           )
         }
@@ -1083,14 +1443,17 @@ private fun JournalFullEntryBody(
       color = MaterialTheme.colorScheme.onBackground,
     )
 
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
+    FlowRow(
       horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      MoodBadge(mood = mood, background = moodBg, foreground = moodFg)
+      Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+        MoodBadge(mood = mood, background = moodBg, foreground = moodFg)
+      }
       Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.align(Alignment.CenterVertically),
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -1112,9 +1475,53 @@ private fun JournalFullEntryBody(
       }
       Text(
         text = "${entry.wordCount} words",
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+        ),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.align(Alignment.CenterVertically),
       )
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+
+    if (entry.content.isNotBlank()) {
+      Text(
+        text = entry.content,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onBackground,
+      )
+    }
+
+    if (entry.gratitude.isNotBlank()) {
+      Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = Icons.Outlined.FavoriteBorder,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.secondary,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = "Gratitude & highlights",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+          }
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+            text = entry.gratitude,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+          )
+        }
+      }
     }
 
     if (entry.promptQuestion.isNotBlank() && entry.promptAnswer.isNotBlank()) {
@@ -1149,45 +1556,6 @@ private fun JournalFullEntryBody(
       }
     }
 
-    if (entry.gratitude.isNotBlank()) {
-      Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Outlined.FavoriteBorder,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.secondary,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = "Gratitude & highlights",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-          }
-          Spacer(modifier = Modifier.height(6.dp))
-          Text(
-            text = entry.gratitude,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-          )
-        }
-      }
-    }
-
-    if (entry.content.isNotBlank()) {
-      Text(
-        text = entry.content,
-        style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onBackground,
-      )
-    }
-
     if (entry.tags.isNotEmpty()) {
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1220,7 +1588,7 @@ private fun JournalFullEntryBody(
     ) {
       Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
       Spacer(modifier = Modifier.width(8.dp))
-      Text("Edit entry")
+      Text("Edit page")
     }
   }
 }

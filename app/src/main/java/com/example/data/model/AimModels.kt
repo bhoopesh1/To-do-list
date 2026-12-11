@@ -18,27 +18,61 @@ enum class AimHorizon(
   val shortLabel: String,
   val sortRank: Int,
 ) {
-  THIS_MONTH("This Month", "1M", 0),
-  QUARTER("Quarterly", "Quarter", 1),
+  THIS_MONTH("1 Month", "1M", 0),
+  QUARTER("3 Months", "3M", 1),
   SIX_MONTHS("6 Months", "6M", 2),
-  THIS_YEAR("Annual", "Year", 3),
-  LONG_TERM("Long-Term", "Multi-Yr", 4);
+  THIS_YEAR("1 Year", "1Y", 3),
+  LONG_TERM("Ongoing Vision", "Vision", 4);
 
   companion object {
+    private val CUSTOM_YEARS_REGEX = Regex(
+      "^\\s*(?:multi[_\\s-]*year[_\\s-]*)?(\\d{1,3})\\s*[_\\s-]*(?:y|yr|yrs|year|years)\\s*$",
+      RegexOption.IGNORE_CASE,
+    )
+
     fun fromRaw(raw: String?): AimHorizon {
       if (raw.isNullOrBlank()) return QUARTER
-      return entries.firstOrNull {
-        it.name.equals(raw, ignoreCase = true) ||
-          it.label.equals(raw, ignoreCase = true) ||
-          it.shortLabel.equals(raw, ignoreCase = true)
-      } ?: when (raw.trim().lowercase(Locale.US)) {
-        "month", "monthly" -> THIS_MONTH
-        "quarter", "3m", "3_months" -> QUARTER
-        "6m", "six_months", "half_year" -> SIX_MONTHS
-        "year", "yearly", "annual", "1y" -> THIS_YEAR
-        "multi_year", "multi-year", "longterm", "long_term" -> LONG_TERM
+      val trimmed = raw.trim()
+      entries.firstOrNull {
+        it.name.equals(trimmed, ignoreCase = true) ||
+          it.label.equals(trimmed, ignoreCase = true) ||
+          it.shortLabel.equals(trimmed, ignoreCase = true)
+      }?.let { return it }
+
+      val customMatch = CUSTOM_YEARS_REGEX.matchEntire(trimmed)
+      if (customMatch != null) {
+        val parsedYears = customMatch.groupValues[1].toIntOrNull()
+        if (parsedYears == 1) return THIS_YEAR
+        if (parsedYears != null && parsedYears >= AimItem.MIN_CUSTOM_YEARS) return LONG_TERM
+      }
+
+      return when (trimmed.lowercase(Locale.US)) {
+        "month", "monthly", "this month", "1_month", "1 month" -> THIS_MONTH
+        "quarter", "quarterly", "3m", "3_months", "3 months" -> QUARTER
+        "6m", "six_months", "half_year", "6 months" -> SIX_MONTHS
+        "year", "yearly", "annual", "1y", "1_year", "1 year" -> THIS_YEAR
+        "multi_year", "multi-year", "multi year", "multi-yr", "longterm", "long_term", "long-term", "ongoing", "ongoing_vision", "ongoing vision", "vision" -> LONG_TERM
         else -> QUARTER
       }
+    }
+
+    fun parseHorizonAndYears(
+      rawHorizon: String?,
+      explicitHorizonYears: Int? = null,
+    ): Pair<AimHorizon, Int?> {
+      val parsedHorizon = fromRaw(rawHorizon)
+      val explicit = explicitHorizonYears?.takeIf { it in AimItem.MIN_CUSTOM_YEARS..AimItem.MAX_CUSTOM_YEARS }
+      if (parsedHorizon == LONG_TERM) {
+        if (explicit != null) return LONG_TERM to explicit
+        val trimmed = rawHorizon?.trim().orEmpty()
+        val match = CUSTOM_YEARS_REGEX.matchEntire(trimmed)
+        val parsed = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return LONG_TERM to parsed?.coerceIn(AimItem.MIN_CUSTOM_YEARS, AimItem.MAX_CUSTOM_YEARS)
+      }
+      if (rawHorizon.isNullOrBlank() && explicit != null) {
+        return LONG_TERM to explicit
+      }
+      return parsedHorizon to null
     }
   }
 }
@@ -92,6 +126,7 @@ data class AimItem(
   val description: String = "",
   val category: String = TaskItem.DEFAULT_CATEGORIES.first(),
   val horizon: String = AimHorizon.QUARTER.name,
+  val horizonYears: Int? = null,
   val status: String = AimStatus.ACTIVE.name,
   val targetAtMillis: Long? = null,
   val milestones: List<AimMilestoneItem> = emptyList(),
@@ -101,6 +136,27 @@ data class AimItem(
 ) {
   val horizonTier: AimHorizon
     get() = AimHorizon.fromRaw(horizon)
+
+  val customHorizonYears: Int?
+    get() = normalizeHorizonYears(horizonTier, horizonYears)
+
+  fun horizonDisplayLabel(): String {
+    val yrs = customHorizonYears
+    return if (horizonTier == AimHorizon.LONG_TERM && yrs != null) {
+      "$yrs Years"
+    } else {
+      horizonTier.label
+    }
+  }
+
+  fun horizonShortDisplayLabel(): String {
+    val yrs = customHorizonYears
+    return if (horizonTier == AimHorizon.LONG_TERM && yrs != null) {
+      "${yrs}Y"
+    } else {
+      horizonTier.shortLabel
+    }
+  }
 
   val statusTier: AimStatus
     get() = AimStatus.fromRaw(status)
@@ -129,11 +185,19 @@ data class AimItem(
 
   companion object {
     val DEFAULT_CATEGORIES = TaskItem.DEFAULT_CATEGORIES
+    const val MIN_CUSTOM_YEARS = 2
+    const val MAX_CUSTOM_YEARS = 200
+    val MULTI_YEAR_PRESETS = listOf(2, 3, 5, 10, 25, 50, 100, 200)
     const val MAX_TITLE_LENGTH = 140
     const val MAX_DESCRIPTION_LENGTH = 2000
     const val MAX_CATEGORY_LENGTH = 40
     const val MAX_MILESTONES = 30
     const val MAX_MILESTONE_TITLE_LENGTH = AimMilestoneItem.MAX_TITLE_LENGTH
+
+    fun normalizeHorizonYears(horizon: AimHorizon, years: Int?): Int? {
+      if (horizon != AimHorizon.LONG_TERM || years == null) return null
+      return years.coerceIn(MIN_CUSTOM_YEARS, MAX_CUSTOM_YEARS)
+    }
 
     fun reorderMilestone(
       milestones: List<AimMilestoneItem>,
@@ -185,9 +249,11 @@ object AimMetricsCalculator {
     selectedStatus: AimStatus? = null,
     selectedCategory: String? = null,
     selectedHorizon: AimHorizon? = null,
+    maxHorizonYears: Int? = null,
     searchQuery: String = "",
   ): List<AimItem> {
     val cleanQuery = searchQuery.trim().lowercase(Locale.getDefault())
+    val safeSpanCap = maxHorizonYears?.coerceIn(AimItem.MIN_CUSTOM_YEARS, AimItem.MAX_CUSTOM_YEARS)
     return aims
       .asSequence()
       .filter { aim ->
@@ -205,10 +271,27 @@ object AimMetricsCalculator {
         selectedHorizon == null || aim.horizonTier == selectedHorizon
       }
       .filter { aim ->
+        if (safeSpanCap == null) {
+          true
+        } else {
+          when (aim.horizonTier) {
+            AimHorizon.THIS_MONTH,
+            AimHorizon.QUARTER,
+            AimHorizon.SIX_MONTHS,
+            AimHorizon.THIS_YEAR -> selectedHorizon == null
+            AimHorizon.LONG_TERM -> {
+              val yrs = aim.customHorizonYears
+              yrs != null && yrs <= safeSpanCap
+            }
+          }
+        }
+      }
+      .filter { aim ->
         cleanQuery.isEmpty() ||
           aim.title.lowercase(Locale.getDefault()).contains(cleanQuery) ||
           aim.description.lowercase(Locale.getDefault()).contains(cleanQuery) ||
           aim.category.lowercase(Locale.getDefault()).contains(cleanQuery) ||
+          aim.horizonDisplayLabel().lowercase(Locale.getDefault()).contains(cleanQuery) ||
           aim.milestones.any { it.title.lowercase(Locale.getDefault()).contains(cleanQuery) }
       }
       .sortedWith(
@@ -216,6 +299,7 @@ object AimMetricsCalculator {
           { it.statusTier.sortRank },
           { it.targetAtMillis ?: Long.MAX_VALUE },
           { it.horizonTier.sortRank },
+          { if (it.horizonTier == AimHorizon.LONG_TERM) (it.customHorizonYears ?: Int.MAX_VALUE) else 0 },
           { -(it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L) },
           { it.title.lowercase(Locale.getDefault()) },
         ),
@@ -304,6 +388,7 @@ object AimMetricsCalculator {
         compareBy<AimItem>(
           { it.targetAtMillis ?: Long.MAX_VALUE },
           { it.horizonTier.sortRank },
+          { if (it.horizonTier == AimHorizon.LONG_TERM) (it.customHorizonYears ?: Int.MAX_VALUE) else 0 },
           { -(statsByAim[it.id]?.activeTasks ?: 0) },
           { -it.milestoneProgressPercent },
         ),
@@ -343,6 +428,7 @@ object AimMetricsCalculator {
                 put("description", aim.description)
                 put("category", aim.category)
                 put("horizon", aim.horizonTier.name)
+                aim.customHorizonYears?.let { put("horizonYears", it) }
                 put("status", aim.statusTier.name)
                 if (aim.targetAtMillis != null) put("targetAtMillis", aim.targetAtMillis)
                 if (aim.completedAtMillis != null) put("completedAtMillis", aim.completedAtMillis)
@@ -389,7 +475,7 @@ object AimMetricsCalculator {
         appendLine("## ${group.category} (${group.aims.size})")
         group.aims.forEach { aim ->
           val statusText = aim.statusTier.label
-          val horizonText = aim.horizonTier.label
+          val horizonText = aim.horizonDisplayLabel()
           val targetText = aim.targetAtMillis?.let { " · Target ${dateFmt.format(Date(it))}" }.orEmpty()
           val stats = linkedStats[aim.id]
           val statsText = if (stats != null && (stats.totalTasks > 0 || stats.blockCount > 0)) {

@@ -370,6 +370,7 @@ service cloud.firestore {
                'description',
                'category',
                'horizon',
+               'horizonYears',
                'status',
                'targetAtMillis',
                'milestones',
@@ -390,6 +391,7 @@ service cloud.firestore {
              data.category.size() <= 40 &&
              data.horizon is string &&
              data.horizon in ['THIS_MONTH', 'QUARTER', 'SIX_MONTHS', 'THIS_YEAR', 'LONG_TERM'] &&
+             (!('horizonYears' in data) || data.horizonYears == null || (data.horizon == 'LONG_TERM' && data.horizonYears is int && data.horizonYears >= 2 && data.horizonYears <= 200)) &&
              data.status is string &&
              data.status in ['ACTIVE', 'PAUSED', 'COMPLETED', 'ARCHIVED'] &&
              (!('targetAtMillis' in data) || data.targetAtMillis == null || (data.targetAtMillis is int && data.targetAtMillis >= 0)) &&
@@ -428,6 +430,7 @@ service cloud.firestore {
                            'description',
                            'category',
                            'horizon',
+                           'horizonYears',
                            'status',
                            'targetAtMillis',
                            'milestones',

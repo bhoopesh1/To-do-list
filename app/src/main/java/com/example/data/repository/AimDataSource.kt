@@ -27,6 +27,7 @@ interface AimDataSource {
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int? = null,
     status: AimStatus = AimStatus.ACTIVE,
     targetAtMillis: Long? = null,
     milestones: List<AimMilestoneItem> = emptyList(),
@@ -38,6 +39,7 @@ interface AimDataSource {
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int? = null,
     status: AimStatus,
     targetAtMillis: Long?,
     existingCompletedAtMillis: Long?,
@@ -64,6 +66,7 @@ class FirestoreAimDataSource(
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int?,
     status: AimStatus,
     targetAtMillis: Long?,
     milestones: List<AimMilestoneItem>,
@@ -73,6 +76,7 @@ class FirestoreAimDataSource(
     description = description,
     category = category,
     horizon = horizon,
+    horizonYears = horizonYears,
     status = status,
     targetAtMillis = targetAtMillis,
     milestones = milestones,
@@ -84,6 +88,7 @@ class FirestoreAimDataSource(
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int?,
     status: AimStatus,
     targetAtMillis: Long?,
     existingCompletedAtMillis: Long?,
@@ -95,6 +100,7 @@ class FirestoreAimDataSource(
     description = description,
     category = category,
     horizon = horizon,
+    horizonYears = horizonYears,
     status = status,
     targetAtMillis = targetAtMillis,
     existingCompletedAtMillis = existingCompletedAtMillis,
@@ -201,6 +207,13 @@ private class SharedGuestAimStore(private val storageFile: File) {
           } else {
             emptyList()
           }
+          val explicitYears = if (obj.has("horizonYears") && !obj.isNull("horizonYears")) {
+            obj.optInt("horizonYears", -1).takeIf { it > 0 }
+          } else null
+          val (parsedHorizon, parsedYears) = AimHorizon.parseHorizonAndYears(
+            rawHorizon = obj.optString("horizon", AimHorizon.QUARTER.name),
+            explicitHorizonYears = explicitYears,
+          )
           add(
             AimItem(
               id = obj.optString("id"),
@@ -208,7 +221,8 @@ private class SharedGuestAimStore(private val storageFile: File) {
               title = obj.optString("title"),
               description = obj.optString("description"),
               category = obj.optString("category", TaskItem.DEFAULT_CATEGORIES.first()),
-              horizon = AimHorizon.fromRaw(obj.optString("horizon", AimHorizon.QUARTER.name)).name,
+              horizon = parsedHorizon.name,
+              horizonYears = parsedYears,
               status = AimStatus.fromRaw(obj.optString("status", AimStatus.ACTIVE.name)).name,
               targetAtMillis = if (obj.has("targetAtMillis") && !obj.isNull("targetAtMillis")) {
                 obj.optLong("targetAtMillis").takeIf { it >= 0L }
@@ -238,6 +252,7 @@ private class SharedGuestAimStore(private val storageFile: File) {
         put("description", aim.description)
         put("category", aim.category)
         put("horizon", aim.horizonTier.name)
+        aim.customHorizonYears?.let { put("horizonYears", it) }
         put("status", aim.statusTier.name)
         if (aim.targetAtMillis != null) put("targetAtMillis", aim.targetAtMillis)
         if (aim.completedAtMillis != null) put("completedAtMillis", aim.completedAtMillis)
@@ -313,6 +328,7 @@ class GuestAimLocalDataSource(context: Context) : AimDataSource {
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int?,
     status: AimStatus,
     targetAtMillis: Long?,
     milestones: List<AimMilestoneItem>,
@@ -321,6 +337,7 @@ class GuestAimLocalDataSource(context: Context) : AimDataSource {
     val cleanDescription = description.trim().take(AimItem.MAX_DESCRIPTION_LENGTH)
     val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
     val cleanMilestones = sanitizeMilestones(milestones)
+    val safeHorizonYears = AimItem.normalizeHorizonYears(horizon, horizonYears)
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= AimItem.MAX_TITLE_LENGTH) {
       "Title must be between 1 and ${AimItem.MAX_TITLE_LENGTH} characters."
     }
@@ -337,6 +354,7 @@ class GuestAimLocalDataSource(context: Context) : AimDataSource {
       description = cleanDescription,
       category = cleanCategory,
       horizon = horizon.name,
+      horizonYears = safeHorizonYears,
       status = status.name,
       targetAtMillis = targetAtMillis?.takeIf { it >= 0L },
       milestones = cleanMilestones,
@@ -354,6 +372,7 @@ class GuestAimLocalDataSource(context: Context) : AimDataSource {
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int?,
     status: AimStatus,
     targetAtMillis: Long?,
     existingCompletedAtMillis: Long?,
@@ -363,6 +382,7 @@ class GuestAimLocalDataSource(context: Context) : AimDataSource {
     val cleanDescription = description.trim().take(AimItem.MAX_DESCRIPTION_LENGTH)
     val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
     val cleanMilestones = sanitizeMilestones(milestones)
+    val safeHorizonYears = AimItem.normalizeHorizonYears(horizon, horizonYears)
     require(aimId.isNotBlank()) { "Aim ID must not be blank." }
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= AimItem.MAX_TITLE_LENGTH) {
       "Title must be between 1 and ${AimItem.MAX_TITLE_LENGTH} characters."
@@ -380,6 +400,7 @@ class GuestAimLocalDataSource(context: Context) : AimDataSource {
             description = cleanDescription,
             category = cleanCategory,
             horizon = horizon.name,
+            horizonYears = safeHorizonYears,
             status = status.name,
             targetAtMillis = targetAtMillis?.takeIf { it >= 0L },
             milestones = cleanMilestones,
@@ -454,6 +475,7 @@ class GuestAimLocalDataSource(context: Context) : AimDataSource {
         description = cleanDescription,
         category = cleanCategory,
         horizon = aim.horizonTier.name,
+        horizonYears = aim.customHorizonYears,
         status = cleanStatus.name,
         targetAtMillis = aim.targetAtMillis?.takeIf { it >= 0L },
         milestones = sanitizeMilestones(aim.milestones),

@@ -263,6 +263,10 @@
           "enum": ["THIS_MONTH", "QUARTER", "SIX_MONTHS", "THIS_YEAR", "LONG_TERM"],
           "description": "Planning horizon for the long-term goal."
         },
+        "horizonYears": {
+          "type": "integer",
+          "description": "Optional custom multi-year horizon span from 2 to 200 years when horizon is LONG_TERM."
+        },
         "status": {
           "type": "string",
           "enum": ["ACTIVE", "PAUSED", "COMPLETED", "ARCHIVED"],

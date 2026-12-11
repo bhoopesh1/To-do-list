@@ -211,6 +211,7 @@ fun CadenceApp(
           description = aim.description,
           category = aim.category,
           horizon = aim.horizonTier,
+          horizonYears = aim.customHorizonYears,
           status = aim.statusTier,
           targetAtMillis = aim.targetAtMillis,
           milestones = aim.milestones,
@@ -1307,13 +1308,14 @@ private fun AuthenticatedCadenceShell(
         showAimEditorSheet = false
         editingAim = null
       },
-      onSave = { title, description, category, horizon, status, targetAtMillis, milestones ->
+      onSave = { title, description, category, horizon, horizonYears, status, targetAtMillis, milestones ->
         aimViewModel.saveAim(
           editingAim = editingAim,
           title = title,
           description = description,
           category = category,
           horizon = horizon,
+          horizonYears = horizonYears,
           status = status,
           targetAtMillis = targetAtMillis,
           milestones = milestones,
@@ -1449,6 +1451,7 @@ private fun DestinationContent(
         val selectedStatus by aimViewModel.selectedStatusFilter.collectAsStateWithLifecycle()
         val selectedCategory by aimViewModel.selectedCategoryFilter.collectAsStateWithLifecycle()
         val selectedHorizon by aimViewModel.selectedHorizonFilter.collectAsStateWithLifecycle()
+        val maxHorizonYears by aimViewModel.maxHorizonYearsFilter.collectAsStateWithLifecycle()
         val availableCategories by aimViewModel.availableCategories.collectAsStateWithLifecycle()
         val searchQuery by aimViewModel.searchQuery.collectAsStateWithLifecycle()
         val linkedStatsByAimId by aimViewModel.linkedStatsByAimId.collectAsStateWithLifecycle()
@@ -1464,6 +1467,7 @@ private fun DestinationContent(
           selectedStatus = selectedStatus,
           selectedCategory = selectedCategory,
           selectedHorizon = selectedHorizon,
+          maxHorizonYears = maxHorizonYears,
           availableCategories = availableCategories,
           searchQuery = searchQuery,
           linkedStatsByAimId = linkedStatsByAimId,
@@ -1475,6 +1479,7 @@ private fun DestinationContent(
           onToggleStatus = aimViewModel::toggleStatusFilter,
           onToggleCategory = aimViewModel::toggleCategoryFilter,
           onToggleHorizon = aimViewModel::toggleHorizonFilter,
+          onMaxHorizonYearsChange = aimViewModel::setMaxHorizonYearsFilter,
           onSearchQueryChange = aimViewModel::setSearchQuery,
           onClearFilters = aimViewModel::clearFilters,
           onSelectAim = { aimViewModel.selectAim(it.id) },
@@ -1602,6 +1607,7 @@ private fun DestinationContent(
           isOnline = isOnline,
           hasPendingWrites = hasPendingWrites,
           isGuest = isGuest,
+          onSlotMinutesChange = preferencesViewModel::setTimeBlockSlotMinutes,
           onPreviousDay = { timeBlockViewModel.shiftDay(-1) },
           onNextDay = { timeBlockViewModel.shiftDay(1) },
           onJumpToday = timeBlockViewModel::jumpToToday,

@@ -111,6 +111,7 @@ class AimRepository(
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int? = null,
     status: AimStatus = AimStatus.ACTIVE,
     targetAtMillis: Long? = null,
     milestones: List<AimMilestoneItem> = emptyList(),
@@ -124,6 +125,7 @@ class AimRepository(
       val cleanDescription = description.trim().take(AimItem.MAX_DESCRIPTION_LENGTH)
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
       val safeTarget = targetAtMillis?.takeIf { it >= 0L }
+      val safeHorizonYears = AimItem.normalizeHorizonYears(horizon, horizonYears)
       val serializedMilestones = serializeMilestones(milestones)
 
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= AimItem.MAX_TITLE_LENGTH) {
@@ -143,6 +145,7 @@ class AimRepository(
         "description" to cleanDescription,
         "category" to cleanCategory,
         "horizon" to horizon.name,
+        "horizonYears" to safeHorizonYears,
         "status" to status.name,
         "targetAtMillis" to safeTarget,
         "milestones" to serializedMilestones,
@@ -173,6 +176,7 @@ class AimRepository(
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int? = null,
     status: AimStatus,
     targetAtMillis: Long?,
     existingCompletedAtMillis: Long?,
@@ -188,6 +192,7 @@ class AimRepository(
       val cleanDescription = description.trim().take(AimItem.MAX_DESCRIPTION_LENGTH)
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
       val safeTarget = targetAtMillis?.takeIf { it >= 0L }
+      val safeHorizonYears = AimItem.normalizeHorizonYears(horizon, horizonYears)
       val serializedMilestones = serializeMilestones(milestones)
 
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= AimItem.MAX_TITLE_LENGTH) {
@@ -211,6 +216,7 @@ class AimRepository(
         "description" to cleanDescription,
         "category" to cleanCategory,
         "horizon" to horizon.name,
+        "horizonYears" to (safeHorizonYears ?: FieldValue.delete()),
         "status" to status.name,
         "targetAtMillis" to (safeTarget ?: FieldValue.delete()),
         "milestones" to serializedMilestones,
@@ -343,6 +349,7 @@ class AimRepository(
         description = cleanDescription,
         category = cleanCategory,
         horizon = aim.horizonTier,
+        horizonYears = aim.customHorizonYears,
         status = cleanStatus,
         targetAtMillis = safeTarget,
         existingCompletedAtMillis = cleanCompletedAt,
@@ -368,6 +375,7 @@ class AimRepository(
         "description" to cleanDescription,
         "category" to cleanCategory,
         "horizon" to aim.horizonTier.name,
+        "horizonYears" to aim.customHorizonYears,
         "status" to cleanStatus.name,
         "targetAtMillis" to safeTarget,
         "milestones" to serializeMilestones(aim.milestones),

@@ -344,6 +344,7 @@ object SyncProtocolCodec {
       put("description", aim.description)
       put("category", aim.category)
       put("horizon", aim.horizonTier.name)
+      aim.customHorizonYears?.let { put("horizonYears", it) }
       put("status", aim.statusTier.name)
       if (aim.targetAtMillis != null) put("targetAtMillis", aim.targetAtMillis)
       if (aim.completedAtMillis != null) put("completedAtMillis", aim.completedAtMillis)
@@ -401,13 +402,22 @@ object SyncProtocolCodec {
       obj.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
     } else null
 
+    val explicitYears = if (obj.has("horizonYears") && !obj.isNull("horizonYears")) {
+      obj.optInt("horizonYears", -1).takeIf { it > 0 }
+    } else null
+    val (parsedHorizon, parsedYears) = AimHorizon.parseHorizonAndYears(
+      rawHorizon = obj.optString("horizon"),
+      explicitHorizonYears = explicitYears,
+    )
+
     return AimItem(
       id = id,
       title = title,
       description = obj.optString("description", "").trim().take(AimItem.MAX_DESCRIPTION_LENGTH),
       category = obj.optString("category", "").trim().take(AimItem.MAX_CATEGORY_LENGTH)
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
-      horizon = AimHorizon.fromRaw(obj.optString("horizon")).name,
+      horizon = parsedHorizon.name,
+      horizonYears = parsedYears,
       status = status.name,
       targetAtMillis = targetAt,
       milestones = milestones,

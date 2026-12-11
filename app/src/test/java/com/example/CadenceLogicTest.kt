@@ -1150,4 +1150,129 @@ class CadenceLogicTest {
       modernPlan.aims.upsertsFromRemote.single().item.title,
     )
   }
+
+  @Test
+  fun aimHorizon_supportsCustomMultiYearSpanFrom2To200YearsAndFiltersProperly() {
+    assertEquals(
+      com.example.data.model.AimHorizon.THIS_YEAR to null,
+      com.example.data.model.AimHorizon.parseHorizonAndYears("1 Year", null),
+    )
+    assertEquals(
+      com.example.data.model.AimHorizon.LONG_TERM to 25,
+      com.example.data.model.AimHorizon.parseHorizonAndYears("25 Years", null),
+    )
+    assertEquals(
+      com.example.data.model.AimHorizon.LONG_TERM to 200,
+      com.example.data.model.AimHorizon.parseHorizonAndYears("multi_year_250y", null),
+    )
+    assertEquals(
+      com.example.data.model.AimHorizon.LONG_TERM to null,
+      com.example.data.model.AimHorizon.parseHorizonAndYears("Ongoing Vision", null),
+    )
+
+    val oneYear = com.example.data.model.AimItem(
+      id = "a-1y",
+      title = "1 Year Goal",
+      horizon = com.example.data.model.AimHorizon.THIS_YEAR.name,
+      horizonYears = 50, // non-LONG_TERM ignores custom years
+    )
+    val twoYear = com.example.data.model.AimItem(
+      id = "a-2y",
+      title = "2 Year Goal",
+      horizon = com.example.data.model.AimHorizon.LONG_TERM.name,
+      horizonYears = 2,
+    )
+    val twentyFiveYear = com.example.data.model.AimItem(
+      id = "a-25y",
+      title = "25 Year Legacy",
+      horizon = com.example.data.model.AimHorizon.LONG_TERM.name,
+      horizonYears = 25,
+    )
+    val twoHundredYear = com.example.data.model.AimItem(
+      id = "a-200y",
+      title = "200 Year Endowment",
+      horizon = com.example.data.model.AimHorizon.LONG_TERM.name,
+      horizonYears = 200,
+    )
+    val ongoingVision = com.example.data.model.AimItem(
+      id = "a-vision",
+      title = "Timeless Vision",
+      horizon = com.example.data.model.AimHorizon.LONG_TERM.name,
+      horizonYears = null,
+    )
+
+    assertEquals("1 Year", oneYear.horizonDisplayLabel())
+    assertEquals(null, oneYear.customHorizonYears)
+    assertEquals("25 Years", twentyFiveYear.horizonDisplayLabel())
+    assertEquals("25Y", twentyFiveYear.horizonShortDisplayLabel())
+    assertEquals("200 Years", twoHundredYear.horizonDisplayLabel())
+    assertEquals("Ongoing Vision", ongoingVision.horizonDisplayLabel())
+
+    val sortedAll = com.example.data.model.AimMetricsCalculator.filterAndSortAims(
+      aims = listOf(ongoingVision, twoHundredYear, oneYear, twentyFiveYear, twoYear),
+    )
+    assertEquals(
+      listOf("a-1y", "a-2y", "a-25y", "a-200y", "a-vision"),
+      sortedAll.map { it.id },
+    )
+
+    val cappedAt25 = com.example.data.model.AimMetricsCalculator.filterAndSortAims(
+      aims = listOf(ongoingVision, twoHundredYear, oneYear, twentyFiveYear, twoYear),
+      selectedHorizon = com.example.data.model.AimHorizon.LONG_TERM,
+      maxHorizonYears = 25,
+    )
+    assertEquals(listOf("a-2y", "a-25y"), cappedAt25.map { it.id })
+  }
+
+  @Test
+  fun timeBlockTimelineLayout_resolvesJumpTargetAcrossAllBlockSizesIncluding1dAndOccupiedSpans() {
+    val nineAmBlock = com.example.data.model.TimeBlockItem(
+      id = "b-9am",
+      title = "Morning Focus",
+      dayKey = "2026-12-11",
+      startMinuteOfDay = 540, // 9:00 AM
+      durationMinutes = 60,   // ends 10:00 AM
+    )
+
+    listOf(5, 10, 15, 30, 60, 120, 180, 360, 720, 1440).forEach { slotMinutes ->
+      val dayStart = 0
+      val dayEnd = 1440
+      val slotStarts = generateSequence(dayStart) { it + slotMinutes }
+        .takeWhile { it < dayEnd }
+        .toList()
+      val plan = com.example.data.model.TimeBlockTimelineLayout.buildTimelinePlan(
+        slotStarts = slotStarts,
+        slotMinutes = slotMinutes,
+        dayStartMinute = dayStart,
+        dayEndMinute = dayEnd,
+        dayBlocks = listOf(nineAmBlock),
+      )
+
+      // Jumping to 3:00 PM (900) lands cleanly on an open row containing 900 and suggests 3:00 PM
+      val jump3Pm = com.example.data.model.TimeBlockTimelineLayout.resolveJumpTarget(
+        timelinePlan = plan,
+        dayBlocks = listOf(nineAmBlock),
+        slotMinutes = slotMinutes,
+        dayStartMinute = dayStart,
+        dayEndMinute = dayEnd,
+        targetMinute = 900,
+      )!!
+      assertTrue("Expected non-occupied target at 3 PM for ${slotMinutes}m", !jump3Pm.isOccupied)
+      assertEquals(900, jump3Pm.suggestedBlockStartMinute)
+      assertTrue(jump3Pm.suggestedBlockDurationMinutes >= com.example.data.model.TimeBlockItem.MIN_DURATION_MINUTES)
+
+      // Jumping to 9:00 AM (540) resolves to the OccupiedSpan row and suggests 10:00 AM (next free slot)
+      val jump9Am = com.example.data.model.TimeBlockTimelineLayout.resolveJumpTarget(
+        timelinePlan = plan,
+        dayBlocks = listOf(nineAmBlock),
+        slotMinutes = slotMinutes,
+        dayStartMinute = dayStart,
+        dayEndMinute = dayEnd,
+        targetMinute = 540,
+      )!!
+      assertTrue("Expected occupied target at 9 AM for ${slotMinutes}m", jump9Am.isOccupied)
+      assertTrue(plan.rows[jump9Am.rowIndex] is com.example.data.model.TimeBlockTimelineRow.OccupiedSpan)
+      assertEquals(600, jump9Am.suggestedBlockStartMinute)
+    }
+  }
 }

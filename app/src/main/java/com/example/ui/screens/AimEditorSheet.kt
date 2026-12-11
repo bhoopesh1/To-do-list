@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,6 +60,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,7 +72,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,6 +82,7 @@ import com.example.data.model.AimHorizon
 import com.example.data.model.AimItem
 import com.example.data.model.AimMilestoneItem
 import com.example.data.model.AimStatus
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -97,6 +102,7 @@ fun AimEditorSheet(
     description: String,
     category: String,
     horizon: AimHorizon,
+    horizonYears: Int?,
     status: AimStatus,
     targetAtMillis: Long?,
     milestones: List<AimMilestoneItem>,
@@ -116,6 +122,15 @@ fun AimEditorSheet(
 
   var horizon by remember(editingAim) {
     mutableStateOf(editingAim?.horizonTier ?: AimHorizon.QUARTER)
+  }
+  var useCustomMultiYear by remember(editingAim) {
+    mutableStateOf(editingAim?.horizonTier == AimHorizon.LONG_TERM && editingAim.customHorizonYears != null)
+  }
+  var customHorizonYears by remember(editingAim) {
+    mutableIntStateOf(editingAim?.customHorizonYears ?: 5)
+  }
+  var customYearsInput by remember(editingAim) {
+    mutableStateOf((editingAim?.customHorizonYears ?: 5).toString())
   }
   var status by remember(editingAim) {
     mutableStateOf(editingAim?.statusTier ?: AimStatus.ACTIVE)
@@ -247,12 +262,155 @@ fun AimEditorSheet(
         modifier = Modifier.fillMaxWidth(),
       ) {
         AimHorizon.entries.forEach { tier ->
+          val chipLabel = if (tier == AimHorizon.LONG_TERM) "Multi-Year / Vision" else tier.label
           FilterChip(
             selected = horizon == tier,
-            onClick = { horizon = tier },
-            label = { Text(tier.label, maxLines = 1) },
+            onClick = {
+              horizon = tier
+              if (tier == AimHorizon.LONG_TERM && !useCustomMultiYear && editingAim?.customHorizonYears != null) {
+                useCustomMultiYear = true
+              }
+            },
+            label = { Text(chipLabel, maxLines = 1) },
             modifier = Modifier.testTag("aim_editor_horizon_${tier.name.lowercase()}"),
           )
+        }
+      }
+
+      if (horizon == AimHorizon.LONG_TERM) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Surface(
+          color = MaterialTheme.colorScheme.surface,
+          shape = MaterialTheme.shapes.medium,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("aim_editor_multi_year_panel"),
+        ) {
+          Column(modifier = Modifier.padding(12.dp)) {
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              FilterChip(
+                selected = useCustomMultiYear,
+                onClick = { useCustomMultiYear = true },
+                label = { Text("Custom years (2–200)") },
+                modifier = Modifier.testTag("aim_editor_custom_years_toggle"),
+              )
+              FilterChip(
+                selected = !useCustomMultiYear,
+                onClick = { useCustomMultiYear = false },
+                label = { Text("Ongoing Vision") },
+                modifier = Modifier.testTag("aim_editor_ongoing_vision_toggle"),
+              )
+            }
+
+            if (useCustomMultiYear) {
+              Spacer(modifier = Modifier.height(10.dp))
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(
+                  text = "Span after 1 Year",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Surface(
+                  color = MaterialTheme.colorScheme.primaryContainer,
+                  contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                  shape = RoundedCornerShape(8.dp),
+                ) {
+                  Text(
+                    text = "$customHorizonYears Years",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                      fontFamily = JetBrainsMonoFontFamily,
+                      fontWeight = FontWeight.Bold,
+                    ),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                  )
+                }
+              }
+
+              Slider(
+                value = customHorizonYears.toFloat(),
+                onValueChange = { value ->
+                  val rounded = value.roundToInt().coerceIn(AimItem.MIN_CUSTOM_YEARS, AimItem.MAX_CUSTOM_YEARS)
+                  customHorizonYears = rounded
+                  customYearsInput = rounded.toString()
+                },
+                valueRange = AimItem.MIN_CUSTOM_YEARS.toFloat()..AimItem.MAX_CUSTOM_YEARS.toFloat(),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("aim_editor_years_slider"),
+              )
+
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                OutlinedTextField(
+                  value = customYearsInput,
+                  onValueChange = { raw ->
+                    val digitsOnly = raw.filter { it.isDigit() }.take(3)
+                    customYearsInput = digitsOnly
+                    val parsed = digitsOnly.toIntOrNull()
+                    if (parsed != null) {
+                      customHorizonYears = parsed.coerceIn(AimItem.MIN_CUSTOM_YEARS, AimItem.MAX_CUSTOM_YEARS)
+                    }
+                  },
+                  label = { Text("Years (${AimItem.MIN_CUSTOM_YEARS}–${AimItem.MAX_CUSTOM_YEARS})") },
+                  singleLine = true,
+                  keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                  ),
+                  keyboardActions = KeyboardActions(
+                    onDone = {
+                      val clamped = (customYearsInput.toIntOrNull() ?: customHorizonYears)
+                        .coerceIn(AimItem.MIN_CUSTOM_YEARS, AimItem.MAX_CUSTOM_YEARS)
+                      customHorizonYears = clamped
+                      customYearsInput = clamped.toString()
+                    },
+                  ),
+                  shape = MaterialTheme.shapes.medium,
+                  modifier = Modifier
+                    .width(156.dp)
+                    .testTag("aim_editor_years_input"),
+                )
+                Text(
+                  text = "Set any span up to 200 years",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+
+              Spacer(modifier = Modifier.height(8.dp))
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState()),
+              ) {
+                AimItem.MULTI_YEAR_PRESETS.forEach { preset ->
+                  FilterChip(
+                    selected = customHorizonYears == preset,
+                    onClick = {
+                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                      customHorizonYears = preset
+                      customYearsInput = preset.toString()
+                    },
+                    label = { Text("${preset}y", maxLines = 1) },
+                    modifier = Modifier.testTag("aim_editor_year_preset_$preset"),
+                  )
+                }
+              }
+            }
+          }
         }
       }
 
@@ -641,11 +799,18 @@ fun AimEditorSheet(
             } else {
               milestones
             }
+            val resolvedHorizonYears = if (horizon == AimHorizon.LONG_TERM && useCustomMultiYear) {
+              (customYearsInput.toIntOrNull() ?: customHorizonYears)
+                .coerceIn(AimItem.MIN_CUSTOM_YEARS, AimItem.MAX_CUSTOM_YEARS)
+            } else {
+              null
+            }
             onSave(
               title,
               description,
               category,
               horizon,
+              resolvedHorizonYears,
               status,
               targetAtMillis,
               finalMilestones,

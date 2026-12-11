@@ -83,6 +83,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -132,6 +133,7 @@ fun AimsScreen(
   selectedStatus: AimStatus?,
   selectedCategory: String?,
   selectedHorizon: AimHorizon?,
+  maxHorizonYears: Int? = null,
   availableCategories: List<String>,
   searchQuery: String,
   linkedStatsByAimId: Map<String, AimLinkedStats>,
@@ -143,6 +145,7 @@ fun AimsScreen(
   onToggleStatus: (AimStatus?) -> Unit,
   onToggleCategory: (String?) -> Unit,
   onToggleHorizon: (AimHorizon?) -> Unit,
+  onMaxHorizonYearsChange: (Int?) -> Unit = {},
   onSearchQueryChange: (String) -> Unit,
   onClearFilters: () -> Unit,
   onSelectAim: (AimItem) -> Unit,
@@ -167,9 +170,9 @@ fun AimsScreen(
   var filtersExpanded by rememberSaveable { mutableStateOf(false) }
   var showExportMenu by remember { mutableStateOf(false) }
 
-  val hasSecondaryFilter = selectedStatus != null || selectedCategory != null || selectedHorizon != null
+  val hasSecondaryFilter = selectedStatus != null || selectedCategory != null || selectedHorizon != null || maxHorizonYears != null
   val showSearchBar = searchExpanded || searchQuery.isNotBlank()
-  val showFilters = filtersExpanded || hasSecondaryFilter
+  val showFilters = filtersExpanded || selectedStatus != null || selectedCategory != null
 
   fun copyToClipboard(label: String, text: String, feedback: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -412,6 +415,116 @@ fun AimsScreen(
             )
           }
 
+          Spacer(modifier = Modifier.height(10.dp))
+
+          // Horizon filter bar matching web configuration: All | 1 Month | 3 Months | 6 Months | 1 Year | Ongoing Vision
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+          ) {
+            Text(
+              text = "Horizon:",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FilterChip(
+              selected = selectedHorizon == null && maxHorizonYears == null,
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (selectedHorizon != null) onToggleHorizon(selectedHorizon)
+                onMaxHorizonYearsChange(null)
+              },
+              label = { Text("All", maxLines = 1) },
+              modifier = Modifier.testTag("aim_horizon_filter_all"),
+            )
+            AimHorizon.entries.forEach { hz ->
+              FilterChip(
+                selected = selectedHorizon == hz,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onToggleHorizon(hz)
+                },
+                label = { Text(hz.label, maxLines = 1) },
+                modifier = Modifier.testTag("aim_horizon_filter_${hz.name.lowercase()}"),
+              )
+            }
+          }
+
+          AnimatedVisibility(
+            visible = selectedHorizon == AimHorizon.LONG_TERM || maxHorizonYears != null,
+          ) {
+            Surface(
+              color = MaterialTheme.colorScheme.surfaceContainerLowest,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .testTag("aim_filter_span_bar"),
+            ) {
+              Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Text(
+                    text = if (maxHorizonYears == null) {
+                      "Multi-Year Span: All (2–200y & Vision)"
+                    } else {
+                      "Max Span: Up to $maxHorizonYears Years"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                  if (maxHorizonYears != null) {
+                    TextButton(
+                      onClick = { onMaxHorizonYearsChange(null) },
+                      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                      Text("All spans")
+                    }
+                  }
+                }
+                Slider(
+                  value = (maxHorizonYears ?: AimItem.MAX_CUSTOM_YEARS).toFloat(),
+                  onValueChange = { raw ->
+                    onMaxHorizonYearsChange(raw.roundToInt().coerceIn(AimItem.MIN_CUSTOM_YEARS, AimItem.MAX_CUSTOM_YEARS))
+                  },
+                  valueRange = AimItem.MIN_CUSTOM_YEARS.toFloat()..AimItem.MAX_CUSTOM_YEARS.toFloat(),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("aim_filter_span_slider"),
+                )
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                ) {
+                  FilterChip(
+                    selected = maxHorizonYears == null,
+                    onClick = { onMaxHorizonYearsChange(null) },
+                    label = { Text("All", maxLines = 1) },
+                  )
+                  AimItem.MULTI_YEAR_PRESETS.forEach { preset ->
+                    FilterChip(
+                      selected = maxHorizonYears == preset,
+                      onClick = {
+                        onMaxHorizonYearsChange(if (maxHorizonYears == preset) null else preset)
+                      },
+                      label = { Text("≤ ${preset}y", maxLines = 1) },
+                      modifier = Modifier.testTag("aim_filter_span_preset_$preset"),
+                    )
+                  }
+                }
+              }
+            }
+          }
+
           AnimatedVisibility(visible = showFilters) {
             Column(modifier = Modifier.padding(top = 8.dp)) {
               Row(
@@ -427,14 +540,6 @@ fun AimsScreen(
                     onClick = { onToggleStatus(st) },
                     label = { Text(st.label, maxLines = 1) },
                     modifier = Modifier.testTag("aim_status_filter_${st.name.lowercase()}"),
-                  )
-                }
-                AimHorizon.entries.forEach { hz ->
-                  FilterChip(
-                    selected = selectedHorizon == hz,
-                    onClick = { onToggleHorizon(hz) },
-                    label = { Text(hz.label, maxLines = 1) },
-                    modifier = Modifier.testTag("aim_horizon_filter_${hz.name.lowercase()}"),
                   )
                 }
                 availableCategories.forEach { cat ->
@@ -775,7 +880,10 @@ private fun EditorialAimCard(
               }
             }
 
-            AimHorizonBadge(horizon = aim.horizonTier)
+            AimHorizonBadge(
+              horizon = aim.horizonTier,
+              horizonYears = aim.customHorizonYears,
+            )
             CategoryBadge(category = aim.category)
           }
 
@@ -1183,7 +1291,10 @@ private fun AimDetailPane(
       modifier = Modifier.horizontalScroll(rememberScrollState()),
     ) {
       AimStatusBadge(status = aim.statusTier, onClick = null)
-      AimHorizonBadge(horizon = aim.horizonTier)
+      AimHorizonBadge(
+        horizon = aim.horizonTier,
+        horizonYears = aim.customHorizonYears,
+      )
       CategoryBadge(category = aim.category)
     }
 
@@ -1235,7 +1346,7 @@ private fun AimDetailPane(
           Spacer(modifier = Modifier.width(8.dp))
           Text(
             text = aim.targetAtMillis?.let { "Target date: ${formatAimTargetDate(it)}" }
-              ?: "Target horizon: ${aim.horizonTier.label}",
+              ?: "Target horizon: ${aim.horizonDisplayLabel()}",
             style = MaterialTheme.typography.bodyMedium,
           )
         }
@@ -1474,7 +1585,17 @@ fun AimStatusBadge(
 }
 
 @Composable
-fun AimHorizonBadge(horizon: AimHorizon) {
+fun AimHorizonBadge(
+  horizon: AimHorizon,
+  horizonYears: Int? = null,
+) {
+  val label = if (horizon == AimHorizon.LONG_TERM && horizonYears != null &&
+    horizonYears in AimItem.MIN_CUSTOM_YEARS..AimItem.MAX_CUSTOM_YEARS
+  ) {
+    "$horizonYears Years"
+  } else {
+    horizon.label
+  }
   Row(
     verticalAlignment = Alignment.CenterVertically,
     modifier = Modifier
@@ -1489,7 +1610,7 @@ fun AimHorizonBadge(horizon: AimHorizon) {
     )
     Spacer(modifier = Modifier.width(4.dp))
     Text(
-      text = horizon.label,
+      text = label,
       style = MaterialTheme.typography.labelMedium,
       color = MaterialTheme.colorScheme.onSecondaryContainer,
       maxLines = 1,

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Link
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -87,6 +89,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.model.AimItem
+import com.example.data.model.JumpTargetResolution
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
@@ -122,6 +125,7 @@ fun TimeBlockingScreen(
   isOnline: Boolean,
   hasPendingWrites: Boolean,
   isGuest: Boolean,
+  onSlotMinutesChange: (Int) -> Unit = {},
   onPreviousDay: () -> Unit,
   onNextDay: () -> Unit,
   onJumpToday: () -> Unit,
@@ -214,15 +218,38 @@ fun TimeBlockingScreen(
   val scope = rememberCoroutineScope()
   val haptic = LocalHapticFeedback.current
   val blocksLoaded = blocksState is UiState.Success
+  var selectedJumpTargetMinute by rememberSaveable(selectedDayKey) { mutableStateOf<Int?>(null) }
+
+  val activeJumpResolution: JumpTargetResolution? = remember(
+    selectedJumpTargetMinute,
+    timelinePlan,
+    selectedDayBlocks,
+    safeSlotMinutes,
+    safeDayStart,
+    safeDayEnd,
+  ) {
+    selectedJumpTargetMinute?.let { targetMinute ->
+      TimeBlockTimelineLayout.resolveJumpTarget(
+        timelinePlan = timelinePlan,
+        dayBlocks = selectedDayBlocks,
+        slotMinutes = safeSlotMinutes,
+        dayStartMinute = safeDayStart,
+        dayEndMinute = safeDayEnd,
+        targetMinute = targetMinute,
+      )
+    }
+  }
+
   LaunchedEffect(selectedDayKey, safeSlotMinutes, blocksLoaded) {
     if (!blocksLoaded || slotStarts.size <= 6 || timelinePlan.rowIndexBySlotIndex.isEmpty()) return@LaunchedEffect
-    val focusMinute = selectedDayBlocks
-      .firstOrNull { block ->
-        val end = block.startMinuteOfDay + block.durationMinutes.coerceAtLeast(1)
-        end > safeDayStart && block.startMinuteOfDay < safeDayEnd
-      }
-      ?.startMinuteOfDay
-      ?.coerceIn(safeDayStart, safeDayEnd - 1)
+    val focusMinute = selectedJumpTargetMinute
+      ?: selectedDayBlocks
+        .firstOrNull { block ->
+          val end = block.startMinuteOfDay + block.durationMinutes.coerceAtLeast(1)
+          end > safeDayStart && block.startMinuteOfDay < safeDayEnd
+        }
+        ?.startMinuteOfDay
+        ?.coerceIn(safeDayStart, safeDayEnd - 1)
       ?: currentSlotStart
       ?: 480.coerceIn(safeDayStart, (safeDayEnd - safeSlotMinutes).coerceAtLeast(safeDayStart))
     val focusIndex = ((focusMinute - safeDayStart) / safeSlotMinutes).coerceIn(0, slotStarts.lastIndex)
@@ -362,17 +389,110 @@ fun TimeBlockingScreen(
         )
       }
 
-      if (slotStarts.size > 12) {
-        QuickJumpHourRow(
-          slotStarts = slotStarts,
-          currentSlotIndex = currentSlotIndex,
-          onJumpToSlot = { targetSlotIndex ->
-            val rowIndex = timelinePlan.rowIndexBySlotIndex.getOrElse(targetSlotIndex) { targetSlotIndex }
-            scope.launch { listState.animateScrollToItem(headerItemCount + rowIndex) }
-          },
-        )
-        Spacer(modifier = Modifier.height(8.dp))
+      BlockSizeAndJumpCard(
+        selectedSlotMinutes = safeSlotMinutes,
+        isViewingToday = isViewingToday,
+        currentMinuteOfDay = currentMinuteOfDay,
+        selectedJumpMinute = selectedJumpTargetMinute,
+        onSelectSlotMinutes = { newMinutes ->
+          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          onSlotMinutesChange(newMinutes)
+        },
+        onJumpToMinute = { targetMinute ->
+          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          selectedJumpTargetMinute = targetMinute
+          val resolved = TimeBlockTimelineLayout.resolveJumpTarget(
+            timelinePlan = timelinePlan,
+            dayBlocks = selectedDayBlocks,
+            slotMinutes = safeSlotMinutes,
+            dayStartMinute = safeDayStart,
+            dayEndMinute = safeDayEnd,
+            targetMinute = targetMinute,
+          )
+          if (resolved != null) {
+            scope.launch {
+              listState.animateScrollToItem((headerItemCount + resolved.rowIndex).coerceAtLeast(0))
+            }
+          }
+        },
+      )
+
+      AnimatedVisibility(visible = activeJumpResolution != null) {
+        val jumpRes = activeJumpResolution
+        if (jumpRes != null) {
+          val selectedHourLabel = TimeBlockFormatters.formatMinuteOfDay(jumpRes.targetMinute)
+          val quickStartLabel = TimeBlockFormatters.formatMinuteOfDay(jumpRes.suggestedBlockStartMinute)
+          Surface(
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 8.dp)
+              .testTag("jump_quick_block_banner"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                  text = if (jumpRes.isOccupied) {
+                    "$selectedHourLabel is busy"
+                  } else {
+                    "Selected: $selectedHourLabel"
+                  },
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = if (jumpRes.isOccupied) {
+                    "Next open time: $quickStartLabel (${TimeBlockDuration.formatMinutes(jumpRes.suggestedBlockDurationMinutes)})"
+                  } else {
+                    "Quick ${TimeBlockDuration.formatMinutes(jumpRes.suggestedBlockDurationMinutes)} block at $quickStartLabel"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Button(
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  onNewBlockAt(jumpRes.suggestedBlockStartMinute, jumpRes.suggestedBlockDurationMinutes)
+                },
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                  .heightIn(min = 40.dp)
+                  .testTag("jump_quick_block_button"),
+              ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Block $quickStartLabel", maxLines = 1)
+              }
+              IconButton(
+                onClick = { selectedJumpTargetMinute = null },
+                modifier = Modifier.minimumInteractiveComponentSize(),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Close,
+                  contentDescription = "Clear selected hour",
+                  tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+              }
+            }
+          }
+        }
       }
+
+      Spacer(modifier = Modifier.height(8.dp))
 
       TimeBlockSlotsList(
         timelineRows = timelinePlan.rows,
@@ -381,6 +501,7 @@ fun TimeBlockingScreen(
         dayEndMinute = safeDayEnd,
         currentMinuteOfDay = if (isViewingToday) currentMinuteOfDay else null,
         currentSlotStart = currentSlotStart,
+        highlightedRowKey = activeJumpResolution?.rowKey,
         outsideWindowBlocks = outsideWindowBlocks,
         tasksById = tasksById,
         aimsById = aimsById,
@@ -397,12 +518,15 @@ fun TimeBlockingScreen(
 }
 
 @Composable
-private fun QuickJumpHourRow(
-  slotStarts: List<Int>,
-  currentSlotIndex: Int?,
-  onJumpToSlot: (Int) -> Unit,
+private fun BlockSizeAndJumpCard(
+  selectedSlotMinutes: Int,
+  isViewingToday: Boolean,
+  currentMinuteOfDay: Int,
+  selectedJumpMinute: Int?,
+  onSelectSlotMinutes: (Int) -> Unit,
+  onJumpToMinute: (Int) -> Unit,
 ) {
-  val targets = remember(slotStarts) {
+  val jumpTargets = remember {
     listOf(
       "6 AM" to 360,
       "9 AM" to 540,
@@ -410,61 +534,159 @@ private fun QuickJumpHourRow(
       "3 PM" to 900,
       "6 PM" to 1080,
       "9 PM" to 1260,
-    ).mapNotNull { (label, minute) ->
-      val index = slotStarts.indexOfLast { it <= minute }
-      if (index >= 0 && slotStarts.first() <= minute && slotStarts.last() >= minute - 180) {
-        label to index
-      } else null
-    }
+    )
   }
-  if (targets.isEmpty() && currentSlotIndex == null) return
 
-  Row(
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalAlignment = Alignment.CenterVertically,
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    shape = RoundedCornerShape(14.dp),
     modifier = Modifier
       .fillMaxWidth()
-      .horizontalScroll(rememberScrollState()),
+      .testTag("time_block_controls_card"),
   ) {
-    Text(
-      text = "Jump:",
-      style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    if (currentSlotIndex != null) {
-      Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-          .clip(RoundedCornerShape(8.dp))
-          .clickable { onJumpToSlot(currentSlotIndex) }
-          .testTag("jump_now_chip"),
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
       ) {
         Text(
-          text = "Now",
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onPrimaryContainer,
-          fontWeight = FontWeight.SemiBold,
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
-      }
-    }
-    targets.forEach { (label, slotIndex) ->
-      Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-          .clip(RoundedCornerShape(8.dp))
-          .clickable { onJumpToSlot(slotIndex) },
-      ) {
-        Text(
-          text = label,
-          style = MaterialTheme.typography.labelMedium,
+          text = "Block size:",
+          style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+          maxLines = 1,
         )
+        TimeBlockDuration.entries.forEach { duration ->
+          val selected = selectedSlotMinutes == duration.minutes
+          Surface(
+            onClick = { onSelectSlotMinutes(duration.minutes) },
+            color = if (selected) {
+              MaterialTheme.colorScheme.primaryContainer
+            } else {
+              MaterialTheme.colorScheme.surface
+            },
+            border = BorderStroke(
+              1.dp,
+              if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+            ),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+              .heightIn(min = 36.dp)
+              .testTag("block_size_${duration.shortLabel}"),
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            ) {
+              Text(
+                text = duration.shortLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) {
+                  MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+              )
+            }
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(7.dp))
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+      Spacer(modifier = Modifier.height(7.dp))
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+      ) {
+        Text(
+          text = "Jump:",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+        )
+        if (isViewingToday) {
+          val nowSelected = selectedJumpMinute == currentMinuteOfDay
+          Surface(
+            onClick = { onJumpToMinute(currentMinuteOfDay) },
+            color = if (nowSelected) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.primaryContainer
+            },
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+            modifier = Modifier
+              .heightIn(min = 36.dp)
+              .testTag("jump_now_chip"),
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+              Text(
+                text = "Now",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (nowSelected) {
+                  MaterialTheme.colorScheme.onPrimary
+                } else {
+                  MaterialTheme.colorScheme.onPrimaryContainer
+                },
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+        jumpTargets.forEach { (label, minute) ->
+          val selected = selectedJumpMinute == minute
+          Surface(
+            onClick = { onJumpToMinute(minute) },
+            color = if (selected) {
+              MaterialTheme.colorScheme.primaryContainer
+            } else {
+              MaterialTheme.colorScheme.surfaceContainerLow
+            },
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(
+              1.dp,
+              if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+            ),
+            modifier = Modifier
+              .heightIn(min = 36.dp)
+              .testTag("jump_hour_$minute"),
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+              Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) {
+                  MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+              )
+            }
+          }
+        }
       }
     }
   }
@@ -478,6 +700,7 @@ private fun TimeBlockSlotsList(
   dayEndMinute: Int,
   currentMinuteOfDay: Int?,
   currentSlotStart: Int?,
+  highlightedRowKey: String?,
   outsideWindowBlocks: List<TimeBlockItem>,
   tasksById: Map<String, TaskItem>,
   aimsById: Map<String, AimItem>,
@@ -554,6 +777,7 @@ private fun TimeBlockSlotsList(
           val slotEnd = row.slotEnd
           val duration = row.durationMinutes
           val isCurrentSlot = currentMinuteOfDay != null && currentMinuteOfDay in slotStart until slotEnd
+          val isJumpTarget = highlightedRowKey == row.rowKey
           val startText = slotTimeByStart[slotStart] ?: TimeBlockFormatters.formatMinuteOfDay(slotStart)
           val endText = slotTimeByStart[slotEnd] ?: TimeBlockFormatters.formatMinuteOfDay(slotEnd)
           val rangeDisplay = TimeBlockFormatters.formatSlotRange(slotStart, slotEnd)
@@ -571,7 +795,7 @@ private fun TimeBlockSlotsList(
               startTimeText = startText,
               endTimeText = endText,
               isCurrentSlot = isCurrentSlot,
-              isHighlighted = row.isRemainingGap,
+              isHighlighted = row.isRemainingGap || isJumpTarget,
               primaryColor = primaryColor,
               modifier = Modifier
                 .width(TIMELINE_RAIL_WIDTH)
@@ -583,12 +807,15 @@ private fun TimeBlockSlotsList(
               rangeText = rangeDisplay,
               label = slotLabel,
               isRemainingGap = row.isRemainingGap,
+              isJumpHighlighted = isJumpTarget,
               backgroundColor = when {
+                isJumpTarget -> primaryColor.copy(alpha = 0.14f)
                 isCurrentSlot -> nowSlotBg
                 row.isRemainingGap -> remainingBg
                 else -> emptyBg
               },
               borderColor = when {
+                isJumpTarget -> primaryColor
                 isCurrentSlot -> nowSlotBorder
                 row.isRemainingGap -> remainingBorder
                 else -> emptyBorder
@@ -659,6 +886,7 @@ private fun TimeBlockSlotsList(
                   slotMinutes = slotMinutes,
                   coveredSlotCount = cardCoveredSlots,
                   minCardHeight = cardMinHeight,
+                  isJumpHighlighted = highlightedRowKey == row.rowKey && idx == 0,
                   onToggleCompleted = { onToggleCompleted(block, linkedTask) },
                   onEditBlock = onEditBlock,
                   onOpenLinkedTask = onOpenLinkedTask,
@@ -883,6 +1111,7 @@ private fun EmptyTimeSlotRow(
   rangeText: String,
   label: String,
   isRemainingGap: Boolean,
+  isJumpHighlighted: Boolean = false,
   backgroundColor: Color,
   borderColor: Color,
   shape: androidx.compose.ui.graphics.Shape,
@@ -896,7 +1125,7 @@ private fun EmptyTimeSlotRow(
       .heightIn(min = TIMELINE_SLOT_HEIGHT)
       .clip(shape)
       .background(backgroundColor, shape)
-      .border(1.dp, borderColor, shape)
+      .border(if (isJumpHighlighted) 1.75.dp else 1.dp, borderColor, shape)
       .clickable(onClick = onClick)
       .padding(horizontal = 12.dp, vertical = 10.dp)
       .testTag("empty_slot_$slotStart"),
@@ -940,6 +1169,7 @@ private fun TimeBlockCard(
   slotMinutes: Int,
   coveredSlotCount: Int,
   minCardHeight: Dp = 0.dp,
+  isJumpHighlighted: Boolean = false,
   onToggleCompleted: () -> Unit,
   onEditBlock: (TimeBlockItem) -> Unit,
   onOpenLinkedTask: (TaskItem) -> Unit,
@@ -950,10 +1180,10 @@ private fun TimeBlockCard(
   val haptic = LocalHapticFeedback.current
   val accentColor = priorityAccentColor(block.priorityTier)
   val containerColor by animateColorAsState(
-    targetValue = if (block.completed) {
-      MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-    } else {
-      MaterialTheme.colorScheme.surfaceContainerLowest
+    targetValue = when {
+      isJumpHighlighted -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+      block.completed -> MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+      else -> MaterialTheme.colorScheme.surfaceContainerLowest
     },
     animationSpec = tween(durationMillis = 160),
     label = "blockContainerColor",
@@ -982,7 +1212,10 @@ private fun TimeBlockCard(
 
   Card(
     colors = CardDefaults.cardColors(containerColor = containerColor),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    border = BorderStroke(
+      width = if (isJumpHighlighted) 1.75.dp else 1.dp,
+      color = if (isJumpHighlighted) primaryColor else MaterialTheme.colorScheme.outlineVariant,
+    ),
     shape = MaterialTheme.shapes.medium,
     modifier = modifier
       .fillMaxWidth()
