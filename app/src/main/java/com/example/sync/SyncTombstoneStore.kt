@@ -12,6 +12,7 @@ data class TombstoneSnapshot(
   val deletedTasks: Map<String, Long> = emptyMap(),
   val deletedBlocks: Map<String, Long> = emptyMap(),
   val deletedJournalEntries: Map<String, Long> = emptyMap(),
+  val deletedAims: Map<String, Long> = emptyMap(),
 )
 
 class SyncTombstoneStore private constructor(private val storageFile: File) {
@@ -64,16 +65,34 @@ class SyncTombstoneStore private constructor(private val storageFile: File) {
     }
   }
 
+  suspend fun recordAimDeletion(aimId: String, deletedAtMillis: Long = System.currentTimeMillis()) {
+    if (aimId.isBlank()) return
+    mutateLocked { current ->
+      current.copy(deletedAims = current.deletedAims + (aimId to deletedAtMillis))
+    }
+  }
+
+  suspend fun clearAimDeletion(aimId: String) {
+    if (aimId.isBlank()) return
+    mutateLocked { current ->
+      if (aimId in current.deletedAims) {
+        current.copy(deletedAims = current.deletedAims - aimId)
+      } else current
+    }
+  }
+
   suspend fun replaceMerged(
     deletedTasks: Map<String, Long>,
     deletedBlocks: Map<String, Long>,
     deletedJournalEntries: Map<String, Long>,
+    deletedAims: Map<String, Long> = emptyMap(),
   ) {
     mutateLocked {
       TombstoneSnapshot(
         deletedTasks = deletedTasks,
         deletedBlocks = deletedBlocks,
         deletedJournalEntries = deletedJournalEntries,
+        deletedAims = deletedAims,
       )
     }
   }
@@ -100,6 +119,7 @@ class SyncTombstoneStore private constructor(private val storageFile: File) {
       deletedTasks = snapshot.deletedTasks.filterValues { it >= cutoff },
       deletedBlocks = snapshot.deletedBlocks.filterValues { it >= cutoff },
       deletedJournalEntries = snapshot.deletedJournalEntries.filterValues { it >= cutoff },
+      deletedAims = snapshot.deletedAims.filterValues { it >= cutoff },
     )
   }
 
@@ -111,6 +131,7 @@ class SyncTombstoneStore private constructor(private val storageFile: File) {
         deletedTasks = readMap(root.optJSONObject("deletedTasks")),
         deletedBlocks = readMap(root.optJSONObject("deletedBlocks")),
         deletedJournalEntries = readMap(root.optJSONObject("deletedJournalEntries")),
+        deletedAims = readMap(root.optJSONObject("deletedAims")),
       )
     } catch (_: Exception) {
       TombstoneSnapshot()
@@ -136,6 +157,7 @@ class SyncTombstoneStore private constructor(private val storageFile: File) {
       put("deletedTasks", JSONObject(value.deletedTasks))
       put("deletedBlocks", JSONObject(value.deletedBlocks))
       put("deletedJournalEntries", JSONObject(value.deletedJournalEntries))
+      put("deletedAims", JSONObject(value.deletedAims))
     }
     storageFile.parentFile?.mkdirs()
     val tmpFile = File(storageFile.parentFile, "${storageFile.name}.tmp")

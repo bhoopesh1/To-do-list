@@ -96,6 +96,9 @@ class TaskPlannerViewModel(
   private val _selectedCategory = MutableStateFlow<String?>(null)
   val selectedCategory: StateFlow<String?> = _selectedCategory.asStateFlow()
 
+  private val _selectedAimId = MutableStateFlow<String?>(null)
+  val selectedAimId: StateFlow<String?> = _selectedAimId.asStateFlow()
+
   private val _searchQuery = MutableStateFlow("")
   val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -202,20 +205,42 @@ class TaskPlannerViewModel(
       initialValue = emptyMap(),
     )
 
-  val filteredTasks: StateFlow<List<TaskItem>> = combine(
-    tasksUiState,
+  private data class TaskFilterCriteria(
+    val scope: TaskFilterScope,
+    val priority: TaskPriority?,
+    val category: String?,
+    val aimId: String?,
+    val query: String,
+  )
+
+  private val taskFilterCriteria = combine(
     _filterScope,
     _selectedPriority,
     _selectedCategory,
+    _selectedAimId,
     _searchQuery,
-  ) { state, scope, priority, category, query ->
+  ) { scope, priority, category, aimId, query ->
+    TaskFilterCriteria(
+      scope = scope,
+      priority = priority,
+      category = category,
+      aimId = aimId,
+      query = query,
+    )
+  }
+
+  val filteredTasks: StateFlow<List<TaskItem>> = combine(
+    tasksUiState,
+    taskFilterCriteria,
+  ) { state, criteria ->
     val allTasks = (state as? UiState.Success)?.data.orEmpty()
     TaskMetricsCalculator.filterAndSortTasks(
       tasks = allTasks,
-      scope = scope,
-      selectedPriority = priority,
-      selectedCategory = category,
-      searchQuery = query,
+      scope = criteria.scope,
+      selectedPriority = criteria.priority,
+      selectedCategory = criteria.category,
+      searchQuery = criteria.query,
+      selectedAimId = criteria.aimId,
     )
   }
     .flowOn(Dispatchers.Default)
@@ -285,6 +310,14 @@ class TaskPlannerViewModel(
     _selectedCategory.value = if (_selectedCategory.value == category) null else category
   }
 
+  fun toggleAimFilter(aimId: String?) {
+    _selectedAimId.value = if (_selectedAimId.value == aimId) null else aimId
+  }
+
+  fun setAimFilter(aimId: String?) {
+    _selectedAimId.value = aimId
+  }
+
   fun setSearchQuery(query: String) {
     _searchQuery.value = query
   }
@@ -296,6 +329,7 @@ class TaskPlannerViewModel(
   fun clearFilters() {
     _selectedPriority.value = null
     _selectedCategory.value = null
+    _selectedAimId.value = null
     _searchQuery.value = ""
   }
 
@@ -305,6 +339,7 @@ class TaskPlannerViewModel(
 
     val targetPriority = _selectedPriority.value ?: TaskPriority.MEDIUM
     val targetCategory = _selectedCategory.value ?: TaskItem.DEFAULT_CATEGORIES.first()
+    val targetAimId = _selectedAimId.value
     val dueAtMillis = if (_filterScope.value == TaskFilterScope.UPCOMING) {
       TaskMetricsCalculator.endOfDayMillis() + 9L * 3_600_000L + 1L
     } else {
@@ -327,6 +362,7 @@ class TaskPlannerViewModel(
       dueAtMillis = dueAtMillis,
       reminderEnabled = false,
       dailyReminderEnabled = false,
+      aimId = targetAimId,
     )
   }
 
@@ -342,6 +378,7 @@ class TaskPlannerViewModel(
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
     subtasks: List<SubtaskItem> = emptyList(),
+    aimId: String? = null,
     onTaskCreated: ((TaskItem) -> Unit)? = null,
   ) {
     val cleanTitle = title.trim()
@@ -349,6 +386,7 @@ class TaskPlannerViewModel(
       _events.tryEmit(PlannerEvent.ShowError("Please enter a task title."))
       return
     }
+    val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
 
     viewModelScope.launch {
       var createdTaskId: String? = null
@@ -364,6 +402,7 @@ class TaskPlannerViewModel(
           dailyReminderHour = dailyReminderHour,
           dailyReminderMinute = dailyReminderMinute,
           subtasks = subtasks,
+          aimId = cleanAimId,
         ).map { newId ->
           createdTaskId = newId
           Unit
@@ -383,6 +422,7 @@ class TaskPlannerViewModel(
           completed = editingTask.completed,
           existingCompletedAtMillis = editingTask.completedAtMillis,
           subtasks = subtasks,
+          aimId = cleanAimId,
         )
       }
 
@@ -406,6 +446,7 @@ class TaskPlannerViewModel(
               notes = notes.trim(),
               priority = priority.name,
               category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
+              aimId = cleanAimId,
               dueAtMillis = dueAtMillis,
               reminderEnabled = reminderEnabled && dueAtMillis != null,
               dailyReminderEnabled = dailyReminderEnabled,
@@ -557,6 +598,7 @@ class TaskPlannerViewModel(
         dailyReminderHour = task.dailyReminderHour,
         dailyReminderMinute = task.dailyReminderMinute,
         subtasks = task.subtasks,
+        aimId = task.aimId,
       ).onFailure { err ->
         _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to restore task."))
       }

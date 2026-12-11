@@ -1,6 +1,7 @@
 package com.example.sync
 
 import androidx.compose.runtime.Immutable
+import com.example.data.model.AimItem
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockItem
@@ -111,9 +112,11 @@ data class SyncPayloadDto(
   val tasks: List<TaskItem> = emptyList(),
   val timeBlocks: List<TimeBlockItem> = emptyList(),
   val journalEntries: List<JournalEntryItem> = emptyList(),
+  val aims: List<AimItem> = emptyList(),
   val deletedTaskIds: Map<String, Long> = emptyMap(),
   val deletedBlockIds: Map<String, Long> = emptyMap(),
   val deletedJournalIds: Map<String, Long> = emptyMap(),
+  val deletedAimIds: Map<String, Long> = emptyMap(),
   val appliedChanges: Int = 0,
 ) {
   companion object {

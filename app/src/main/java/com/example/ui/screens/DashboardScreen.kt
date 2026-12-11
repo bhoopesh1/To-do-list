@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -63,6 +64,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AimDashboardMetrics
+import com.example.data.model.AimItem
 import com.example.data.model.DailyCompletionPoint
 import com.example.data.model.DashboardMetrics
 import com.example.data.model.JournalMetrics
@@ -81,6 +84,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun DashboardScreen(
@@ -88,6 +92,8 @@ fun DashboardScreen(
   tasksState: UiState<List<TaskItem>>,
   metrics: DashboardMetrics,
   journalMetrics: JournalMetrics = JournalMetrics(),
+  aimMetrics: AimDashboardMetrics = AimDashboardMetrics(),
+  aimsById: Map<String, AimItem> = emptyMap(),
   isOnline: Boolean,
   hasPendingWrites: Boolean,
   isGuest: Boolean = false,
@@ -104,6 +110,9 @@ fun DashboardScreen(
   onTaskClick: (TaskItem) -> Unit,
   onNavigateToTasksWithPriority: (TaskPriority?) -> Unit,
   onNavigateToOverdue: () -> Unit,
+  onNavigateToAims: () -> Unit = {},
+  onNewAimClick: () -> Unit = {},
+  onFilterTasksByAim: (String) -> Unit = {},
   onNavigateToJournal: () -> Unit = {},
   onNewJournalEntry: () -> Unit = {},
   onNavigateToTimeBlocks: () -> Unit = {},
@@ -356,6 +365,16 @@ fun DashboardScreen(
             )
           }
 
+          // Long-Term Aims Monitor Card
+          item(key = "active_aims_monitor", contentType = "aims_monitor") {
+            DashboardAimsCard(
+              aimMetrics = aimMetrics,
+              onOpenAims = onNavigateToAims,
+              onNewAim = onNewAimClick,
+              onFilterTasksByAim = onFilterTasksByAim,
+            )
+          }
+
           // Top Focus Tasks Section
           item(key = "focus_header", contentType = "section_header") {
             Row(
@@ -441,6 +460,10 @@ fun DashboardScreen(
               EditorialTaskCard(
                 task = task,
                 isScheduledInBlock = task.id in scheduledBlockTaskIds,
+                aimTitle = task.aimId?.let { aimsById[it]?.title },
+                onAimClick = task.aimId?.takeIf { aimsById.containsKey(it) }?.let { aimId ->
+                  { onFilterTasksByAim(aimId) }
+                },
                 onToggleComplete = { onToggleTaskComplete(task) },
                 onToggleSubtask = onToggleSubtask?.let { handler -> { subId -> handler(task, subId) } },
                 onAddSubtask = onAddSubtask?.let { handler -> { title -> handler(task, title) } },
@@ -825,6 +848,126 @@ private fun DashboardJournalCard(
         modifier = Modifier.testTag("dashboard_write_journal_button"),
       ) {
         Text(if (journalMetrics.hasTodayEntry) "Add" else "Reflect")
+      }
+    }
+  }
+}
+
+@Composable
+private fun DashboardAimsCard(
+  aimMetrics: AimDashboardMetrics,
+  onOpenAims: () -> Unit,
+  onNewAim: () -> Unit,
+  onFilterTasksByAim: (String) -> Unit,
+) {
+  Card(
+    onClick = onOpenAims,
+    shape = MaterialTheme.shapes.large,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("dashboard_aims_card"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Surface(
+          color = MaterialTheme.colorScheme.tertiaryContainer,
+          contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier.size(44.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Outlined.TrackChanges,
+              contentDescription = null,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Long-Term Aims",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          val avgPct = (aimMetrics.averageMilestoneProgress * 100f).roundToInt().coerceIn(0, 100)
+          Text(
+            text = if (aimMetrics.activeCount == 0 && aimMetrics.totalCount == 0) {
+              "Define goals by category & link daily execution"
+            } else {
+              "${aimMetrics.activeCount} active · $avgPct% milestone avg · ${aimMetrics.linkedActiveTasksCount} linked tasks"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        OutlinedButton(
+          onClick = if (aimMetrics.totalCount == 0) onNewAim else onOpenAims,
+          shape = MaterialTheme.shapes.small,
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+          modifier = Modifier.testTag("dashboard_aims_action_button"),
+        ) {
+          Text(if (aimMetrics.totalCount == 0) "New aim" else "Open")
+        }
+      }
+
+      if (aimMetrics.spotlightAims.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(12.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          aimMetrics.spotlightAims.take(3).forEach { aim ->
+            Surface(
+              onClick = { onFilterTasksByAim(aim.id) },
+              color = MaterialTheme.colorScheme.surface,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("dashboard_spotlight_aim_${aim.id}"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = aim.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = "${aim.category} · ${aim.horizonTier.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                  )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                  text = if (aim.hasMilestones) "${aim.milestoneProgressPercent}%" else aim.horizonTier.shortLabel,
+                  style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+                  ),
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
+          }
+        }
       }
     }
   }

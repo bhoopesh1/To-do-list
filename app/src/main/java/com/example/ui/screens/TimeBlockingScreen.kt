@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.data.model.AimItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
@@ -93,6 +94,7 @@ import com.example.data.model.TimeBlockItem
 import com.example.data.model.TimeBlockTimelineLayout
 import com.example.data.model.TimeBlockTimelineRow
 import com.example.data.model.UiState
+import com.example.ui.components.AimBadge
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.PriorityBadge
 import com.example.ui.components.SyncStatusPill
@@ -113,6 +115,7 @@ fun TimeBlockingScreen(
   selectedDayKey: String,
   selectedDayBlocks: List<TimeBlockItem>,
   tasksById: Map<String, TaskItem> = emptyMap(),
+  aimsById: Map<String, AimItem> = emptyMap(),
   slotMinutes: Int,
   dayStartMinute: Int,
   dayEndMinute: Int,
@@ -380,6 +383,7 @@ fun TimeBlockingScreen(
         currentSlotStart = currentSlotStart,
         outsideWindowBlocks = outsideWindowBlocks,
         tasksById = tasksById,
+        aimsById = aimsById,
         listState = listState,
         onNewBlockInWindow = onNewBlockAt,
         onToggleCompleted = onToggleCompleted,
@@ -476,6 +480,7 @@ private fun TimeBlockSlotsList(
   currentSlotStart: Int?,
   outsideWindowBlocks: List<TimeBlockItem>,
   tasksById: Map<String, TaskItem>,
+  aimsById: Map<String, AimItem>,
   listState: androidx.compose.foundation.lazy.LazyListState,
   onNewBlockInWindow: (startMinuteOfDay: Int, durationMinutes: Int) -> Unit,
   onToggleCompleted: (TimeBlockItem, TaskItem?) -> Unit,
@@ -516,9 +521,11 @@ private fun TimeBlockSlotsList(
         contentType = { "block_card" },
       ) { block ->
         val linkedTask = block.linkedTaskId?.let { tasksById[it] }
+        val aimTitle = (block.aimId?.takeIf { it.isNotBlank() } ?: linkedTask?.aimId?.takeIf { it.isNotBlank() })?.let { aimsById[it]?.title }
         TimeBlockCard(
           block = block,
           linkedTask = linkedTask,
+          aimTitle = aimTitle,
           slotMinutes = slotMinutes,
           coveredSlotCount = 1,
           onToggleCompleted = { onToggleCompleted(block, linkedTask) },
@@ -630,6 +637,7 @@ private fun TimeBlockSlotsList(
             ) {
               blocksToRender.forEachIndexed { idx, block ->
                 val linkedTask = block.linkedTaskId?.let { tasksById[it] }
+                val aimTitle = (block.aimId?.takeIf { it.isNotBlank() } ?: linkedTask?.aimId?.takeIf { it.isNotBlank() })?.let { aimsById[it]?.title }
                 val cardCoveredSlots = if (idx == 0) {
                   row.totalCoveredSlotCount
                 } else {
@@ -647,6 +655,7 @@ private fun TimeBlockSlotsList(
                 TimeBlockCard(
                   block = block,
                   linkedTask = linkedTask,
+                  aimTitle = aimTitle,
                   slotMinutes = slotMinutes,
                   coveredSlotCount = cardCoveredSlots,
                   minCardHeight = cardMinHeight,
@@ -927,6 +936,7 @@ private fun EmptyTimeSlotRow(
 private fun TimeBlockCard(
   block: TimeBlockItem,
   linkedTask: TaskItem?,
+  aimTitle: String? = null,
   slotMinutes: Int,
   coveredSlotCount: Int,
   minCardHeight: Dp = 0.dp,
@@ -1174,6 +1184,9 @@ private fun TimeBlockCard(
             }
             PriorityBadge(priority = block.priorityTier)
             CategoryBadge(category = block.category)
+            if (!aimTitle.isNullOrBlank()) {
+              AimBadge(aimTitle = aimTitle)
+            }
           }
         }
 

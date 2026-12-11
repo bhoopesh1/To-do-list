@@ -950,4 +950,204 @@ class CadenceLogicTest {
     )
     assertTrue(allDoneSubtasks.canCompleteTask)
   }
+
+  @Test
+  fun aimItem_milestoneProgressAndReorderWorkCorrectly() {
+    val emptyAim = com.example.data.model.AimItem(
+      id = "aim-empty",
+      title = "Launch Beta",
+    )
+    assertTrue(!emptyAim.hasMilestones)
+    assertEquals(0f, emptyAim.milestoneProgress, 0.0001f)
+    assertEquals(0, emptyAim.milestoneProgressPercent)
+
+    val completedWithoutMilestones = emptyAim.copy(
+      status = com.example.data.model.AimStatus.COMPLETED.name,
+    )
+    assertEquals(1f, completedWithoutMilestones.milestoneProgress, 0.0001f)
+    assertEquals(100, completedWithoutMilestones.milestoneProgressPercent)
+
+    val m1 = com.example.data.model.AimMilestoneItem(id = "m1", title = "Design", completed = true)
+    val m2 = com.example.data.model.AimMilestoneItem(id = "m2", title = "Prototype", completed = false)
+    val m3 = com.example.data.model.AimMilestoneItem(id = "m3", title = "Field Test", completed = false)
+    val withMilestones = emptyAim.copy(milestones = listOf(m1, m2, m3))
+
+    assertTrue(withMilestones.hasMilestones)
+    assertEquals(1, withMilestones.completedMilestoneCount)
+    assertEquals(33, withMilestones.milestoneProgressPercent)
+
+    val reordered = com.example.data.model.AimItem.reorderMilestone(
+      withMilestones.milestones,
+      fromIndex = 0,
+      toIndex = 2,
+    )
+    assertEquals(listOf("m2", "m3", "m1"), reordered.map { it.id })
+    assertEquals(
+      withMilestones.milestones,
+      com.example.data.model.AimItem.reorderMilestone(withMilestones.milestones, -1, 1),
+    )
+  }
+
+  @Test
+  fun aimMetricsCalculator_filtersGroupsComputesStatsAndExportsProperly() {
+    val aimWork = com.example.data.model.AimItem(
+      id = "aim-work",
+      title = "Med Project",
+      description = "Hardware prototype & firmware",
+      category = "Work",
+      horizon = com.example.data.model.AimHorizon.QUARTER.name,
+      status = com.example.data.model.AimStatus.ACTIVE.name,
+      targetAtMillis = 1_800_000_000_000L,
+      milestones = listOf(
+        com.example.data.model.AimMilestoneItem("m1", "Ideate", completed = true),
+        com.example.data.model.AimMilestoneItem("m2", "Wire power", completed = false),
+      ),
+    )
+    val aimHealth = com.example.data.model.AimItem(
+      id = "aim-health",
+      title = "Half Marathon",
+      category = "Health",
+      horizon = com.example.data.model.AimHorizon.THIS_YEAR.name,
+      status = com.example.data.model.AimStatus.PAUSED.name,
+    )
+    val aimArchived = com.example.data.model.AimItem(
+      id = "aim-arch",
+      title = "Old Archive",
+      category = "Personal",
+      status = com.example.data.model.AimStatus.ARCHIVED.name,
+    )
+    val aims = listOf(aimWork, aimHealth, aimArchived)
+
+    val defaultVisible = com.example.data.model.AimMetricsCalculator.filterAndSortAims(aims)
+    assertEquals(listOf("aim-work", "aim-health"), defaultVisible.map { it.id })
+
+    val archivedFiltered = com.example.data.model.AimMetricsCalculator.filterAndSortAims(
+      aims = aims,
+      selectedStatus = com.example.data.model.AimStatus.ARCHIVED,
+    )
+    assertEquals(listOf("aim-arch"), archivedFiltered.map { it.id })
+
+    val horizonFiltered = com.example.data.model.AimMetricsCalculator.filterAndSortAims(
+      aims = aims,
+      selectedHorizon = com.example.data.model.AimHorizon.QUARTER,
+      searchQuery = "firmware",
+    )
+    assertEquals(listOf("aim-work"), horizonFiltered.map { it.id })
+
+    val groups = com.example.data.model.AimMetricsCalculator.groupByCategory(defaultVisible)
+    assertEquals(listOf("Work", "Health"), groups.map { it.category })
+    assertEquals(1, groups[0].activeCount)
+
+    val linkedTasks = listOf(
+      TaskItem(id = "t1", title = "PCB layout", aimId = "aim-work", completed = false),
+      TaskItem(id = "t2", title = "Order parts", aimId = "aim-work", completed = true),
+      TaskItem(id = "t3", title = "Unlinked", aimId = null, completed = false),
+    )
+    val linkedBlocks = listOf(
+      // Direct aimId on block
+      com.example.data.model.TimeBlockItem(
+        id = "b1",
+        title = "Soldering",
+        dayKey = "2026-12-10",
+        startMinuteOfDay = 540,
+        durationMinutes = 90,
+        aimId = "aim-work",
+      ),
+      // Inherited via linkedTaskId -> aimId
+      com.example.data.model.TimeBlockItem(
+        id = "b2",
+        title = "PCB Sprint",
+        dayKey = "2026-12-10",
+        startMinuteOfDay = 660,
+        durationMinutes = 60,
+        linkedTaskId = "t1",
+        aimId = null,
+      ),
+    )
+
+    val statsMap = com.example.data.model.AimMetricsCalculator.computeLinkedStats(
+      aims = aims,
+      tasks = linkedTasks,
+      blocks = linkedBlocks,
+    )
+    val workStats = statsMap["aim-work"]!!
+    assertEquals(1, workStats.activeTasks)
+    assertEquals(1, workStats.completedTasks)
+    assertEquals(2, workStats.totalTasks)
+    assertEquals(2, workStats.blockCount)
+    assertEquals(150, workStats.blockMinutes)
+
+    val dashboardMetrics = com.example.data.model.AimMetricsCalculator.computeDashboardMetrics(
+      aims = aims,
+      tasks = linkedTasks,
+      blocks = linkedBlocks,
+    )
+    assertEquals(1, dashboardMetrics.activeCount)
+    assertEquals(1, dashboardMetrics.pausedCount)
+    assertEquals(0.5f, dashboardMetrics.averageMilestoneProgress, 0.001f)
+    assertEquals(1, dashboardMetrics.linkedActiveTasksCount)
+    assertEquals(listOf("aim-work"), dashboardMetrics.spotlightAims.map { it.id })
+
+    val tasksByAim = TaskMetricsCalculator.filterAndSortTasks(
+      tasks = linkedTasks,
+      scope = TaskFilterScope.ALL,
+      selectedPriority = null,
+      selectedCategory = null,
+      searchQuery = "",
+      selectedAimId = "aim-work",
+    )
+    assertEquals(listOf("t1", "t2"), tasksByAim.map { it.id })
+
+    val md = com.example.data.model.AimMetricsCalculator.exportAimsAsMarkdown(defaultVisible, statsMap)
+    assertTrue(md.contains("## Work (1)"))
+    assertTrue(md.contains("- [x] Ideate"))
+    assertTrue(md.contains("1 active / 1 done tasks"))
+  }
+
+  @Test
+  fun syncMergeEngine_mergesAimsAndPreservesLocalAimsWhenRemoteOmitsThem() {
+    val ts100 = com.google.firebase.Timestamp(java.util.Date(1_000_000L))
+    val ts200 = com.google.firebase.Timestamp(java.util.Date(2_000_000L))
+    val aimLocal = com.example.data.model.AimItem(
+      id = "aim-1",
+      title = "Local Aim",
+      category = "Work",
+      horizon = com.example.data.model.AimHorizon.QUARTER.name,
+      status = com.example.data.model.AimStatus.ACTIVE.name,
+      milestones = listOf(com.example.data.model.AimMilestoneItem("m1", "Step 1", true)),
+      updatedAt = ts100,
+    )
+
+    // Legacy desktop payload with empty `aims` & `deletedAimIds` preserves local aims
+    val legacyPlan = com.example.sync.SyncMergeEngine.computeMergePlan(
+      localTasks = emptyList(),
+      localBlocks = emptyList(),
+      localJournalEntries = emptyList(),
+      localAims = listOf(aimLocal),
+      localTombstones = com.example.sync.TombstoneSnapshot(),
+      remotePayload = com.example.sync.SyncPayloadDto(
+        tasks = listOf(TaskItem(id = "t-win", title = "Windows Task", updatedAt = ts200)),
+      ),
+    )
+    assertEquals(listOf("aim-1"), legacyPlan.aims.mergedItems.map { it.id })
+    assertTrue(legacyPlan.aims.deletesLocally.isEmpty())
+
+    // Modern desktop payload with newer Aim version updates local Aim
+    val remoteNewerAim = aimLocal.copy(
+      title = "Updated Aim On Desktop",
+      updatedAt = ts200,
+    )
+    val modernPlan = com.example.sync.SyncMergeEngine.computeMergePlan(
+      localTasks = emptyList(),
+      localBlocks = emptyList(),
+      localJournalEntries = emptyList(),
+      localAims = listOf(aimLocal),
+      localTombstones = com.example.sync.TombstoneSnapshot(),
+      remotePayload = com.example.sync.SyncPayloadDto(aims = listOf(remoteNewerAim)),
+    )
+    assertEquals(
+      "Updated Aim On Desktop",
+      modernPlan.aims.upsertsFromRemote.single().item.title,
+    )
+  }
 }

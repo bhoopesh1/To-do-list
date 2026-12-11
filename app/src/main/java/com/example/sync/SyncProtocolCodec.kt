@@ -1,5 +1,9 @@
 package com.example.sync
 
+import com.example.data.model.AimHorizon
+import com.example.data.model.AimItem
+import com.example.data.model.AimMilestoneItem
+import com.example.data.model.AimStatus
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.JournalMood
 import com.example.data.model.SubtaskItem
@@ -44,9 +48,13 @@ object SyncProtocolCodec {
       put("journalEntries", JSONArray().apply {
         payload.journalEntries.forEach { put(journalToJson(it, localTimestampFallbacks[it.id])) }
       })
+      put("aims", JSONArray().apply {
+        payload.aims.forEach { put(aimToJson(it, localTimestampFallbacks[it.id])) }
+      })
       put("deletedTaskIds", JSONObject(payload.deletedTaskIds))
       put("deletedBlockIds", JSONObject(payload.deletedBlockIds))
       put("deletedJournalIds", JSONObject(payload.deletedJournalIds))
+      put("deletedAimIds", JSONObject(payload.deletedAimIds))
     }
     return root.toString()
   }
@@ -86,6 +94,16 @@ object SyncProtocolCodec {
       }
     } else emptyList()
 
+    val aimsArray = root.optJSONArray("aims")
+    val aims = if (aimsArray != null) {
+      buildList {
+        for (i in 0 until aimsArray.length()) {
+          val obj = aimsArray.optJSONObject(i) ?: continue
+          jsonToAim(obj)?.let { add(it) }
+        }
+      }
+    } else emptyList()
+
     SyncPayloadDto(
       protocolVersion = version,
       clientDevice = root.optString("clientDevice", "").take(64),
@@ -93,9 +111,11 @@ object SyncProtocolCodec {
       tasks = tasks,
       timeBlocks = blocks,
       journalEntries = entries,
+      aims = aims,
       deletedTaskIds = jsonToTombstones(root.optJSONObject("deletedTaskIds")),
       deletedBlockIds = jsonToTombstones(root.optJSONObject("deletedBlockIds")),
       deletedJournalIds = jsonToTombstones(root.optJSONObject("deletedJournalIds")),
+      deletedAimIds = jsonToTombstones(root.optJSONObject("deletedAimIds")),
       appliedChanges = root.optInt("appliedChanges", 0),
     )
   }
@@ -109,6 +129,7 @@ object SyncProtocolCodec {
       put("notes", task.notes)
       put("priority", task.priorityTier.name)
       put("category", task.category)
+      if (!task.aimId.isNullOrBlank()) put("aimId", task.aimId)
       if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
       put("reminderEnabled", task.reminderEnabled)
       put("dailyReminderEnabled", task.dailyReminderEnabled)
@@ -172,6 +193,10 @@ object SyncProtocolCodec {
       obj.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
     } else null
 
+    val aimId = if (obj.has("aimId") && !obj.isNull("aimId")) {
+      sanitizeId(obj.optString("aimId"))
+    } else null
+
     return TaskItem(
       id = id,
       title = title,
@@ -179,6 +204,7 @@ object SyncProtocolCodec {
       priority = TaskPriority.fromRaw(obj.optString("priority")).name,
       category = obj.optString("category", "").trim().take(TaskItem.MAX_CATEGORY_LENGTH)
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
+      aimId = aimId,
       dueAtMillis = dueAt,
       reminderEnabled = obj.optBoolean("reminderEnabled", false) && dueAt != null && !completed,
       dailyReminderEnabled = obj.optBoolean("dailyReminderEnabled", false),
@@ -205,6 +231,7 @@ object SyncProtocolCodec {
       put("priority", block.priorityTier.name)
       put("category", block.category)
       if (!block.linkedTaskId.isNullOrBlank()) put("linkedTaskId", block.linkedTaskId)
+      if (!block.aimId.isNullOrBlank()) put("aimId", block.aimId)
       put("completed", block.completed)
       put("createdAtMillis", created)
       put("updatedAtMillis", updated)
@@ -224,6 +251,9 @@ object SyncProtocolCodec {
     val linked = if (obj.has("linkedTaskId") && !obj.isNull("linkedTaskId")) {
       sanitizeId(obj.optString("linkedTaskId"))
     } else null
+    val aimId = if (obj.has("aimId") && !obj.isNull("aimId")) {
+      sanitizeId(obj.optString("aimId"))
+    } else null
 
     return TimeBlockItem(
       id = id,
@@ -239,6 +269,7 @@ object SyncProtocolCodec {
       category = obj.optString("category", "").trim().take(TimeBlockItem.MAX_CATEGORY_LENGTH)
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
       linkedTaskId = linked,
+      aimId = aimId,
       completed = obj.optBoolean("completed", false),
       createdAt = createdMillis?.let { Timestamp(Date(it)) },
       updatedAt = Timestamp(Date(updatedMillis)),
@@ -299,6 +330,88 @@ object SyncProtocolCodec {
         .take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
       tags = tags,
       pinned = obj.optBoolean("pinned", false),
+      createdAt = createdMillis?.let { Timestamp(Date(it)) },
+      updatedAt = Timestamp(Date(updatedMillis)),
+    )
+  }
+
+  private fun aimToJson(aim: AimItem, fallbackMillis: Long?): JSONObject {
+    val created = aim.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
+    val updated = aim.updatedAt?.toDate()?.time ?: created
+    return JSONObject().apply {
+      put("id", aim.id)
+      put("title", aim.title)
+      put("description", aim.description)
+      put("category", aim.category)
+      put("horizon", aim.horizonTier.name)
+      put("status", aim.statusTier.name)
+      if (aim.targetAtMillis != null) put("targetAtMillis", aim.targetAtMillis)
+      if (aim.completedAtMillis != null) put("completedAtMillis", aim.completedAtMillis)
+      put(
+        "milestones",
+        JSONArray().apply {
+          aim.milestones.forEach { milestone ->
+            put(
+              JSONObject().apply {
+                put("id", milestone.id)
+                put("title", milestone.title)
+                put("completed", milestone.completed)
+              },
+            )
+          }
+        },
+      )
+      put("createdAtMillis", created)
+      put("updatedAtMillis", updated)
+    }
+  }
+
+  private fun jsonToAim(obj: JSONObject): AimItem? {
+    val id = sanitizeId(obj.optString("id")) ?: return null
+    val title = obj.optString("title").trim().take(AimItem.MAX_TITLE_LENGTH)
+    if (title.isEmpty()) return null
+    val createdMillis = obj.optLong("createdAtMillis", 0L).takeIf { it > 0L }
+    val updatedMillis = obj.optLong("updatedAtMillis", 0L).takeIf { it > 0L }
+      ?: createdMillis
+      ?: System.currentTimeMillis()
+    val milestonesArray = obj.optJSONArray("milestones")
+    val milestones = if (milestonesArray != null) {
+      buildList {
+        for (i in 0 until milestonesArray.length()) {
+          val m = milestonesArray.optJSONObject(i) ?: continue
+          val mTitle = m.optString("title").trim().take(AimItem.MAX_MILESTONE_TITLE_LENGTH)
+          if (mTitle.isEmpty()) continue
+          val mId = sanitizeId(m.optString("id"))?.take(AimMilestoneItem.MAX_ID_LENGTH) ?: "m_${i + 1}"
+          add(
+            AimMilestoneItem(
+              id = mId,
+              title = mTitle,
+              completed = m.optBoolean("completed", false),
+            ),
+          )
+        }
+      }.take(AimItem.MAX_MILESTONES)
+    } else emptyList()
+
+    val targetAt = if (obj.has("targetAtMillis") && !obj.isNull("targetAtMillis")) {
+      obj.optLong("targetAtMillis", -1L).takeIf { it >= 0L }
+    } else null
+    val status = AimStatus.fromRaw(obj.optString("status"))
+    val completedAt = if (status == AimStatus.COMPLETED && obj.has("completedAtMillis") && !obj.isNull("completedAtMillis")) {
+      obj.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
+    } else null
+
+    return AimItem(
+      id = id,
+      title = title,
+      description = obj.optString("description", "").trim().take(AimItem.MAX_DESCRIPTION_LENGTH),
+      category = obj.optString("category", "").trim().take(AimItem.MAX_CATEGORY_LENGTH)
+        .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
+      horizon = AimHorizon.fromRaw(obj.optString("horizon")).name,
+      status = status.name,
+      targetAtMillis = targetAt,
+      milestones = milestones,
+      completedAtMillis = completedAt,
       createdAt = createdMillis?.let { Timestamp(Date(it)) },
       updatedAt = Timestamp(Date(updatedMillis)),
     )
@@ -447,9 +560,26 @@ Sync JSON Body (used for both POST request & response):
     }
   ],
   "journalEntries": [],
+  "aims": [
+    {
+      "id": "win_aim_1",
+      "title": "Launch Product Milestone",
+      "description": "Long-term quarterly goal",
+      "category": "Work",
+      "horizon": "QUARTER",
+      "status": "ACTIVE",
+      "targetAtMillis": null,
+      "milestones": [
+        { "id": "m_1", "title": "Define scope", "completed": true }
+      ],
+      "createdAtMillis": 1733600000000,
+      "updatedAtMillis": 1733600000000
+    }
+  ],
   "deletedTaskIds": {},
   "deletedBlockIds": {},
-  "deletedJournalIds": {}
+  "deletedJournalIds": {},
+  "deletedAimIds": {}
 }
 """.trimIndent()
   }

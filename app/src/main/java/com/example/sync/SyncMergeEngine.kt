@@ -1,5 +1,6 @@
 package com.example.sync
 
+import com.example.data.model.AimItem
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockItem
@@ -20,6 +21,7 @@ data class FullSyncMergePlan(
   val tasks: DomainMergeResult<TaskItem>,
   val blocks: DomainMergeResult<TimeBlockItem>,
   val journalEntries: DomainMergeResult<JournalEntryItem>,
+  val aims: DomainMergeResult<AimItem>,
 ) {
   val localMutationCount: Int
     get() = tasks.upsertsFromRemote.size +
@@ -27,7 +29,9 @@ data class FullSyncMergePlan(
       blocks.upsertsFromRemote.size +
       blocks.deletesLocally.size +
       journalEntries.upsertsFromRemote.size +
-      journalEntries.deletesLocally.size
+      journalEntries.deletesLocally.size +
+      aims.upsertsFromRemote.size +
+      aims.deletesLocally.size
 }
 
 object SyncMergeEngine {
@@ -137,6 +141,7 @@ object SyncMergeEngine {
     localTasks: List<TaskItem>,
     localBlocks: List<TimeBlockItem>,
     localJournalEntries: List<JournalEntryItem>,
+    localAims: List<AimItem> = emptyList(),
     localTombstones: TombstoneSnapshot,
     remotePayload: SyncPayloadDto,
     localTimestampFallbacks: Map<String, Long> = emptyMap(),
@@ -200,10 +205,25 @@ object SyncMergeEngine {
       },
     )
 
+    val aimPlan = mergeDomain(
+      localItems = localAims,
+      remoteItems = remotePayload.aims,
+      localTombstones = localTombstones.deletedAims,
+      remoteTombstones = remotePayload.deletedAimIds,
+      idSelector = { it.id },
+      updatedAtSelector = { item ->
+        item.updatedAt?.toDate()?.time
+          ?: item.createdAt?.toDate()?.time
+          ?: localTimestampFallbacks[item.id]
+          ?: 0L
+      },
+    )
+
     return FullSyncMergePlan(
       tasks = taskPlan,
       blocks = blockPlan,
       journalEntries = journalPlan,
+      aims = aimPlan,
     )
   }
 }

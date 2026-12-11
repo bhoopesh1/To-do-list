@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.ui.text.input.KeyboardType
@@ -57,6 +58,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AimItem
+import com.example.data.model.AimStatus
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.TimeBlockDuration
@@ -77,6 +80,7 @@ fun TimeBlockEditorSheet(
   dayStartMinute: Int = 0,
   existingDayBlocks: List<TimeBlockItem> = emptyList(),
   availableCategories: List<String>,
+  availableAims: List<AimItem> = emptyList(),
   activeTasks: List<TaskItem>,
   onDismiss: () -> Unit,
   onSave: (
@@ -88,6 +92,7 @@ fun TimeBlockEditorSheet(
     priority: TaskPriority,
     category: String,
     linkedTaskId: String?,
+    aimId: String?,
   ) -> Unit,
   onDelete: ((TimeBlockItem) -> Unit)? = null,
 ) {
@@ -124,6 +129,9 @@ fun TimeBlockEditorSheet(
   }
   var linkedTaskId by remember(editingBlock, prefillTask) {
     mutableStateOf(editingBlock?.linkedTaskId ?: prefillTask?.id)
+  }
+  var aimId by remember(editingBlock, prefillTask) {
+    mutableStateOf(editingBlock?.aimId ?: prefillTask?.aimId)
   }
 
   var customCategoryDraft by remember { mutableStateOf("") }
@@ -274,6 +282,7 @@ fun TimeBlockEditorSheet(
                   }
                   priority = task.priorityTier
                   category = task.category
+                  aimId = task.aimId ?: aimId
                   validationError = null
                 }
               },
@@ -616,6 +625,48 @@ fun TimeBlockEditorSheet(
         }
       }
 
+      val selectableAims = remember(availableAims, aimId) {
+        availableAims.filter {
+          it.id == aimId || it.statusTier == AimStatus.ACTIVE || it.statusTier == AimStatus.PAUSED
+        }
+      }
+      if (selectableAims.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(18.dp))
+        Text(
+          text = "Link to Aim (optional)",
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        ) {
+          FilterChip(
+            selected = aimId.isNullOrBlank(),
+            onClick = { aimId = null },
+            label = { Text("No aim", maxLines = 1) },
+          )
+          selectableAims.forEach { aim ->
+            FilterChip(
+              selected = aimId == aim.id,
+              onClick = { aimId = if (aimId == aim.id) null else aim.id },
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Outlined.TrackChanges,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+              },
+              label = { Text(aim.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              modifier = Modifier.testTag("block_editor_aim_chip_${aim.id}"),
+            )
+          }
+        }
+      }
+
       Spacer(modifier = Modifier.height(22.dp))
 
       Row(
@@ -651,6 +702,7 @@ fun TimeBlockEditorSheet(
               priority,
               category,
               linkedTaskId,
+              aimId,
             )
           },
           enabled = conflictingBlock == null,

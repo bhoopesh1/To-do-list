@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -93,6 +94,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.example.data.model.AimItem
+import com.example.data.model.AimStatus
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
@@ -109,7 +112,9 @@ import kotlin.math.roundToInt
 fun TaskEditorSheet(
   editingTask: TaskItem?,
   availableCategories: List<String>,
+  availableAims: List<AimItem> = emptyList(),
   initialDueAtMillis: Long? = null,
+  initialAimId: String? = null,
   isScheduledInBlock: Boolean = false,
   onDismiss: () -> Unit,
   onSave: (
@@ -123,6 +128,7 @@ fun TaskEditorSheet(
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
     subtasks: List<SubtaskItem>,
+    aimId: String?,
     scheduleInSeparateBlock: Boolean,
   ) -> Unit,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
@@ -134,6 +140,7 @@ fun TaskEditorSheet(
   var notes by remember(editingTask) { mutableStateOf(editingTask?.notes.orEmpty()) }
   var priority by remember(editingTask) { mutableStateOf(editingTask?.priorityTier ?: TaskPriority.MEDIUM) }
   var category by remember(editingTask) { mutableStateOf(editingTask?.category ?: TaskItem.DEFAULT_CATEGORIES.first()) }
+  var aimId by remember(editingTask, initialAimId) { mutableStateOf(editingTask?.aimId ?: initialAimId) }
   var customCategoryDraft by remember { mutableStateOf("") }
   var showCustomCategoryField by remember { mutableStateOf(false) }
 
@@ -681,6 +688,50 @@ fun TaskEditorSheet(
         }
       }
 
+      val selectableAims = remember(availableAims, aimId) {
+        availableAims.filter {
+          it.id == aimId || it.statusTier == AimStatus.ACTIVE || it.statusTier == AimStatus.PAUSED
+        }
+      }
+      if (selectableAims.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(18.dp))
+        Text(
+          text = "Link to Aim (optional)",
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        ) {
+          FilterChip(
+            selected = aimId.isNullOrBlank(),
+            onClick = { aimId = null },
+            label = { Text("No aim", maxLines = 1) },
+          )
+          selectableAims.forEach { aim ->
+            FilterChip(
+              selected = aimId == aim.id,
+              onClick = {
+                aimId = if (aimId == aim.id) null else aim.id
+              },
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Outlined.TrackChanges,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+              },
+              label = { Text(aim.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              modifier = Modifier.testTag("editor_aim_chip_${aim.id}"),
+            )
+          }
+        }
+      }
+
       Spacer(modifier = Modifier.height(18.dp))
 
       Text(
@@ -993,6 +1044,7 @@ fun TaskEditorSheet(
                 notes = notes.trim(),
                 priority = priority.name,
                 category = category,
+                aimId = aimId,
                 dueAtMillis = dueAtMillis,
                 subtasks = finalSubtasks,
               ),
@@ -1064,6 +1116,7 @@ fun TaskEditorSheet(
               dailyReminderHour,
               dailyReminderMinute,
               finalSubtasks,
+              aimId,
               alsoScheduleAsBlock,
             )
           },

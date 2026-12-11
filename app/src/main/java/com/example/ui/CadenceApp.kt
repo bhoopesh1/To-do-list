@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -23,11 +26,13 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.ViewDay
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -65,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -76,6 +82,7 @@ import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOut
 import com.example.data.firebase.FirestoreProvider
+import com.example.data.model.AimItem
 import com.example.data.model.AppDestination
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.TaskFilterScope
@@ -87,9 +94,12 @@ import com.example.data.model.TimeBlockTimelineLayout
 import com.example.data.model.UiState
 import com.example.data.preferences.ConnectivityObserver
 import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.AimRepository
+import com.example.data.repository.FirestoreAimDataSource
 import com.example.data.repository.FirestoreJournalDataSource
 import com.example.data.repository.FirestoreTaskDataSource
 import com.example.data.repository.FirestoreTimeBlockDataSource
+import com.example.data.repository.GuestAimLocalDataSource
 import com.example.data.repository.GuestJournalLocalDataSource
 import com.example.data.repository.GuestTaskLocalDataSource
 import com.example.data.repository.GuestTimeBlockLocalDataSource
@@ -101,6 +111,8 @@ import com.example.notifications.ReminderScheduler
 import com.example.sync.DesktopSyncCoordinator
 import com.example.sync.DesktopSyncUiState
 import com.example.sync.SyncTombstoneStore
+import com.example.ui.screens.AimEditorSheet
+import com.example.ui.screens.AimsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.DashboardScreen
@@ -114,6 +126,8 @@ import com.example.ui.screens.TimeBlockEditorSheet
 import com.example.ui.screens.TimeBlockSettingsSheet
 import com.example.ui.screens.TimeBlockingScreen
 import com.example.ui.theme.CadenceTheme
+import com.example.viewmodel.AimEvent
+import com.example.viewmodel.AimViewModel
 import com.example.viewmodel.JournalEvent
 import com.example.viewmodel.JournalViewModel
 import com.example.viewmodel.PlannerEvent
@@ -178,16 +192,48 @@ fun CadenceApp(
     }
   }
 
-  // If user signs in with Google after using Guest Mode, migrate any local guest tasks into Firestore
+  // If user signs in with Google after using Guest Mode, migrate local guest Aims -> Tasks -> TimeBlocks -> Journal into Firestore
   LaunchedEffect(currentUser?.uid) {
     val uid = currentUser?.uid ?: return@LaunchedEffect
     prefsRepo.setGuestMode(false)
+    val db = FirestoreProvider.getInstance(appContext)
+
+    val guestAimStore = GuestAimLocalDataSource(appContext)
+    val guestAims = guestAimStore.getAllAims()
+    val guestAimIdToCloudId = mutableMapOf<String, String>()
+    if (guestAims.isNotEmpty()) {
+      val aimRepo = AimRepository(db)
+      var migratedAllAims = true
+      guestAims.forEach { aim ->
+        val createResult = aimRepo.createAim(
+          userId = uid,
+          title = aim.title,
+          description = aim.description,
+          category = aim.category,
+          horizon = aim.horizonTier,
+          status = aim.statusTier,
+          targetAtMillis = aim.targetAtMillis,
+          milestones = aim.milestones,
+        )
+        createResult.onSuccess { createdId ->
+          guestAimIdToCloudId[aim.id] = createdId
+        }.onFailure {
+          migratedAllAims = false
+        }
+      }
+      if (migratedAllAims) {
+        guestAimStore.clearAllAims()
+      }
+    }
+
     val guestStore = GuestTaskLocalDataSource(appContext)
     val guestTasks = guestStore.getAllTasks()
+    val guestTaskIdToCloudId = mutableMapOf<String, String>()
     if (guestTasks.isNotEmpty()) {
-      val repo = TaskRepository(FirestoreProvider.getInstance(appContext))
+      val repo = TaskRepository(db)
       var migratedAll = true
       guestTasks.forEach { task ->
+        val remappedAimId = task.aimId?.let { guestAimIdToCloudId[it] ?: it }
         val createResult = repo.createTask(
           userId = uid,
           title = task.title,
@@ -200,8 +246,10 @@ fun CadenceApp(
           dailyReminderHour = task.dailyReminderHour,
           dailyReminderMinute = task.dailyReminderMinute,
           subtasks = task.subtasks,
+          aimId = remappedAimId,
         )
         createResult.onSuccess { createdId ->
+          guestTaskIdToCloudId[task.id] = createdId
           if (task.completed) {
             repo.toggleTaskCompletion(uid, createdId, true)
           }
@@ -217,9 +265,11 @@ fun CadenceApp(
     val guestBlockStore = GuestTimeBlockLocalDataSource(appContext)
     val guestBlocks = guestBlockStore.getAllBlocks()
     if (guestBlocks.isNotEmpty()) {
-      val blockRepo = TimeBlockRepository(FirestoreProvider.getInstance(appContext))
+      val blockRepo = TimeBlockRepository(db)
       var migratedAllBlocks = true
       guestBlocks.forEach { block ->
+        val remappedLinkedTaskId = block.linkedTaskId?.let { guestTaskIdToCloudId[it] ?: it }
+        val remappedAimId = block.aimId?.let { guestAimIdToCloudId[it] ?: it }
         val createResult = blockRepo.createTimeBlock(
           userId = uid,
           title = block.title,
@@ -229,7 +279,8 @@ fun CadenceApp(
           durationMinutes = block.durationMinutes,
           priority = block.priorityTier,
           category = block.category,
-          linkedTaskId = block.linkedTaskId,
+          linkedTaskId = remappedLinkedTaskId,
+          aimId = remappedAimId,
         )
         createResult.onSuccess { createdId ->
           if (block.completed) {
@@ -417,6 +468,16 @@ private fun AuthenticatedCadenceShell(
       GuestJournalLocalDataSource(appContext)
     }
   }
+  val aimDataSource = remember(appContext, sessionKey, user?.uid) {
+    if (user != null) {
+      FirestoreAimDataSource(
+        userId = user.uid,
+        repository = AimRepository(FirestoreProvider.getInstance(appContext)),
+      )
+    } else {
+      GuestAimLocalDataSource(appContext)
+    }
+  }
 
   val plannerViewModel: TaskPlannerViewModel = viewModel(
     key = sessionKey,
@@ -460,6 +521,22 @@ private fun AuthenticatedCadenceShell(
     },
   )
 
+  val aimViewModel: AimViewModel = viewModel(
+    key = "${sessionKey}_aims",
+    factory = viewModelFactory {
+      initializer {
+        AimViewModel(
+          dataSource = aimDataSource,
+          isGuest = isGuest,
+          tasksFlow = plannerViewModel.allTasksList,
+          blocksFlow = timeBlockViewModel.allBlocksList,
+          isOnlineFlow = plannerViewModel.isOnline,
+          tombstoneStore = tombstoneStore,
+        )
+      }
+    },
+  )
+
   val desktopSyncCoordinator = remember(
     appContext,
     sessionKey,
@@ -467,9 +544,11 @@ private fun AuthenticatedCadenceShell(
     taskDataSource,
     timeBlockDataSource,
     journalDataSource,
+    aimDataSource,
     plannerViewModel,
     timeBlockViewModel,
     journalViewModel,
+    aimViewModel,
   ) {
     DesktopSyncCoordinator(
       appContext = appContext,
@@ -478,9 +557,11 @@ private fun AuthenticatedCadenceShell(
       taskDataSource = taskDataSource,
       timeBlockDataSource = timeBlockDataSource,
       journalDataSource = journalDataSource,
+      aimDataSource = aimDataSource,
       tasksFlow = plannerViewModel.allTasksList,
       blocksFlow = timeBlockViewModel.allBlocksList,
       journalFlow = journalViewModel.allEntriesList,
+      aimsFlow = aimViewModel.allAimsList,
     )
   }
 
@@ -495,6 +576,7 @@ private fun AuthenticatedCadenceShell(
   var showEditorSheet by remember { mutableStateOf(false) }
   var editingTask by remember { mutableStateOf<TaskItem?>(null) }
   var editorInitialDueAtMillis by remember { mutableStateOf<Long?>(null) }
+  var editorInitialAimId by remember { mutableStateOf<String?>(null) }
 
   var showBlockEditorSheet by remember { mutableStateOf(false) }
   var editingBlock by remember { mutableStateOf<TimeBlockItem?>(null) }
@@ -507,6 +589,9 @@ private fun AuthenticatedCadenceShell(
   var editingJournalEntry by remember { mutableStateOf<JournalEntryItem?>(null) }
   var journalInitialDayKey by remember { mutableStateOf(TimeBlockFormatters.dayKeyForMillis()) }
   var journalInitialPrompt by remember { mutableStateOf<String?>(null) }
+
+  var showAimEditorSheet by remember { mutableStateOf(false) }
+  var editingAim by remember { mutableStateOf<AimItem?>(null) }
 
   var hasNotificationPermission by remember {
     mutableStateOf(NotificationHelper.hasNotificationPermission(context))
@@ -652,6 +737,29 @@ private fun AuthenticatedCadenceShell(
     }
   }
 
+  LaunchedEffect(aimViewModel) {
+    aimViewModel.events.collect { event ->
+      when (event) {
+        is AimEvent.ShowMessage -> {
+          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Short)
+        }
+        is AimEvent.ShowError -> {
+          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Long)
+        }
+        is AimEvent.AimDeleted -> {
+          val result = snackbarHostState.showSnackbar(
+            message = "Deleted \"${event.aim.title}\"",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Long,
+          )
+          if (result == SnackbarResult.ActionPerformed) {
+            aimViewModel.restoreDeletedAim(event.aim)
+          }
+        }
+      }
+    }
+  }
+
   if (currentDestination != AppDestination.DASHBOARD) {
     BackHandler { currentDestination = AppDestination.DASHBOARD }
   }
@@ -659,10 +767,13 @@ private fun AuthenticatedCadenceShell(
   var showBlockSettingsSheet by remember { mutableStateOf(false) }
   var showDesktopSyncSheet by remember { mutableStateOf(false) }
 
-  val openNewTaskEditor = remember {
+  val openNewTaskEditor = remember(plannerViewModel) {
     { initialDueAtMillis: Long? ->
       editingTask = null
       editorInitialDueAtMillis = initialDueAtMillis
+      editorInitialAimId = if (currentDestination == AppDestination.TASKS) {
+        plannerViewModel.selectedAimId.value
+      } else null
       showEditorSheet = true
     }
   }
@@ -671,7 +782,22 @@ private fun AuthenticatedCadenceShell(
     { task: TaskItem ->
       editingTask = task
       editorInitialDueAtMillis = null
+      editorInitialAimId = null
       showEditorSheet = true
+    }
+  }
+
+  val openNewAimEditor = remember {
+    {
+      editingAim = null
+      showAimEditorSheet = true
+    }
+  }
+
+  val openEditAimEditor = remember {
+    { aim: AimItem ->
+      editingAim = aim
+      showAimEditorSheet = true
     }
   }
 
@@ -754,6 +880,7 @@ private fun AuthenticatedCadenceShell(
       plannerViewModel = plannerViewModel,
       timeBlockViewModel = timeBlockViewModel,
       journalViewModel = journalViewModel,
+      aimViewModel = aimViewModel,
       preferencesViewModel = preferencesViewModel,
       onNavigateToDestination = { currentDestination = it },
       onCycleTheme = onCycleTheme,
@@ -780,6 +907,13 @@ private fun AuthenticatedCadenceShell(
       onNewBlockAt = openNewBlockEditor,
       onNewJournalEntry = openNewJournalEditor,
       onEditJournalEntry = openEditJournalEditor,
+      onNewAimClick = openNewAimEditor,
+      onEditAim = openEditAimEditor,
+      onShowMessage = { msg ->
+        snackbarScope.launch {
+          snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+      },
     )
   }
 
@@ -809,6 +943,7 @@ private fun AuthenticatedCadenceShell(
                     )
                   }
                   AppDestination.JOURNAL -> openNewJournalEditor(null, null)
+                  AppDestination.AIMS -> openNewAimEditor()
                   else -> openNewTaskEditor(null)
                 }
               },
@@ -821,6 +956,7 @@ private fun AuthenticatedCadenceShell(
                 contentDescription = when (currentDestination) {
                   AppDestination.TIME_BLOCKS -> "New block"
                   AppDestination.JOURNAL -> stringResource(R.string.action_new_journal)
+                  AppDestination.AIMS -> stringResource(R.string.action_new_aim)
                   else -> stringResource(R.string.action_new_task)
                 },
               )
@@ -829,27 +965,31 @@ private fun AuthenticatedCadenceShell(
           },
           modifier = Modifier.fillMaxHeight(),
         ) {
-          AppDestination.entries.forEach { destination ->
-            val selected = currentDestination == destination
-            NavigationRailItem(
-              selected = selected,
-              onClick = {
-                if (currentDestination != destination) {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  currentDestination = destination
-                }
-              },
-              icon = { DestinationIcon(destination = destination, selected = selected) },
-              label = { Text(destination.label, maxLines = 1, softWrap = false) },
-              colors = NavigationRailItemDefaults.colors(
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-              ),
-              modifier = Modifier.testTag("nav_rail_${destination.name.lowercase()}"),
-            )
+          Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+          ) {
+            AppDestination.entries.forEach { destination ->
+              val selected = currentDestination == destination
+              NavigationRailItem(
+                selected = selected,
+                onClick = {
+                  if (currentDestination != destination) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    currentDestination = destination
+                  }
+                },
+                icon = { DestinationIcon(destination = destination, selected = selected) },
+                label = { Text(destination.label, maxLines = 1, softWrap = false) },
+                colors = NavigationRailItemDefaults.colors(
+                  indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                  selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                  selectedTextColor = MaterialTheme.colorScheme.primary,
+                  unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                  unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+                modifier = Modifier.testTag("nav_rail_${destination.name.lowercase()}"),
+              )
+            }
           }
         }
 
@@ -895,6 +1035,7 @@ private fun AuthenticatedCadenceShell(
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                   )
                 },
                 colors = NavigationBarItemDefaults.colors(
@@ -937,6 +1078,16 @@ private fun AuthenticatedCadenceShell(
                 modifier = Modifier.testTag("new_journal_fab"),
               )
             }
+            AppDestination.AIMS -> {
+              ExtendedFloatingActionButton(
+                onClick = openNewAimEditor,
+                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                text = { Text(stringResource(R.string.action_new_aim)) },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("new_aim_fab"),
+              )
+            }
             AppDestination.SETTINGS -> Unit
             else -> {
               ExtendedFloatingActionButton(
@@ -964,20 +1115,28 @@ private fun AuthenticatedCadenceShell(
 
   if (showEditorSheet) {
     val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
+    val aimCategories by aimViewModel.availableCategories.collectAsStateWithLifecycle()
+    val mergedCategories = remember(availableCategories, aimCategories) {
+      (availableCategories + aimCategories).distinct()
+    }
+    val allAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
     val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
     val scheduledBlockTaskIds = remember(blocksState) {
       (blocksState as? UiState.Success)?.data?.mapNotNull { it.linkedTaskId }?.toSet().orEmpty()
     }
     TaskEditorSheet(
       editingTask = editingTask,
-      availableCategories = availableCategories,
+      availableCategories = mergedCategories,
+      availableAims = allAims,
       initialDueAtMillis = editorInitialDueAtMillis,
+      initialAimId = editorInitialAimId,
       isScheduledInBlock = editingTask?.id in scheduledBlockTaskIds,
       onDismiss = {
         showEditorSheet = false
         editorInitialDueAtMillis = null
+        editorInitialAimId = null
       },
-      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, subtasks, scheduleInSeparateBlock ->
+      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, subtasks, aimId, scheduleInSeparateBlock ->
         val wasNew = editingTask == null
         plannerViewModel.saveTask(
           editingTask = editingTask,
@@ -991,6 +1150,7 @@ private fun AuthenticatedCadenceShell(
           dailyReminderHour = dailyHour,
           dailyReminderMinute = dailyMinute,
           subtasks = subtasks,
+          aimId = aimId,
           onTaskCreated = if (wasNew && scheduleInSeparateBlock) {
             { created -> openBlockEditorFromTask(created) }
           } else {
@@ -999,10 +1159,12 @@ private fun AuthenticatedCadenceShell(
         )
         showEditorSheet = false
         editorInitialDueAtMillis = null
+        editorInitialAimId = null
       },
       onAddToTimeBlock = { task ->
         showEditorSheet = false
         editorInitialDueAtMillis = null
+        editorInitialAimId = null
         openBlockEditorFromTask(task)
       },
       onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
@@ -1011,6 +1173,11 @@ private fun AuthenticatedCadenceShell(
 
   if (showBlockEditorSheet) {
     val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
+    val aimCategories by aimViewModel.availableCategories.collectAsStateWithLifecycle()
+    val mergedCategories = remember(availableCategories, aimCategories) {
+      (availableCategories + aimCategories).distinct()
+    }
+    val allAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
     val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
     val selectedDayKey by timeBlockViewModel.selectedDayKey.collectAsStateWithLifecycle()
     val allBlocks by timeBlockViewModel.allBlocksList.collectAsStateWithLifecycle()
@@ -1028,14 +1195,15 @@ private fun AuthenticatedCadenceShell(
       slotMinutes = tbPrefs.slotMinutes,
       dayStartMinute = tbPrefs.dayStartMinute,
       existingDayBlocks = existingDayBlocks,
-      availableCategories = availableCategories,
+      availableCategories = mergedCategories,
+      availableAims = allAims,
       activeTasks = (tasksState as? UiState.Success)?.data.orEmpty(),
       onDismiss = {
         showBlockEditorSheet = false
         editingBlock = null
         blockEditorPrefillTask = null
       },
-      onSave = { title, notes, dayKey, startMinute, durationMinutes, priority, category, linkedTaskId ->
+      onSave = { title, notes, dayKey, startMinute, durationMinutes, priority, category, linkedTaskId, aimId ->
         pendingOpenBlocksAfterSave =
           blockEditorPrefillTask != null && currentDestination != AppDestination.TIME_BLOCKS
         timeBlockViewModel.saveTimeBlock(
@@ -1048,6 +1216,7 @@ private fun AuthenticatedCadenceShell(
           priority = priority,
           category = category,
           linkedTaskId = linkedTaskId,
+          aimId = aimId,
         )
         showBlockEditorSheet = false
         editingBlock = null
@@ -1124,12 +1293,44 @@ private fun AuthenticatedCadenceShell(
       onDelete = journalViewModel::deleteEntry,
     )
   }
+
+  if (showAimEditorSheet) {
+    val taskCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
+    val aimCategories by aimViewModel.availableCategories.collectAsStateWithLifecycle()
+    val mergedCategories = remember(aimCategories, taskCategories) {
+      (aimCategories + taskCategories).distinct()
+    }
+    AimEditorSheet(
+      editingAim = editingAim,
+      availableCategories = mergedCategories,
+      onDismiss = {
+        showAimEditorSheet = false
+        editingAim = null
+      },
+      onSave = { title, description, category, horizon, status, targetAtMillis, milestones ->
+        aimViewModel.saveAim(
+          editingAim = editingAim,
+          title = title,
+          description = description,
+          category = category,
+          horizon = horizon,
+          status = status,
+          targetAtMillis = targetAtMillis,
+          milestones = milestones,
+        )
+        showAimEditorSheet = false
+        editingAim = null
+      },
+      onDelete = aimViewModel::deleteAim,
+    )
+  }
 }
 
 @Composable
 private fun DestinationIcon(destination: AppDestination, selected: Boolean) {
   val icon = when (destination) {
     AppDestination.DASHBOARD -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
+    AppDestination.AIMS -> if (selected) Icons.Filled.TrackChanges else Icons.Outlined.TrackChanges
     AppDestination.TASKS -> if (selected) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle
     AppDestination.CALENDAR -> if (selected) Icons.Filled.CalendarMonth else Icons.Outlined.CalendarMonth
     AppDestination.TIME_BLOCKS -> if (selected) Icons.Filled.ViewDay else Icons.Outlined.ViewDay
@@ -1148,6 +1349,7 @@ private fun DestinationContent(
   plannerViewModel: TaskPlannerViewModel,
   timeBlockViewModel: TimeBlockViewModel,
   journalViewModel: JournalViewModel,
+  aimViewModel: AimViewModel,
   preferencesViewModel: PreferencesViewModel,
   onNavigateToDestination: (AppDestination) -> Unit,
   onCycleTheme: () -> Unit,
@@ -1167,11 +1369,16 @@ private fun DestinationContent(
   onNewBlockAt: (Int, Int) -> Unit,
   onNewJournalEntry: (String?, String?) -> Unit,
   onEditJournalEntry: (JournalEntryItem) -> Unit,
+  onNewAimClick: () -> Unit,
+  onEditAim: (AimItem) -> Unit,
+  onShowMessage: (String) -> Unit,
 ) {
   val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
   val scheduledBlockTaskIds = remember(blocksState) {
     (blocksState as? UiState.Success)?.data?.mapNotNull { it.linkedTaskId }?.toSet().orEmpty()
   }
+  val aimsById by aimViewModel.aimsById.collectAsStateWithLifecycle()
+  val availableAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
   val saveableStateHolder = rememberSaveableStateHolder()
   saveableStateHolder.SaveableStateProvider(destination.name) {
     when (destination) {
@@ -1179,6 +1386,7 @@ private fun DestinationContent(
         val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
         val metrics by plannerViewModel.dashboardMetrics.collectAsStateWithLifecycle()
         val journalMetrics by journalViewModel.journalMetrics.collectAsStateWithLifecycle()
+        val aimMetrics by aimViewModel.aimDashboardMetrics.collectAsStateWithLifecycle()
         val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
         val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
         val themeMode by preferencesViewModel.themeMode.collectAsStateWithLifecycle()
@@ -1187,6 +1395,8 @@ private fun DestinationContent(
           tasksState = tasksState,
           metrics = metrics,
           journalMetrics = journalMetrics,
+          aimMetrics = aimMetrics,
+          aimsById = aimsById,
           isOnline = isOnline,
           hasPendingWrites = hasPendingWrites,
           isGuest = isGuest,
@@ -1212,6 +1422,14 @@ private fun DestinationContent(
             plannerViewModel.setFilterScope(TaskFilterScope.OVERDUE)
             onNavigateToDestination(AppDestination.TASKS)
           },
+          onNavigateToAims = { onNavigateToDestination(AppDestination.AIMS) },
+          onNewAimClick = onNewAimClick,
+          onFilterTasksByAim = { aimId ->
+            plannerViewModel.clearFilters()
+            plannerViewModel.setFilterScope(TaskFilterScope.ALL)
+            plannerViewModel.setAimFilter(aimId)
+            onNavigateToDestination(AppDestination.TASKS)
+          },
           onNavigateToJournal = { onNavigateToDestination(AppDestination.JOURNAL) },
           onNewJournalEntry = {
             onNavigateToDestination(AppDestination.JOURNAL)
@@ -1222,6 +1440,65 @@ private fun DestinationContent(
         )
       }
 
+      AppDestination.AIMS -> {
+        val aimsState by aimViewModel.aimsUiState.collectAsStateWithLifecycle()
+        val filteredAims by aimViewModel.filteredAims.collectAsStateWithLifecycle()
+        val groupedAims by aimViewModel.aimsGroupedByCategory.collectAsStateWithLifecycle()
+        val selectedAim by aimViewModel.selectedAim.collectAsStateWithLifecycle()
+        val viewMode by aimViewModel.viewMode.collectAsStateWithLifecycle()
+        val selectedStatus by aimViewModel.selectedStatusFilter.collectAsStateWithLifecycle()
+        val selectedCategory by aimViewModel.selectedCategoryFilter.collectAsStateWithLifecycle()
+        val selectedHorizon by aimViewModel.selectedHorizonFilter.collectAsStateWithLifecycle()
+        val availableCategories by aimViewModel.availableCategories.collectAsStateWithLifecycle()
+        val searchQuery by aimViewModel.searchQuery.collectAsStateWithLifecycle()
+        val linkedStatsByAimId by aimViewModel.linkedStatsByAimId.collectAsStateWithLifecycle()
+        val aimMetrics by aimViewModel.aimDashboardMetrics.collectAsStateWithLifecycle()
+        val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
+        val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        AimsScreen(
+          aimsState = aimsState,
+          filteredAims = filteredAims,
+          groupedAims = groupedAims,
+          selectedAim = selectedAim,
+          viewMode = viewMode,
+          selectedStatus = selectedStatus,
+          selectedCategory = selectedCategory,
+          selectedHorizon = selectedHorizon,
+          availableCategories = availableCategories,
+          searchQuery = searchQuery,
+          linkedStatsByAimId = linkedStatsByAimId,
+          metrics = aimMetrics,
+          isOnline = isOnline,
+          hasPendingWrites = hasPendingWrites,
+          isGuest = isGuest,
+          onViewModeChange = aimViewModel::setViewMode,
+          onToggleStatus = aimViewModel::toggleStatusFilter,
+          onToggleCategory = aimViewModel::toggleCategoryFilter,
+          onToggleHorizon = aimViewModel::toggleHorizonFilter,
+          onSearchQueryChange = aimViewModel::setSearchQuery,
+          onClearFilters = aimViewModel::clearFilters,
+          onSelectAim = { aimViewModel.selectAim(it.id) },
+          onClearSelectedAim = { aimViewModel.selectAim(null) },
+          onEditAim = onEditAim,
+          onUpdateAimStatus = aimViewModel::updateAimStatus,
+          onToggleMilestone = aimViewModel::toggleMilestoneCompleted,
+          onAddMilestone = aimViewModel::addMilestone,
+          onDeleteMilestone = aimViewModel::deleteMilestone,
+          onMoveMilestone = aimViewModel::reorderMilestones,
+          onDeleteAim = aimViewModel::deleteAim,
+          onNewAimClick = onNewAimClick,
+          onViewLinkedTasks = { aim ->
+            plannerViewModel.clearFilters()
+            plannerViewModel.setFilterScope(TaskFilterScope.ALL)
+            plannerViewModel.setAimFilter(aim.id)
+            onNavigateToDestination(AppDestination.TASKS)
+          },
+          onBuildExportJson = { aimViewModel.buildExportJson(onlyFiltered = false) },
+          onBuildExportMarkdown = { aimViewModel.buildExportMarkdown(onlyFiltered = false) },
+          onShowMessage = onShowMessage,
+        )
+      }
+
       AppDestination.TASKS -> {
         val tasksState by plannerViewModel.tasksUiState.collectAsStateWithLifecycle()
         val filteredTasks by plannerViewModel.filteredTasks.collectAsStateWithLifecycle()
@@ -1229,6 +1506,7 @@ private fun DestinationContent(
         val filterScope by plannerViewModel.filterScope.collectAsStateWithLifecycle()
         val selectedPriority by plannerViewModel.selectedPriority.collectAsStateWithLifecycle()
         val selectedCategory by plannerViewModel.selectedCategory.collectAsStateWithLifecycle()
+        val selectedAimId by plannerViewModel.selectedAimId.collectAsStateWithLifecycle()
         val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
         val searchQuery by plannerViewModel.searchQuery.collectAsStateWithLifecycle()
         val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
@@ -1241,6 +1519,9 @@ private fun DestinationContent(
           filterScope = filterScope,
           selectedPriority = selectedPriority,
           selectedCategory = selectedCategory,
+          selectedAimId = selectedAimId,
+          availableAims = availableAims,
+          aimsById = aimsById,
           availableCategories = availableCategories,
           searchQuery = searchQuery,
           isOnline = isOnline,
@@ -1252,6 +1533,7 @@ private fun DestinationContent(
           onFilterScopeChange = plannerViewModel::setFilterScope,
           onTogglePriority = plannerViewModel::togglePriorityFilter,
           onToggleCategory = plannerViewModel::toggleCategoryFilter,
+          onToggleAimFilter = plannerViewModel::toggleAimFilter,
           onSearchQueryChange = plannerViewModel::setSearchQuery,
           onClearFilters = plannerViewModel::clearFilters,
           onSelectTask = { plannerViewModel.selectTask(it.id) },
@@ -1282,6 +1564,7 @@ private fun DestinationContent(
           todayKey = todayKey,
           tasksIndex = tasksIndex,
           unscheduledActiveTasks = unscheduledActiveTasks,
+          aimsById = aimsById,
           onRefreshToday = plannerViewModel::refreshCalendarTodayKey,
           isOnline = isOnline,
           hasPendingWrites = hasPendingWrites,
@@ -1312,6 +1595,7 @@ private fun DestinationContent(
           selectedDayKey = selectedDayKey,
           selectedDayBlocks = selectedDayBlocks,
           tasksById = tasksById,
+          aimsById = aimsById,
           slotMinutes = tbPrefs.slotMinutes,
           dayStartMinute = tbPrefs.dayStartMinute,
           dayEndMinute = tbPrefs.dayEndMinute,

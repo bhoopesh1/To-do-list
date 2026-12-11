@@ -39,6 +39,7 @@ enum class ThemeMode(val label: String) {
 
 enum class AppDestination(val label: String) {
   DASHBOARD("Home"),
+  AIMS("Aims"),
   TASKS("Tasks"),
   CALENDAR("Calendar"),
   TIME_BLOCKS("Blocks"),
@@ -83,6 +84,7 @@ data class TaskItem(
   val notes: String = "",
   val priority: String = TaskPriority.MEDIUM.name,
   val category: String = DEFAULT_CATEGORIES.first(),
+  val aimId: String? = null,
   val dueAtMillis: Long? = null,
   val reminderEnabled: Boolean = false,
   val dailyReminderEnabled: Boolean = false,

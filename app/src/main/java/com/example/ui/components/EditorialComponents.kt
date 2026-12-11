@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -275,12 +276,48 @@ fun CategoryBadge(
   )
 }
 
+@Composable
+fun AimBadge(
+  aimTitle: String,
+  onClick: (() -> Unit)? = null,
+  modifier: Modifier = Modifier,
+) {
+  val shape = BADGE_SHAPE
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    modifier = modifier
+      .clip(shape)
+      .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f), shape)
+      .border(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f), shape)
+      .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+      .padding(horizontal = 7.dp, vertical = 2.dp),
+  ) {
+    Icon(
+      imageVector = Icons.Outlined.Link,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onTertiaryContainer,
+      modifier = Modifier.size(12.dp),
+    )
+    Spacer(modifier = Modifier.width(4.dp))
+    Text(
+      text = aimTitle,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onTertiaryContainer,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.widthIn(max = 150.dp),
+    )
+  }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun EditorialTaskCard(
   task: TaskItem,
   isSelected: Boolean = false,
   isScheduledInBlock: Boolean = false,
+  aimTitle: String? = null,
+  onAimClick: (() -> Unit)? = null,
   onToggleComplete: () -> Unit,
   onToggleSubtask: ((String) -> Unit)? = null,
   onAddSubtask: ((String) -> Unit)? = null,
@@ -617,6 +654,13 @@ fun EditorialTaskCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+              )
+            }
+
+            if (!aimTitle.isNullOrBlank()) {
+              AimBadge(
+                aimTitle = aimTitle,
+                onClick = onAimClick,
               )
             }
           }

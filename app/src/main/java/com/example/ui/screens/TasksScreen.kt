@@ -35,11 +35,13 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
@@ -86,11 +88,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AimItem
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.UiState
+import com.example.ui.components.AimBadge
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
@@ -108,6 +112,9 @@ fun TasksScreen(
   filterScope: TaskFilterScope,
   selectedPriority: TaskPriority?,
   selectedCategory: String?,
+  selectedAimId: String? = null,
+  availableAims: List<AimItem> = emptyList(),
+  aimsById: Map<String, AimItem> = emptyMap(),
   availableCategories: List<String>,
   searchQuery: String,
   isOnline: Boolean,
@@ -119,6 +126,7 @@ fun TasksScreen(
   onFilterScopeChange: (TaskFilterScope) -> Unit,
   onTogglePriority: (TaskPriority?) -> Unit,
   onToggleCategory: (String?) -> Unit,
+  onToggleAimFilter: (String?) -> Unit = {},
   onSearchQueryChange: (String) -> Unit,
   onClearFilters: () -> Unit,
   onSelectTask: (TaskItem) -> Unit,
@@ -142,9 +150,10 @@ fun TasksScreen(
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
-    val hasSecondaryFilter = selectedPriority != null || selectedCategory != null
+    val hasSecondaryFilter = selectedPriority != null || selectedCategory != null || !selectedAimId.isNullOrBlank()
     val showSearchBar = searchExpanded || searchQuery.isNotBlank()
     val showSecondaryFilters = filtersExpanded || hasSecondaryFilter
+    val activeAimFilter = selectedAimId?.let { aimsById[it] }
 
     if (isExpandedListDetail && selectedTask != null) {
       BackHandler(onBack = onClearSelectedTask)
@@ -324,6 +333,26 @@ fun TasksScreen(
                 )
               }
 
+              availableAims.forEach { aim ->
+                val selected = selectedAimId == aim.id
+                FilterChip(
+                  selected = selected,
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleAimFilter(aim.id)
+                  },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Outlined.TrackChanges,
+                      contentDescription = null,
+                      modifier = Modifier.size(14.dp),
+                    )
+                  },
+                  label = { Text(aim.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                  modifier = Modifier.testTag("aim_filter_${aim.id}"),
+                )
+              }
+
               AnimatedVisibility(visible = hasSecondaryFilter || searchQuery.isNotBlank()) {
                 TextButton(
                   onClick = {
@@ -332,6 +361,38 @@ fun TasksScreen(
                   },
                 ) {
                   Text("Reset")
+                }
+              }
+            }
+          }
+
+          if (activeAimFilter != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+              color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+              contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("tasks_active_aim_banner"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                  Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = "Aim: ${activeAimFilter.title}",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                TextButton(onClick = { onToggleAimFilter(null) }) {
+                  Text("Clear")
                 }
               }
             }
@@ -384,11 +445,11 @@ fun TasksScreen(
                   .weight(1f)
                   .verticalScroll(rememberScrollState()),
               ) {
-                val hasActiveFilters = selectedPriority != null || selectedCategory != null || searchQuery.isNotBlank()
+                val hasActiveFilters = selectedPriority != null || selectedCategory != null || !selectedAimId.isNullOrBlank() || searchQuery.isNotBlank()
                 EditorialEmptyState(
                   title = if (hasActiveFilters) "No matching tasks" else "No tasks in ${filterScope.label}",
                   subtitle = if (hasActiveFilters) {
-                    "Try clearing your priority, category, or search filters."
+                    "Try clearing your aim, priority, category, or search filters."
                   } else {
                     "Create a new task with a priority tier and due time."
                   },
@@ -414,6 +475,10 @@ fun TasksScreen(
                     task = task,
                     isSelected = isExpandedListDetail && selectedTask?.id == task.id,
                     isScheduledInBlock = task.id in scheduledBlockTaskIds,
+                    aimTitle = task.aimId?.let { aimsById[it]?.title },
+                    onAimClick = task.aimId?.takeIf { aimsById.containsKey(it) }?.let { aimId ->
+                      { onToggleAimFilter(aimId) }
+                    },
                     onToggleComplete = { onToggleTaskComplete(task) },
                     onToggleSubtask = onToggleSubtask?.let { cb -> { subtaskId -> cb(task, subtaskId) } },
                     onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
@@ -471,6 +536,7 @@ fun TasksScreen(
             TaskDetailPane(
               task = selectedTask,
               isScheduledInBlock = selectedTask.id in scheduledBlockTaskIds,
+              aimTitle = selectedTask.aimId?.let { aimsById[it]?.title },
               onToggleComplete = { onToggleTaskComplete(selectedTask) },
               onToggleSubtask = onToggleSubtask?.let { cb -> { subId -> cb(selectedTask, subId) } },
               onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(selectedTask, title) } },
@@ -507,6 +573,7 @@ fun TasksScreen(
 private fun TaskDetailPane(
   task: TaskItem,
   isScheduledInBlock: Boolean = false,
+  aimTitle: String? = null,
   onToggleComplete: () -> Unit,
   onToggleSubtask: ((String) -> Unit)? = null,
   onAddSubtask: ((String) -> Unit)? = null,
@@ -558,9 +625,15 @@ private fun TaskDetailPane(
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.horizontalScroll(rememberScrollState()),
+    ) {
       PriorityBadge(priority = task.priorityTier)
       CategoryBadge(category = task.category)
+      if (!aimTitle.isNullOrBlank()) {
+        AimBadge(aimTitle = aimTitle)
+      }
     }
 
     Spacer(modifier = Modifier.height(18.dp))

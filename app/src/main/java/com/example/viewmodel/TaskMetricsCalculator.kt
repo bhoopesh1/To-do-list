@@ -155,6 +155,7 @@ object TaskMetricsCalculator {
     selectedCategory: String?,
     searchQuery: String,
     nowMillis: Long = System.currentTimeMillis(),
+    selectedAimId: String? = null,
   ): List<TaskItem> {
     val trimmedQuery = searchQuery.trim()
     val todayEnd = endOfDayMillis(nowMillis)
@@ -177,13 +178,14 @@ object TaskMetricsCalculator {
       val matchesPriority = selectedPriority == null || task.priorityTier == selectedPriority
       val matchesCategory = selectedCategory.isNullOrBlank() ||
         task.category.equals(selectedCategory, ignoreCase = true)
+      val matchesAim = selectedAimId.isNullOrBlank() || task.aimId == selectedAimId
       val matchesSearch = trimmedQuery.isEmpty() ||
         task.title.contains(trimmedQuery, ignoreCase = true) ||
         task.notes.contains(trimmedQuery, ignoreCase = true) ||
         task.category.contains(trimmedQuery, ignoreCase = true) ||
         task.subtasks.any { it.title.contains(trimmedQuery, ignoreCase = true) }
 
-      matchesScope && matchesPriority && matchesCategory && matchesSearch
+      matchesScope && matchesPriority && matchesCategory && matchesAim && matchesSearch
     }
 
     return sortTasks(scoped)

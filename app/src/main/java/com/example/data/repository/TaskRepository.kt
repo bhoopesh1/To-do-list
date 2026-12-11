@@ -121,6 +121,7 @@ class TaskRepository(
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
     subtasks: List<SubtaskItem> = emptyList(),
+    aimId: String? = null,
   ): Result<String> {
     var docPath = "users/$userId/tasks"
     return try {
@@ -130,6 +131,7 @@ class TaskRepository(
       val cleanTitle = title.trim()
       val cleanNotes = notes.trim()
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+      val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
       val serializedSubtasks = serializeSubtasks(subtasks)
@@ -155,6 +157,7 @@ class TaskRepository(
         "notes" to cleanNotes,
         "priority" to priority.name,
         "category" to cleanCategory,
+        "aimId" to cleanAimId,
         "dueAtMillis" to dueAtMillis,
         "reminderEnabled" to (reminderEnabled && dueAtMillis != null),
         "dailyReminderEnabled" to dailyReminderEnabled,
@@ -197,6 +200,7 @@ class TaskRepository(
     completed: Boolean,
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem> = emptyList(),
+    aimId: String? = null,
   ): Result<Unit> {
     var docPath = "users/$userId/tasks/$taskId"
     return try {
@@ -207,6 +211,7 @@ class TaskRepository(
       val cleanTitle = title.trim()
       val cleanNotes = notes.trim()
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+      val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
       val serializedSubtasks = serializeSubtasks(subtasks)
@@ -237,6 +242,7 @@ class TaskRepository(
         "notes" to cleanNotes,
         "priority" to priority.name,
         "category" to cleanCategory,
+        "aimId" to (cleanAimId ?: FieldValue.delete()),
         "dueAtMillis" to (dueAtMillis ?: FieldValue.delete()),
         "reminderEnabled" to (reminderEnabled && dueAtMillis != null && !completed),
         "dailyReminderEnabled" to dailyReminderEnabled,
@@ -372,6 +378,7 @@ class TaskRepository(
         completed = task.completed,
         existingCompletedAtMillis = task.completedAtMillis?.takeIf { it >= 0L },
         subtasks = task.subtasks,
+        aimId = task.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
       )
       if (updateResult.isSuccess) return updateResult
       val err = updateResult.exceptionOrNull() as? FirebaseFirestoreException
@@ -387,6 +394,7 @@ class TaskRepository(
       val cleanNotes = task.notes.trim().take(TaskItem.MAX_NOTES_LENGTH)
       val cleanCategory = task.category.trim().take(TaskItem.MAX_CATEGORY_LENGTH)
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+      val cleanAimId = task.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
       val safeDue = task.dueAtMillis?.takeIf { it >= 0L }
       val safeCompletedAt = if (task.completed) {
         task.completedAtMillis?.takeIf { it >= 0L } ?: System.currentTimeMillis()
@@ -402,6 +410,7 @@ class TaskRepository(
         "notes" to cleanNotes,
         "priority" to task.priorityTier.name,
         "category" to cleanCategory,
+        "aimId" to cleanAimId,
         "dueAtMillis" to safeDue,
         "reminderEnabled" to (task.reminderEnabled && safeDue != null && !task.completed),
         "dailyReminderEnabled" to task.dailyReminderEnabled,

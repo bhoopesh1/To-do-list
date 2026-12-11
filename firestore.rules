@@ -33,7 +33,7 @@ service cloud.firestore {
              (subtasks.size() == 0 || (
                subtasks[0] is map &&
                subtasks[0].keys().hasAll(['id', 'title', 'completed']) &&
-               subtasks[0].keys().hasOnly(['id', 'title', 'completed']) &&
+               subtasks[0].keys().hasOnly(['id', 'title', 'completed', 'dueAtMillis', 'reminderEnabled']) &&
                subtasks[0].id is string &&
                subtasks[0].id.size() >= 1 &&
                subtasks[0].id.size() <= 64 &&
@@ -41,6 +41,23 @@ service cloud.firestore {
                subtasks[0].title.size() >= 1 &&
                subtasks[0].title.size() <= 120 &&
                subtasks[0].completed is bool
+             ));
+    }
+
+    function isValidMilestonesList(milestones) {
+      return milestones is list &&
+             milestones.size() <= 30 &&
+             (milestones.size() == 0 || (
+               milestones[0] is map &&
+               milestones[0].keys().hasAll(['id', 'title', 'completed']) &&
+               milestones[0].keys().hasOnly(['id', 'title', 'completed']) &&
+               milestones[0].id is string &&
+               milestones[0].id.size() >= 1 &&
+               milestones[0].id.size() <= 64 &&
+               milestones[0].title is string &&
+               milestones[0].title.size() >= 1 &&
+               milestones[0].title.size() <= 120 &&
+               milestones[0].completed is bool
              ));
     }
 
@@ -62,6 +79,7 @@ service cloud.firestore {
                'notes',
                'priority',
                'category',
+               'aimId',
                'dueAtMillis',
                'reminderEnabled',
                'dailyReminderEnabled',
@@ -86,6 +104,7 @@ service cloud.firestore {
              data.category is string &&
              data.category.size() >= 1 &&
              data.category.size() <= 40 &&
+             (!('aimId' in data) || data.aimId == null || (data.aimId is string && data.aimId.size() <= 128)) &&
              (!('dueAtMillis' in data) || data.dueAtMillis == null || (data.dueAtMillis is int && data.dueAtMillis >= 0)) &&
              data.reminderEnabled is bool &&
              (!('dailyReminderEnabled' in data) || data.dailyReminderEnabled is bool) &&
@@ -127,6 +146,7 @@ service cloud.firestore {
                            'notes',
                            'priority',
                            'category',
+                           'aimId',
                            'dueAtMillis',
                            'reminderEnabled',
                            'dailyReminderEnabled',
@@ -166,6 +186,7 @@ service cloud.firestore {
                'priority',
                'category',
                'linkedTaskId',
+               'aimId',
                'completed',
                'createdAt',
                'updatedAt'
@@ -192,6 +213,7 @@ service cloud.firestore {
              data.category.size() >= 1 &&
              data.category.size() <= 40 &&
              (!('linkedTaskId' in data) || data.linkedTaskId == null || (data.linkedTaskId is string && data.linkedTaskId.size() <= 128)) &&
+             (!('aimId' in data) || data.aimId == null || (data.aimId is string && data.aimId.size() <= 128)) &&
              data.completed is bool &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
@@ -225,6 +247,7 @@ service cloud.firestore {
                            'priority',
                            'category',
                            'linkedTaskId',
+                           'aimId',
                            'completed',
                            'updatedAt'
                          ])
@@ -328,6 +351,92 @@ service cloud.firestore {
                        );
 
       allow delete: if isOwner(userId) && isValidId(entryId);
+    }
+
+    function isValidAim(data, userId) {
+      return data.keys().hasAll([
+               'userId',
+               'title',
+               'description',
+               'category',
+               'horizon',
+               'status',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId',
+               'title',
+               'description',
+               'category',
+               'horizon',
+               'status',
+               'targetAtMillis',
+               'milestones',
+               'completedAtMillis',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 140 &&
+             data.description is string &&
+             data.description.size() <= 2000 &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 40 &&
+             data.horizon is string &&
+             data.horizon in ['THIS_MONTH', 'QUARTER', 'SIX_MONTHS', 'THIS_YEAR', 'LONG_TERM'] &&
+             data.status is string &&
+             data.status in ['ACTIVE', 'PAUSED', 'COMPLETED', 'ARCHIVED'] &&
+             (!('targetAtMillis' in data) || data.targetAtMillis == null || (data.targetAtMillis is int && data.targetAtMillis >= 0)) &&
+             (!('milestones' in data) || isValidMilestonesList(data.milestones)) &&
+             (!('completedAtMillis' in data) || data.completedAtMillis == null || (data.completedAtMillis is int && data.completedAtMillis >= 0)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/aims/{aimId} {
+      allow get: if isOwner(userId) && isValidId(aimId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(aimId) &&
+                       isValidAim(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(aimId) &&
+                       isValidAim(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status',
+                           'completedAtMillis',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'milestones',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title',
+                           'description',
+                           'category',
+                           'horizon',
+                           'status',
+                           'targetAtMillis',
+                           'milestones',
+                           'completedAtMillis',
+                           'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(aimId);
     }
   }
 }

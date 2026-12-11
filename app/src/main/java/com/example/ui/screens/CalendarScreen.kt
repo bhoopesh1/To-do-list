@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.data.model.AimItem
 import com.example.data.model.CalendarRange
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
@@ -129,6 +130,7 @@ fun CalendarScreen(
   todayKey: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
   unscheduledActiveTasks: List<TaskItem>,
+  aimsById: Map<String, AimItem> = emptyMap(),
   onRefreshToday: () -> Unit,
   isOnline: Boolean,
   hasPendingWrites: Boolean,
@@ -397,6 +399,7 @@ fun CalendarScreen(
               todayKey = todayKey,
               dayTasks = tasksIndex.tasksFor(selectedDay),
               unscheduledTodayTasks = if (selectedDay == todayKey) unscheduledActiveTasks else emptyList(),
+              aimsById = aimsById,
               onToggleTaskComplete = onToggleTaskComplete,
               onToggleSubtask = onToggleSubtask,
               onAddSubtask = onAddSubtask,
@@ -425,6 +428,7 @@ fun CalendarScreen(
               selectedDay = selectedDay,
               todayKey = todayKey,
               tasksIndex = tasksIndex,
+              aimsById = aimsById,
               onSelectDay = {
                 selectedDay = it
                 anchorDay = it
@@ -448,6 +452,7 @@ fun CalendarScreen(
               selectedDay = selectedDay,
               todayKey = todayKey,
               tasksIndex = tasksIndex,
+              aimsById = aimsById,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
               onToggleSubtask = onToggleSubtask,
@@ -467,6 +472,7 @@ fun CalendarScreen(
               selectedDay = selectedDay,
               todayKey = todayKey,
               tasksIndex = tasksIndex,
+              aimsById = aimsById,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
               onToggleSubtask = onToggleSubtask,
@@ -570,6 +576,7 @@ private fun OneDayTimelineView(
   todayKey: CalendarDayKey,
   dayTasks: List<TaskItem>,
   unscheduledTodayTasks: List<TaskItem>,
+  aimsById: Map<String, AimItem>,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
   onAddSubtask: ((TaskItem, String) -> Unit)? = null,
@@ -703,6 +710,7 @@ private fun OneDayTimelineView(
           hour = hour,
           isCurrentHour = currentHour == hour,
           tasks = hourTasks,
+          aimsById = aimsById,
           onSlotClick = { onAddTaskAtHour(hour) },
           onToggleTaskComplete = onToggleTaskComplete,
           onToggleSubtask = onToggleSubtask,
@@ -722,6 +730,7 @@ private fun HourTimelineRow(
   hour: Int,
   isCurrentHour: Boolean,
   tasks: List<TaskItem>,
+  aimsById: Map<String, AimItem>,
   onSlotClick: () -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
@@ -795,6 +804,7 @@ private fun HourTimelineRow(
           tasks.forEach { task ->
             EditorialTaskCard(
               task = task,
+              aimTitle = task.aimId?.let { aimsById[it]?.title },
               onToggleComplete = { onToggleTaskComplete(task) },
               onToggleSubtask = onToggleSubtask?.let { cb -> { subId -> cb(task, subId) } },
               onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
@@ -949,6 +959,7 @@ private fun OneWeekCalendarView(
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
+  aimsById: Map<String, AimItem>,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
@@ -1000,6 +1011,7 @@ private fun OneWeekCalendarView(
           selectedDay = selectedDay,
           todayKey = todayKey,
           dayTasks = tasksIndex.tasksFor(selectedDay),
+          aimsById = aimsById,
           onToggleTaskComplete = onToggleTaskComplete,
           onToggleSubtask = onToggleSubtask,
           onAddSubtask = onAddSubtask,
@@ -1024,6 +1036,7 @@ private fun TwoWeeksOrMonthGridView(
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
+  aimsById: Map<String, AimItem>,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
@@ -1082,6 +1095,7 @@ private fun TwoWeeksOrMonthGridView(
             selectedDay = selectedDay,
             todayKey = todayKey,
             dayTasks = tasksIndex.tasksFor(selectedDay),
+            aimsById = aimsById,
             onToggleTaskComplete = onToggleTaskComplete,
             onToggleSubtask = onToggleSubtask,
             onAddSubtask = onAddSubtask,
@@ -1117,6 +1131,7 @@ private fun TwoWeeksOrMonthGridView(
           selectedDay = selectedDay,
           todayKey = todayKey,
           dayTasks = tasksIndex.tasksFor(selectedDay),
+          aimsById = aimsById,
           onToggleTaskComplete = onToggleTaskComplete,
           onToggleSubtask = onToggleSubtask,
           onAddSubtask = onAddSubtask,
@@ -1272,6 +1287,7 @@ private fun SelectedDayAgendaPane(
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
   dayTasks: List<TaskItem>,
+  aimsById: Map<String, AimItem>,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
   onAddSubtask: ((TaskItem, String) -> Unit)? = null,
@@ -1352,6 +1368,7 @@ private fun SelectedDayAgendaPane(
         ) { task ->
           EditorialTaskCard(
             task = task,
+            aimTitle = task.aimId?.let { aimsById[it]?.title },
             onToggleComplete = { onToggleTaskComplete(task) },
             onToggleSubtask = onToggleSubtask?.let { cb -> { subId -> cb(task, subId) } },
             onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
@@ -1437,55 +1454,6 @@ private fun CompactSchedulePill(
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
         )
-        if (task.hasSubtasks) {
-          Spacer(modifier = Modifier.height(4.dp))
-          val pillFraction = task.subtaskProgress.coerceIn(0f, 1f)
-          val pillDoneAll = task.completedSubtaskCount >= task.subtasks.size
-          val pillFill = if (pillDoneAll) {
-            MaterialTheme.colorScheme.secondary
-          } else {
-            MaterialTheme.colorScheme.primary
-          }
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("calendar_pill_progress_${task.id}"),
-          ) {
-            Box(
-              modifier = Modifier
-                .weight(1f)
-                .height(3.dp)
-                .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-              if (pillFraction > 0.01f) {
-                Box(
-                  modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(pillFraction)
-                    .clip(RoundedCornerShape(50))
-                    .background(pillFill),
-                )
-              }
-            }
-            Text(
-              text = "${task.completedSubtaskCount}/${task.subtasks.size} · ${task.subtaskProgressPercent}%",
-              style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 9.sp,
-              ),
-              color = if (pillDoneAll) {
-                MaterialTheme.colorScheme.secondary
-              } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-              },
-              maxLines = 1,
-              softWrap = false,
-            )
-          }
-        }
         if (task.hasSubtasks) {
           Spacer(modifier = Modifier.height(4.dp))
           val pillFraction = task.subtaskProgress.coerceIn(0f, 1f)

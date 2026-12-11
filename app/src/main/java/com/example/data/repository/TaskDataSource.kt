@@ -32,6 +32,7 @@ interface TaskDataSource {
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
     subtasks: List<SubtaskItem> = emptyList(),
+    aimId: String? = null,
   ): Result<String>
 
   suspend fun updateTask(
@@ -48,6 +49,7 @@ interface TaskDataSource {
     completed: Boolean,
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem> = emptyList(),
+    aimId: String? = null,
   ): Result<Unit>
 
   suspend fun updateTaskSubtasks(taskId: String, subtasks: List<SubtaskItem>): Result<Unit>
@@ -76,6 +78,7 @@ class FirestoreTaskDataSource(
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
     subtasks: List<SubtaskItem>,
+    aimId: String?,
   ): Result<String> = repository.createTask(
     userId = userId,
     title = title,
@@ -88,6 +91,7 @@ class FirestoreTaskDataSource(
     dailyReminderHour = dailyReminderHour,
     dailyReminderMinute = dailyReminderMinute,
     subtasks = subtasks,
+    aimId = aimId,
   )
 
   override suspend fun updateTask(
@@ -104,6 +108,7 @@ class FirestoreTaskDataSource(
     completed: Boolean,
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem>,
+    aimId: String?,
   ): Result<Unit> = repository.updateTask(
     userId = userId,
     taskId = taskId,
@@ -119,6 +124,7 @@ class FirestoreTaskDataSource(
     completed = completed,
     existingCompletedAtMillis = existingCompletedAtMillis,
     subtasks = subtasks,
+    aimId = aimId,
   )
 
   override suspend fun updateTaskSubtasks(taskId: String, subtasks: List<SubtaskItem>): Result<Unit> =
@@ -228,6 +234,9 @@ private class SharedGuestTaskStore(private val storageFile: File) {
               notes = obj.optString("notes"),
               priority = obj.optString("priority", TaskPriority.MEDIUM.name),
               category = obj.optString("category", TaskItem.DEFAULT_CATEGORIES.first()),
+              aimId = if (obj.has("aimId") && !obj.isNull("aimId")) {
+                obj.optString("aimId").trim().takeIf { it.isNotEmpty() }?.take(128)
+              } else null,
               dueAtMillis = if (obj.has("dueAtMillis") && !obj.isNull("dueAtMillis")) {
                 obj.optLong("dueAtMillis")
               } else null,
@@ -261,6 +270,7 @@ private class SharedGuestTaskStore(private val storageFile: File) {
         put("notes", task.notes)
         put("priority", task.priority)
         put("category", task.category)
+        if (!task.aimId.isNullOrBlank()) put("aimId", task.aimId)
         if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
         put("reminderEnabled", task.reminderEnabled)
         put("dailyReminderEnabled", task.dailyReminderEnabled)
@@ -351,10 +361,12 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
     subtasks: List<SubtaskItem>,
+    aimId: String?,
   ): Result<String> = runCatching {
     val cleanTitle = title.trim()
     val cleanNotes = notes.trim()
     val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+    val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
     val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
     val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
     val cleanSubtasks = sanitizeSubtasks(subtasks)
@@ -377,6 +389,7 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
       notes = cleanNotes,
       priority = priority.name,
       category = cleanCategory,
+      aimId = cleanAimId,
       dueAtMillis = dueAtMillis,
       reminderEnabled = reminderEnabled && dueAtMillis != null,
       dailyReminderEnabled = dailyReminderEnabled,
@@ -407,10 +420,12 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     completed: Boolean,
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem>,
+    aimId: String?,
   ): Result<Unit> = runCatching {
     val cleanTitle = title.trim()
     val cleanNotes = notes.trim()
     val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
+    val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
     val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
     val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
     val cleanSubtasks = sanitizeSubtasks(subtasks)
@@ -434,6 +449,7 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
             notes = cleanNotes,
             priority = priority.name,
             category = cleanCategory,
+            aimId = cleanAimId,
             dueAtMillis = dueAtMillis,
             reminderEnabled = reminderEnabled && dueAtMillis != null && !completed,
             dailyReminderEnabled = dailyReminderEnabled,
@@ -508,6 +524,7 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
         notes = cleanNotes,
         priority = task.priorityTier.name,
         category = cleanCategory,
+        aimId = task.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
         dueAtMillis = safeDue,
         reminderEnabled = task.reminderEnabled && safeDue != null && !task.completed,
         dailyReminderEnabled = task.dailyReminderEnabled,

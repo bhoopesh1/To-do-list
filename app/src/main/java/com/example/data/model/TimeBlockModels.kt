@@ -60,6 +60,7 @@ data class TimeBlockItem(
   val priority: String = TaskPriority.MEDIUM.name,
   val category: String = TaskItem.DEFAULT_CATEGORIES.first(),
   val linkedTaskId: String? = null,
+  val aimId: String? = null,
   val completed: Boolean = false,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,

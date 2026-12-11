@@ -88,6 +88,7 @@ class TimeBlockRepository(
     priority: TaskPriority,
     category: String,
     linkedTaskId: String?,
+    aimId: String? = null,
   ): Result<String> {
     var docPath = "users/$userId/timeBlocks"
     return try {
@@ -104,6 +105,7 @@ class TimeBlockRepository(
         TimeBlockItem.MAX_DURATION_MINUTES,
       )
       val cleanLinkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
 
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TimeBlockItem.MAX_TITLE_LENGTH} characters."
@@ -128,6 +130,7 @@ class TimeBlockRepository(
         "priority" to priority.name,
         "category" to cleanCategory,
         "linkedTaskId" to cleanLinkedTaskId,
+        "aimId" to cleanAimId,
         "completed" to false,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -160,6 +163,7 @@ class TimeBlockRepository(
     category: String,
     linkedTaskId: String?,
     completed: Boolean,
+    aimId: String? = null,
   ): Result<Unit> {
     var docPath = "users/$userId/timeBlocks/$blockId"
     return try {
@@ -177,6 +181,7 @@ class TimeBlockRepository(
         TimeBlockItem.MAX_DURATION_MINUTES,
       )
       val cleanLinkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
 
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TimeBlockItem.MAX_TITLE_LENGTH} characters."
@@ -201,6 +206,7 @@ class TimeBlockRepository(
         "priority" to priority.name,
         "category" to cleanCategory,
         "linkedTaskId" to (cleanLinkedTaskId ?: FieldValue.delete()),
+        "aimId" to (cleanAimId ?: FieldValue.delete()),
         "completed" to completed,
         "updatedAt" to FieldValue.serverTimestamp(),
       )
@@ -270,6 +276,7 @@ class TimeBlockRepository(
       val primaryRef = blocksCol.document(primaryBlock.id)
       val secondaryRef = blocksCol.document(secondaryBlock.id)
       val linkedId = primaryBlock.linkedTaskId ?: secondaryBlock.linkedTaskId
+      val linkedAimId = primaryBlock.aimId ?: secondaryBlock.aimId
 
       val batch = db.batch()
       val updates = mapOf<String, Any>(
@@ -284,6 +291,7 @@ class TimeBlockRepository(
         "priority" to mergedPriority.name,
         "category" to mergedCategory.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
         "linkedTaskId" to (linkedId ?: FieldValue.delete()),
+        "aimId" to (linkedAimId ?: FieldValue.delete()),
         "completed" to mergedCompleted,
         "updatedAt" to FieldValue.serverTimestamp(),
       )
@@ -340,6 +348,7 @@ class TimeBlockRepository(
     val cleanCategory = block.category.trim().take(TimeBlockItem.MAX_CATEGORY_LENGTH)
       .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
     val cleanLinkedId = block.linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanAimId = block.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
     val cleanStart = block.startMinuteOfDay.coerceIn(0, 1439)
     val cleanDuration = block.durationMinutes.coerceIn(
       TimeBlockItem.MIN_DURATION_MINUTES,
@@ -360,6 +369,7 @@ class TimeBlockRepository(
         category = cleanCategory,
         linkedTaskId = cleanLinkedId,
         completed = block.completed,
+        aimId = cleanAimId,
       )
       if (updateResult.isSuccess) return updateResult
       val err = updateResult.exceptionOrNull() as? FirebaseFirestoreException
@@ -384,6 +394,7 @@ class TimeBlockRepository(
         "priority" to block.priorityTier.name,
         "category" to cleanCategory,
         "linkedTaskId" to cleanLinkedId,
+        "aimId" to cleanAimId,
         "completed" to block.completed,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),

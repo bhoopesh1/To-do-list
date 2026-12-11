@@ -30,6 +30,7 @@ interface TimeBlockDataSource {
     priority: TaskPriority,
     category: String,
     linkedTaskId: String?,
+    aimId: String? = null,
   ): Result<String>
 
   suspend fun updateTimeBlock(
@@ -43,6 +44,7 @@ interface TimeBlockDataSource {
     category: String,
     linkedTaskId: String?,
     completed: Boolean,
+    aimId: String? = null,
   ): Result<Unit>
 
   suspend fun toggleCompleted(blockId: String, completed: Boolean): Result<Unit>
@@ -80,6 +82,7 @@ class FirestoreTimeBlockDataSource(
     priority: TaskPriority,
     category: String,
     linkedTaskId: String?,
+    aimId: String?,
   ): Result<String> = repository.createTimeBlock(
     userId = userId,
     title = title,
@@ -90,6 +93,7 @@ class FirestoreTimeBlockDataSource(
     priority = priority,
     category = category,
     linkedTaskId = linkedTaskId,
+    aimId = aimId,
   )
 
   override suspend fun updateTimeBlock(
@@ -103,6 +107,7 @@ class FirestoreTimeBlockDataSource(
     category: String,
     linkedTaskId: String?,
     completed: Boolean,
+    aimId: String?,
   ): Result<Unit> = repository.updateTimeBlock(
     userId = userId,
     blockId = blockId,
@@ -115,6 +120,7 @@ class FirestoreTimeBlockDataSource(
     category = category,
     linkedTaskId = linkedTaskId,
     completed = completed,
+    aimId = aimId,
   )
 
   override suspend fun toggleCompleted(blockId: String, completed: Boolean): Result<Unit> =
@@ -228,6 +234,9 @@ private class SharedGuestBlockStore(private val storageFile: File) {
               linkedTaskId = if (obj.has("linkedTaskId") && !obj.isNull("linkedTaskId")) {
                 obj.optString("linkedTaskId").takeIf { it.isNotBlank() }
               } else null,
+              aimId = if (obj.has("aimId") && !obj.isNull("aimId")) {
+                obj.optString("aimId").trim().takeIf { it.isNotEmpty() }?.take(128)
+              } else null,
               completed = obj.optBoolean("completed", false),
               createdAt = createdMillis?.let { Timestamp(Date(it)) },
               updatedAt = updatedMillis?.let { Timestamp(Date(it)) },
@@ -254,6 +263,7 @@ private class SharedGuestBlockStore(private val storageFile: File) {
         put("priority", block.priority)
         put("category", block.category)
         if (!block.linkedTaskId.isNullOrBlank()) put("linkedTaskId", block.linkedTaskId)
+        if (!block.aimId.isNullOrBlank()) put("aimId", block.aimId)
         put("completed", block.completed)
         block.createdAt?.toDate()?.time?.let { put("createdAtMillis", it) }
         block.updatedAt?.toDate()?.time?.let { put("updatedAtMillis", it) }
@@ -303,6 +313,7 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
     priority: TaskPriority,
     category: String,
     linkedTaskId: String?,
+    aimId: String?,
   ): Result<String> = runCatching {
     val cleanTitle = title.trim()
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
@@ -324,6 +335,7 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
       priority = priority.name,
       category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }.take(TimeBlockItem.MAX_CATEGORY_LENGTH),
       linkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() },
+      aimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
       completed = false,
       createdAt = now,
       updatedAt = now,
@@ -343,6 +355,7 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
     category: String,
     linkedTaskId: String?,
     completed: Boolean,
+    aimId: String?,
   ): Result<Unit> = runCatching {
     val cleanTitle = title.trim()
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
@@ -364,6 +377,7 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
             priority = priority.name,
             category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }.take(TimeBlockItem.MAX_CATEGORY_LENGTH),
             linkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() },
+            aimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
             completed = completed,
             updatedAt = now,
           )
@@ -396,6 +410,7 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
   ): Result<Unit> = runCatching {
     val now = Timestamp(Date())
     val linkedId = primaryBlock.linkedTaskId ?: secondaryBlock.linkedTaskId
+    val linkedAimId = primaryBlock.aimId ?: secondaryBlock.aimId
     store.mutate { list ->
       list.filterNot { it.id == secondaryBlock.id }
         .map { existing ->
@@ -411,6 +426,7 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
               priority = mergedPriority.name,
               category = mergedCategory.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }.take(TimeBlockItem.MAX_CATEGORY_LENGTH),
               linkedTaskId = linkedId,
+              aimId = linkedAimId,
               completed = mergedCompleted,
               updatedAt = now,
             )
@@ -450,6 +466,7 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
         category = block.category.trim().take(TimeBlockItem.MAX_CATEGORY_LENGTH)
           .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
         linkedTaskId = block.linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        aimId = block.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
         completed = block.completed,
         createdAt = if (idx >= 0) list[idx].createdAt ?: block.createdAt ?: nowTs else block.createdAt ?: nowTs,
         updatedAt = nowTs,

@@ -2,11 +2,13 @@ package com.example.sync
 
 import android.content.Context
 import android.util.Log
+import com.example.data.model.AimItem
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockItem
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.AimDataSource
 import com.example.data.repository.JournalDataSource
 import com.example.data.repository.TaskDataSource
 import com.example.data.repository.TimeBlockDataSource
@@ -36,9 +38,11 @@ class DesktopSyncCoordinator(
   private val taskDataSource: TaskDataSource,
   private val timeBlockDataSource: TimeBlockDataSource,
   private val journalDataSource: JournalDataSource,
+  private val aimDataSource: AimDataSource,
   private val tasksFlow: StateFlow<List<TaskItem>>,
   private val blocksFlow: StateFlow<List<TimeBlockItem>>,
   private val journalFlow: StateFlow<List<JournalEntryItem>>,
+  private val aimsFlow: StateFlow<List<AimItem>>,
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val syncMutex = Mutex()
@@ -93,12 +97,13 @@ class DesktopSyncCoordinator(
     }
 
     scope.launch {
-      combine(tasksFlow, blocksFlow, journalFlow) { tasks, blocks, journal ->
+      combine(tasksFlow, blocksFlow, journalFlow, aimsFlow) { tasks, blocks, journal, aims ->
         val now = System.currentTimeMillis()
         tasks.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
         blocks.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
         journal.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
-        "${tasks.hashCode()}_${blocks.hashCode()}_${journal.hashCode()}"
+        aims.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
+        "${tasks.hashCode()}_${blocks.hashCode()}_${journal.hashCode()}_${aims.hashCode()}"
       }.collectLatest { signature ->
         val prev = lastKnownSignature
         lastKnownSignature = signature
@@ -794,7 +799,7 @@ class DesktopSyncCoordinator(
                 endpoint = "POST /api/v1/sync",
                 peerAddress = targetHost,
                 statusCode = 200,
-                summary = "Synced ${merged.tasks.size}T · ${merged.timeBlocks.size}B · ${merged.journalEntries.size}J",
+                summary = "Synced ${merged.aims.size}A · ${merged.tasks.size}T · ${merged.timeBlocks.size}B · ${merged.journalEntries.size}J",
                 isSuccess = true,
               ),
             )
@@ -849,9 +854,11 @@ class DesktopSyncCoordinator(
       tasks = tasksFlow.value,
       timeBlocks = blocksFlow.value,
       journalEntries = journalFlow.value,
+      aims = aimsFlow.value,
       deletedTaskIds = tombstones.deletedTasks,
       deletedBlockIds = tombstones.deletedBlocks,
       deletedJournalIds = tombstones.deletedJournalEntries,
+      deletedAimIds = tombstones.deletedAims,
       appliedChanges = 0,
     )
   }
@@ -863,12 +870,14 @@ class DesktopSyncCoordinator(
     val localTasks = tasksFlow.value
     val localBlocks = blocksFlow.value
     val localJournal = journalFlow.value
+    val localAims = aimsFlow.value
     val localTombstones = tombstoneStore.getSnapshot()
 
     val plan = SyncMergeEngine.computeMergePlan(
       localTasks = localTasks,
       localBlocks = localBlocks,
       localJournalEntries = localJournal,
+      localAims = localAims,
       localTombstones = localTombstones,
       remotePayload = incoming,
       localTimestampFallbacks = localMutationFallbacks,
@@ -876,6 +885,15 @@ class DesktopSyncCoordinator(
 
     if (plan.localMutationCount > 0) {
       suppressNextAutoPush = true
+    }
+
+    plan.aims.upsertsFromRemote.forEach { target ->
+      aimDataSource.upsertAimFromSync(target.item, target.existsLocally)
+        .onFailure { Log.w(TAG, "Failed applying synced aim ${target.item.id}", it) }
+    }
+    plan.aims.deletesLocally.forEach { id ->
+      aimDataSource.deleteAim(id)
+        .onFailure { Log.w(TAG, "Failed deleting synced aim $id", it) }
     }
 
     plan.tasks.upsertsFromRemote.forEach { target ->
@@ -909,10 +927,11 @@ class DesktopSyncCoordinator(
       deletedTasks = plan.tasks.mergedTombstones,
       deletedBlocks = plan.blocks.mergedTombstones,
       deletedJournalEntries = plan.journalEntries.mergedTombstones,
+      deletedAims = plan.aims.mergedTombstones,
     )
 
     val now = System.currentTimeMillis()
-    val summary = "${plan.tasks.mergedItems.size} tasks · ${plan.blocks.mergedItems.size} blocks · ${plan.journalEntries.mergedItems.size} journal ($sourceName)"
+    val summary = "${plan.aims.mergedItems.size} aims · ${plan.tasks.mergedItems.size} tasks · ${plan.blocks.mergedItems.size} blocks · ${plan.journalEntries.mergedItems.size} journal ($sourceName)"
     preferencesRepository.recordDesktopSyncSuccess(now, summary)
 
     _uiState.value = _uiState.value.copy(
@@ -932,9 +951,11 @@ class DesktopSyncCoordinator(
       tasks = plan.tasks.mergedItems,
       timeBlocks = plan.blocks.mergedItems,
       journalEntries = plan.journalEntries.mergedItems,
+      aims = plan.aims.mergedItems,
       deletedTaskIds = plan.tasks.mergedTombstones,
       deletedBlockIds = plan.blocks.mergedTombstones,
       deletedJournalIds = plan.journalEntries.mergedTombstones,
+      deletedAimIds = plan.aims.mergedTombstones,
       appliedChanges = plan.localMutationCount,
     )
   }

@@ -116,12 +116,14 @@ class TimeBlockViewModel(
     priority: TaskPriority,
     category: String,
     linkedTaskId: String?,
+    aimId: String? = null,
   ) {
     val cleanTitle = title.trim()
     if (cleanTitle.isEmpty()) {
       _events.tryEmit(TimeBlockEvent.ShowError("Please enter a block title."))
       return
     }
+    val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
     val dayBlocks = allBlocksList.value.filter { it.dayKey == dayKey }
     val conflict = TimeBlockTimelineLayout.findConflictingBlock(
       dayBlocks = dayBlocks,
@@ -152,6 +154,7 @@ class TimeBlockViewModel(
           priority = priority,
           category = category,
           linkedTaskId = linkedTaskId,
+          aimId = cleanAimId,
         ).map { Unit }
       } else {
         dataSource.updateTimeBlock(
@@ -165,6 +168,7 @@ class TimeBlockViewModel(
           category = category,
           linkedTaskId = linkedTaskId,
           completed = editingBlock.completed,
+          aimId = cleanAimId,
         )
       }
 

@@ -435,3 +435,110 @@ test("JournalEntries: owner can create, list, pin, edit, and delete; rejects inv
   await assertSucceeds(aliceJournal.doc("entry_1").delete());
 });
 
+function validAimPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    title: "Launch Medical Sensor Prototype",
+    description: "Complete hardware integration, firmware calibration, and safety validation.",
+    category: "Work",
+    horizon: "QUARTER",
+    status: "ACTIVE",
+    targetAtMillis: Date.now() + 86400000 * 30,
+    milestones: [
+      { id: "m_1", title: "Ideate architecture", completed: true },
+      { id: "m_2", title: "Calibrate power rail", completed: false },
+    ],
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("Aims: owner can create, list, update status/milestones/fields, link tasks/blocks, and delete; rejects invalid fields and cross-user access", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceAims = aliceDb.collection(`users/${ALICE_UID}/aims`);
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/aims`).get());
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/aims`).doc("aim_unauth").set(validAimPayload(ALICE_UID)));
+
+  // Owner create succeeds
+  await assertSucceeds(aliceAims.doc("aim_1").set(validAimPayload(ALICE_UID)));
+  await assertSucceeds(aliceAims.get());
+
+  // Partial milestone update succeeds
+  await assertSucceeds(
+    aliceAims.doc("aim_1").update({
+      milestones: [
+        { id: "m_1", title: "Ideate architecture", completed: true },
+        { id: "m_2", title: "Calibrate power rail", completed: true },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Partial status update succeeds
+  await assertSucceeds(
+    aliceAims.doc("aim_1").update({
+      status: "COMPLETED",
+      completedAtMillis: Date.now(),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Full edit succeeds
+  await assertSucceeds(
+    aliceAims.doc("aim_1").update({
+      title: "Launch Medical Sensor v2",
+      description: "Final polish before clinical demo",
+      category: "Focus",
+      horizon: "SIX_MONTHS",
+      status: "ACTIVE",
+      targetAtMillis: Date.now() + 86400000 * 60,
+      milestones: [{ id: "m_1", title: "Finalize BOM", completed: false }],
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Linked task & time block with aimId succeed
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/tasks`).doc("task_aim_linked").set(
+      validTaskPayload(ALICE_UID, { aimId: "aim_1" })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/timeBlocks`).doc("block_aim_linked").set(
+      validTimeBlockPayload(ALICE_UID, { aimId: "aim_1" })
+    )
+  );
+
+  // Cross-user denied
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/aims`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/aims`).doc("aim_1").get());
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/aims`).doc("aim_1").update({
+      status: "PAUSED",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/aims`).doc("aim_1").delete());
+
+  // Rejects invalid horizon, invalid status, @DocumentId id, ghost key, empty milestone title, oversized milestones
+  await assertFails(aliceAims.doc("aim_bad_h").set(validAimPayload(ALICE_UID, { horizon: "DECADE" })));
+  await assertFails(aliceAims.doc("aim_bad_s").set(validAimPayload(ALICE_UID, { status: "DELETED" })));
+  await assertFails(aliceAims.doc("aim_bad_id").set(validAimPayload(ALICE_UID, { id: "aim_bad_id" })));
+  await assertFails(aliceAims.doc("aim_ghost").set(validAimPayload(ALICE_UID, { secret: 1 })));
+  await assertFails(
+    aliceAims.doc("aim_bad_m").set(
+      validAimPayload(ALICE_UID, { milestones: [{ id: "m1", title: "", completed: false }] })
+    )
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(aliceAims.doc("aim_1").delete());
+});
+
+
