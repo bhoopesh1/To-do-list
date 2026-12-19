@@ -90,6 +90,10 @@ data class TaskItem(
   val dailyReminderEnabled: Boolean = false,
   val dailyReminderHour: Int = 9,
   val dailyReminderMinute: Int = 0,
+  val dailyReminderRandomEnabled: Boolean = false,
+  val dailyReminderRandomCount: Int = 2,
+  val dailyReminderRandomStartHour: Int = 9,
+  val dailyReminderRandomEndHour: Int = 21,
   val completed: Boolean = false,
   val completedAtMillis: Long? = null,
   val subtasks: List<SubtaskItem> = emptyList(),
@@ -138,6 +142,8 @@ data class TaskItem(
     const val MAX_CATEGORY_LENGTH = 40
     const val MAX_SUBTASKS = 30
     const val MAX_SUBTASK_TITLE_LENGTH = SubtaskItem.MAX_TITLE_LENGTH
+    const val MIN_RANDOM_DAILY_COUNT = 1
+    const val MAX_RANDOM_DAILY_COUNT = 6
 
     fun reorderSubtask(
       subtasks: List<SubtaskItem>,
@@ -166,23 +172,28 @@ data class DashboardMetrics(
   val todayTotal: Int = 0,
   val todayCompleted: Int = 0,
   val activeTotal: Int = 0,
+  val activeTodayCount: Int = 0,
+  val upcomingCount: Int = 0,
   val completedTotal: Int = 0,
   val overdueCount: Int = 0,
   val highPriorityActive: Int = 0,
   val mediumPriorityActive: Int = 0,
   val lowPriorityActive: Int = 0,
+  val highPriorityToday: Int = 0,
+  val mediumPriorityToday: Int = 0,
+  val lowPriorityToday: Int = 0,
   val weeklySeries: List<DailyCompletionPoint> = emptyList(),
   val focusTasks: List<TaskItem> = emptyList(),
 ) {
   val todayProgress: Float
     get() = if (todayTotal == 0) {
-      if (completedTotal > 0 && activeTotal == 0) 1f else 0f
+      if (completedTotal > 0 && activeTodayCount == 0 && overdueCount == 0) 1f else 0f
     } else {
       (todayCompleted.toFloat() / todayTotal.toFloat()).coerceIn(0f, 1f)
     }
 
   val todayPercentage: Int
-    get() = (todayProgress * 100).toInt()
+    get() = kotlin.math.round(todayProgress * 100f).toInt().coerceIn(0, 100)
 }
 
 @Immutable

@@ -120,6 +120,10 @@ class TaskRepository(
     dailyReminderEnabled: Boolean = false,
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
+    dailyReminderRandomEnabled: Boolean = false,
+    dailyReminderRandomCount: Int = 2,
+    dailyReminderRandomStartHour: Int = 9,
+    dailyReminderRandomEndHour: Int = 21,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
   ): Result<String> {
@@ -134,6 +138,12 @@ class TaskRepository(
       val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
+      val safeRandomCount = dailyReminderRandomCount.coerceIn(
+        TaskItem.MIN_RANDOM_DAILY_COUNT,
+        TaskItem.MAX_RANDOM_DAILY_COUNT,
+      )
+      val safeRandomStartHour = dailyReminderRandomStartHour.coerceIn(0, 23)
+      val safeRandomEndHour = dailyReminderRandomEndHour.coerceIn(safeRandomStartHour, 23)
       val serializedSubtasks = serializeSubtasks(subtasks)
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
@@ -163,6 +173,10 @@ class TaskRepository(
         "dailyReminderEnabled" to dailyReminderEnabled,
         "dailyReminderHour" to safeDailyHour,
         "dailyReminderMinute" to safeDailyMinute,
+        "dailyReminderRandomEnabled" to dailyReminderRandomEnabled,
+        "dailyReminderRandomCount" to safeRandomCount,
+        "dailyReminderRandomStartHour" to safeRandomStartHour,
+        "dailyReminderRandomEndHour" to safeRandomEndHour,
         "completed" to false,
         "subtasks" to serializedSubtasks,
         "createdAt" to FieldValue.serverTimestamp(),
@@ -197,6 +211,10 @@ class TaskRepository(
     dailyReminderEnabled: Boolean = false,
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
+    dailyReminderRandomEnabled: Boolean = false,
+    dailyReminderRandomCount: Int = 2,
+    dailyReminderRandomStartHour: Int = 9,
+    dailyReminderRandomEndHour: Int = 21,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem> = emptyList(),
@@ -214,6 +232,12 @@ class TaskRepository(
       val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
+      val safeRandomCount = dailyReminderRandomCount.coerceIn(
+        TaskItem.MIN_RANDOM_DAILY_COUNT,
+        TaskItem.MAX_RANDOM_DAILY_COUNT,
+      )
+      val safeRandomStartHour = dailyReminderRandomStartHour.coerceIn(0, 23)
+      val safeRandomEndHour = dailyReminderRandomEndHour.coerceIn(safeRandomStartHour, 23)
       val serializedSubtasks = serializeSubtasks(subtasks)
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
@@ -248,6 +272,10 @@ class TaskRepository(
         "dailyReminderEnabled" to dailyReminderEnabled,
         "dailyReminderHour" to safeDailyHour,
         "dailyReminderMinute" to safeDailyMinute,
+        "dailyReminderRandomEnabled" to dailyReminderRandomEnabled,
+        "dailyReminderRandomCount" to safeRandomCount,
+        "dailyReminderRandomStartHour" to safeRandomStartHour,
+        "dailyReminderRandomEndHour" to safeRandomEndHour,
         "completed" to completed,
         "completedAtMillis" to nextCompletedAt,
         "subtasks" to serializedSubtasks,
@@ -375,6 +403,10 @@ class TaskRepository(
         dailyReminderEnabled = task.dailyReminderEnabled,
         dailyReminderHour = task.dailyReminderHour,
         dailyReminderMinute = task.dailyReminderMinute,
+        dailyReminderRandomEnabled = task.dailyReminderRandomEnabled,
+        dailyReminderRandomCount = task.dailyReminderRandomCount,
+        dailyReminderRandomStartHour = task.dailyReminderRandomStartHour,
+        dailyReminderRandomEndHour = task.dailyReminderRandomEndHour,
         completed = task.completed,
         existingCompletedAtMillis = task.completedAtMillis?.takeIf { it >= 0L },
         subtasks = task.subtasks,
@@ -401,6 +433,12 @@ class TaskRepository(
       } else {
         null
       }
+      val safeRandomCount = task.dailyReminderRandomCount.coerceIn(
+        TaskItem.MIN_RANDOM_DAILY_COUNT,
+        TaskItem.MAX_RANDOM_DAILY_COUNT,
+      )
+      val safeRandomStartHour = task.dailyReminderRandomStartHour.coerceIn(0, 23)
+      val safeRandomEndHour = task.dailyReminderRandomEndHour.coerceIn(safeRandomStartHour, 23)
 
       val docRef = db.collection("users").document(userId).collection("tasks").document(safeId)
       docPath = docRef.path
@@ -416,6 +454,10 @@ class TaskRepository(
         "dailyReminderEnabled" to task.dailyReminderEnabled,
         "dailyReminderHour" to task.dailyReminderHour.coerceIn(0, 23),
         "dailyReminderMinute" to task.dailyReminderMinute.coerceIn(0, 59),
+        "dailyReminderRandomEnabled" to task.dailyReminderRandomEnabled,
+        "dailyReminderRandomCount" to safeRandomCount,
+        "dailyReminderRandomStartHour" to safeRandomStartHour,
+        "dailyReminderRandomEndHour" to safeRandomEndHour,
         "completed" to task.completed,
         "completedAtMillis" to safeCompletedAt,
         "subtasks" to serializeSubtasks(task.subtasks),

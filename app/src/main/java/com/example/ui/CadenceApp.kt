@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -35,6 +37,10 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -70,6 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -85,6 +92,7 @@ import com.example.data.firebase.FirestoreProvider
 import com.example.data.model.AimItem
 import com.example.data.model.AppDestination
 import com.example.data.model.JournalEntryItem
+import com.example.data.model.LedgerEntryItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.ThemeMode
@@ -97,13 +105,17 @@ import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.AimRepository
 import com.example.data.repository.FirestoreAimDataSource
 import com.example.data.repository.FirestoreJournalDataSource
+import com.example.data.repository.FirestoreLedgerDataSource
 import com.example.data.repository.FirestoreTaskDataSource
 import com.example.data.repository.FirestoreTimeBlockDataSource
 import com.example.data.repository.GuestAimLocalDataSource
 import com.example.data.repository.GuestJournalLocalDataSource
+import com.example.data.repository.GuestLedgerLocalDataSource
 import com.example.data.repository.GuestTaskLocalDataSource
 import com.example.data.repository.GuestTimeBlockLocalDataSource
 import com.example.data.repository.JournalRepository
+import com.example.data.repository.LedgerEntryDraft
+import com.example.data.repository.LedgerRepository
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TimeBlockRepository
 import com.example.notifications.NotificationHelper
@@ -111,6 +123,8 @@ import com.example.notifications.ReminderScheduler
 import com.example.sync.DesktopSyncCoordinator
 import com.example.sync.DesktopSyncUiState
 import com.example.sync.SyncTombstoneStore
+import com.example.ui.screens.ActiveOverdueSheet
+import com.example.ui.screens.ActiveOverdueSheetTab
 import com.example.ui.screens.AimEditorSheet
 import com.example.ui.screens.AimsScreen
 import com.example.ui.screens.AuthScreen
@@ -119,6 +133,7 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DesktopSyncSheet
 import com.example.ui.screens.JournalEditorSheet
 import com.example.ui.screens.JournalScreen
+import com.example.ui.screens.LedgerEntrySheet
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TaskEditorSheet
 import com.example.ui.screens.TasksScreen
@@ -130,6 +145,8 @@ import com.example.viewmodel.AimEvent
 import com.example.viewmodel.AimViewModel
 import com.example.viewmodel.JournalEvent
 import com.example.viewmodel.JournalViewModel
+import com.example.viewmodel.LedgerEvent
+import com.example.viewmodel.LedgerViewModel
 import com.example.viewmodel.PlannerEvent
 import com.example.viewmodel.PreferencesViewModel
 import com.example.viewmodel.ReminderSyncBridge
@@ -246,6 +263,10 @@ fun CadenceApp(
           dailyReminderEnabled = task.dailyReminderEnabled,
           dailyReminderHour = task.dailyReminderHour,
           dailyReminderMinute = task.dailyReminderMinute,
+          dailyReminderRandomEnabled = task.dailyReminderRandomEnabled,
+          dailyReminderRandomCount = task.dailyReminderRandomCount,
+          dailyReminderRandomStartHour = task.dailyReminderRandomStartHour,
+          dailyReminderRandomEndHour = task.dailyReminderRandomEndHour,
           subtasks = task.subtasks,
           aimId = remappedAimId,
         )
@@ -321,6 +342,42 @@ fun CadenceApp(
       }
       if (migratedAllEntries) {
         guestJournalStore.clearAllEntries()
+      }
+    }
+
+    val guestLedgerStore = GuestLedgerLocalDataSource(appContext)
+    val guestLedgerEntries = guestLedgerStore.getAllEntries()
+    if (guestLedgerEntries.isNotEmpty()) {
+      val ledgerRepo = LedgerRepository(db)
+      var migratedAllLedger = true
+      guestLedgerEntries.forEach { entry ->
+        val draft = LedgerEntryDraft(
+          type = entry.entryType,
+          itemKind = entry.kind,
+          title = entry.title,
+          counterparty = entry.counterparty,
+          notes = entry.notes,
+          principalAmount = entry.principalAmount,
+          currencySymbol = entry.currencySymbol,
+          startDateKey = entry.startDateKey,
+          dueDateKey = entry.dueDateKey,
+          dueTimeMinutes = entry.dueTimeMinutes,
+          returnedDateKey = entry.returnedDateKey,
+          status = entry.entryStatus,
+          paymentCycle = entry.cycle,
+          interestEnabled = entry.interestEnabled,
+          interestType = entry.interestCalcType,
+          interestRatePercent = entry.interestRatePercent,
+          interestRatePeriod = entry.ratePeriod,
+          compoundFrequency = entry.compoundPeriod,
+          reminderEnabled = entry.reminderEnabled,
+        )
+        ledgerRepo.createEntry(uid, draft).onFailure {
+          migratedAllLedger = false
+        }
+      }
+      if (migratedAllLedger) {
+        guestLedgerStore.clearAllEntries()
       }
     }
   }
@@ -479,6 +536,16 @@ private fun AuthenticatedCadenceShell(
       GuestAimLocalDataSource(appContext)
     }
   }
+  val ledgerDataSource = remember(appContext, sessionKey, user?.uid) {
+    if (user != null) {
+      FirestoreLedgerDataSource(
+        userId = user.uid,
+        repository = LedgerRepository(FirestoreProvider.getInstance(appContext)),
+      )
+    } else {
+      GuestLedgerLocalDataSource(appContext)
+    }
+  }
 
   val plannerViewModel: TaskPlannerViewModel = viewModel(
     key = sessionKey,
@@ -538,6 +605,20 @@ private fun AuthenticatedCadenceShell(
     },
   )
 
+  val ledgerViewModel: LedgerViewModel = viewModel(
+    key = "${sessionKey}_ledger",
+    factory = viewModelFactory {
+      initializer {
+        LedgerViewModel(
+          dataSource = ledgerDataSource,
+          isGuest = isGuest,
+          isOnlineFlow = plannerViewModel.isOnline,
+          tombstoneStore = tombstoneStore,
+        )
+      }
+    },
+  )
+
   val desktopSyncCoordinator = remember(
     appContext,
     sessionKey,
@@ -546,10 +627,12 @@ private fun AuthenticatedCadenceShell(
     timeBlockDataSource,
     journalDataSource,
     aimDataSource,
+    ledgerDataSource,
     plannerViewModel,
     timeBlockViewModel,
     journalViewModel,
     aimViewModel,
+    ledgerViewModel,
   ) {
     DesktopSyncCoordinator(
       appContext = appContext,
@@ -559,10 +642,12 @@ private fun AuthenticatedCadenceShell(
       timeBlockDataSource = timeBlockDataSource,
       journalDataSource = journalDataSource,
       aimDataSource = aimDataSource,
+      ledgerDataSource = ledgerDataSource,
       tasksFlow = plannerViewModel.allTasksList,
       blocksFlow = timeBlockViewModel.allBlocksList,
       journalFlow = journalViewModel.allEntriesList,
       aimsFlow = aimViewModel.allAimsList,
+      ledgerFlow = ledgerViewModel.allEntriesList,
     )
   }
 
@@ -593,6 +678,13 @@ private fun AuthenticatedCadenceShell(
 
   var showAimEditorSheet by remember { mutableStateOf(false) }
   var editingAim by remember { mutableStateOf<AimItem?>(null) }
+
+  var showLedgerEditorSheet by remember { mutableStateOf(false) }
+  var editingLedgerEntry by remember { mutableStateOf<LedgerEntryItem?>(null) }
+  var journalIsLedgerTab by remember { mutableStateOf(false) }
+  var journalInitialLedgerTab by remember { mutableStateOf(false) }
+  var externalOpenLedgerEntryId by remember { mutableStateOf<String?>(null) }
+  var activeOverdueSheetTab by remember { mutableStateOf<ActiveOverdueSheetTab?>(null) }
 
   var hasNotificationPermission by remember {
     mutableStateOf(NotificationHelper.hasNotificationPermission(context))
@@ -761,6 +853,29 @@ private fun AuthenticatedCadenceShell(
     }
   }
 
+  LaunchedEffect(ledgerViewModel) {
+    ledgerViewModel.events.collect { event ->
+      when (event) {
+        is LedgerEvent.ShowMessage -> {
+          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Short)
+        }
+        is LedgerEvent.ShowError -> {
+          snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Long)
+        }
+        is LedgerEvent.EntryDeleted -> {
+          val result = snackbarHostState.showSnackbar(
+            message = "Deleted \"${event.entry.title}\"",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Long,
+          )
+          if (result == SnackbarResult.ActionPerformed) {
+            ledgerViewModel.restoreDeletedEntry(event.entry)
+          }
+        }
+      }
+    }
+  }
+
   if (currentDestination != AppDestination.DASHBOARD) {
     BackHandler { currentDestination = AppDestination.DASHBOARD }
   }
@@ -799,6 +914,43 @@ private fun AuthenticatedCadenceShell(
     { aim: AimItem ->
       editingAim = aim
       showAimEditorSheet = true
+    }
+  }
+
+  val openNewLedgerEditor = remember {
+    {
+      editingLedgerEntry = null
+      showLedgerEditorSheet = true
+    }
+  }
+
+  val openEditLedgerEditor = remember {
+    { entry: LedgerEntryItem ->
+      editingLedgerEntry = entry
+      showLedgerEditorSheet = true
+    }
+  }
+
+  val moveOverdueTaskToActive = remember(plannerViewModel) {
+    { task: TaskItem, newDueAtMillis: Long ->
+      plannerViewModel.saveTask(
+        editingTask = task,
+        title = task.title,
+        notes = task.notes,
+        priority = task.priorityTier,
+        category = task.category,
+        dueAtMillis = newDueAtMillis,
+        reminderEnabled = true,
+        dailyReminderEnabled = task.dailyReminderEnabled,
+        dailyReminderHour = task.dailyReminderHour,
+        dailyReminderMinute = task.dailyReminderMinute,
+        dailyReminderRandomEnabled = task.dailyReminderRandomEnabled,
+        dailyReminderRandomCount = task.dailyReminderRandomCount,
+        dailyReminderRandomStartHour = task.dailyReminderRandomStartHour,
+        dailyReminderRandomEndHour = task.dailyReminderRandomEndHour,
+        subtasks = task.subtasks,
+        aimId = task.aimId,
+      )
     }
   }
 
@@ -882,6 +1034,7 @@ private fun AuthenticatedCadenceShell(
       timeBlockViewModel = timeBlockViewModel,
       journalViewModel = journalViewModel,
       aimViewModel = aimViewModel,
+      ledgerViewModel = ledgerViewModel,
       preferencesViewModel = preferencesViewModel,
       onNavigateToDestination = { currentDestination = it },
       onCycleTheme = onCycleTheme,
@@ -910,6 +1063,21 @@ private fun AuthenticatedCadenceShell(
       onEditJournalEntry = openEditJournalEditor,
       onNewAimClick = openNewAimEditor,
       onEditAim = openEditAimEditor,
+      onOpenActiveSheet = { activeOverdueSheetTab = ActiveOverdueSheetTab.ACTIVE },
+      onOpenOverdueSheet = { activeOverdueSheetTab = ActiveOverdueSheetTab.OVERDUE },
+      onMoveTaskToActive = moveOverdueTaskToActive,
+      journalInitialLedgerTab = journalInitialLedgerTab,
+      onConsumeJournalInitialLedgerTab = { journalInitialLedgerTab = false },
+      onJournalSubTabChange = { journalIsLedgerTab = it },
+      externalOpenLedgerEntryId = externalOpenLedgerEntryId,
+      onConsumeExternalOpenLedgerEntry = { externalOpenLedgerEntryId = null },
+      onOpenLedgerEntryFromCalendar = { entryId ->
+        journalInitialLedgerTab = true
+        externalOpenLedgerEntryId = entryId
+        currentDestination = AppDestination.JOURNAL
+      },
+      onNewLedgerEntry = openNewLedgerEditor,
+      onEditLedgerEntry = openEditLedgerEditor,
       onShowMessage = { msg ->
         snackbarScope.launch {
           snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
@@ -943,7 +1111,9 @@ private fun AuthenticatedCadenceShell(
                       tbPrefs.slotMinutes,
                     )
                   }
-                  AppDestination.JOURNAL -> openNewJournalEditor(null, null)
+                  AppDestination.JOURNAL -> {
+                    if (journalIsLedgerTab) openNewLedgerEditor() else openNewJournalEditor(null, null)
+                  }
                   AppDestination.AIMS -> openNewAimEditor()
                   else -> openNewTaskEditor(null)
                 }
@@ -956,7 +1126,7 @@ private fun AuthenticatedCadenceShell(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = when (currentDestination) {
                   AppDestination.TIME_BLOCKS -> "New block"
-                  AppDestination.JOURNAL -> stringResource(R.string.action_new_journal)
+                  AppDestination.JOURNAL -> if (journalIsLedgerTab) "Add ledger entry" else stringResource(R.string.action_new_journal)
                   AppDestination.AIMS -> stringResource(R.string.action_new_aim)
                   else -> stringResource(R.string.action_new_task)
                 },
@@ -1015,15 +1185,34 @@ private fun AuthenticatedCadenceShell(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
+          var showMoreMenu by remember { mutableStateOf(false) }
+          val primaryDestinations = remember {
+            listOf(
+              AppDestination.DASHBOARD,
+              AppDestination.TASKS,
+              AppDestination.CALENDAR,
+              AppDestination.TIME_BLOCKS,
+            )
+          }
+          val overflowDestinations = remember {
+            listOf(
+              AppDestination.AIMS,
+              AppDestination.JOURNAL,
+              AppDestination.SETTINGS,
+            )
+          }
+          val isOverflowSelected = currentDestination in overflowDestinations
+
           NavigationBar(
             containerColor = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
           ) {
-            AppDestination.entries.forEach { destination ->
+            primaryDestinations.forEach { destination ->
               val selected = currentDestination == destination
               NavigationBarItem(
                 selected = selected,
                 onClick = {
+                  showMoreMenu = false
                   if (currentDestination != destination) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     currentDestination = destination
@@ -1049,6 +1238,90 @@ private fun AuthenticatedCadenceShell(
                 modifier = Modifier.testTag("nav_bar_${destination.name.lowercase()}"),
               )
             }
+
+            Box(modifier = Modifier.weight(1f)) {
+              Row(modifier = Modifier.fillMaxWidth()) {
+                NavigationBarItem(
+                  selected = isOverflowSelected || showMoreMenu,
+                  onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showMoreMenu = !showMoreMenu
+                  },
+                  icon = {
+                    Icon(
+                      imageVector = Icons.Rounded.MoreVert,
+                      contentDescription = stringResource(R.string.nav_more),
+                    )
+                  },
+                  label = {
+                    Text(
+                      text = stringResource(R.string.nav_more),
+                      style = MaterialTheme.typography.labelSmall,
+                      maxLines = 1,
+                      softWrap = false,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  },
+                  colors = NavigationBarItemDefaults.colors(
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                  ),
+                  modifier = Modifier.testTag("nav_bar_more"),
+                )
+              }
+
+              DropdownMenu(
+                expanded = showMoreMenu,
+                onDismissRequest = { showMoreMenu = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.testTag("nav_bar_more_menu"),
+              ) {
+                overflowDestinations.forEach { destination ->
+                  val itemSelected = currentDestination == destination
+                  DropdownMenuItem(
+                    text = {
+                      Text(
+                        text = destination.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (itemSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (itemSelected) {
+                          MaterialTheme.colorScheme.primary
+                        } else {
+                          MaterialTheme.colorScheme.onSurface
+                        },
+                      )
+                    },
+                    leadingIcon = {
+                      DestinationIcon(destination = destination, selected = itemSelected)
+                    },
+                    trailingIcon = if (itemSelected) {
+                      {
+                        Icon(
+                          imageVector = Icons.Rounded.Check,
+                          contentDescription = null,
+                          tint = MaterialTheme.colorScheme.primary,
+                        )
+                      }
+                    } else {
+                      null
+                    },
+                    onClick = {
+                      showMoreMenu = false
+                      if (currentDestination != destination) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentDestination = destination
+                      }
+                    },
+                    modifier = Modifier
+                      .heightIn(min = 48.dp)
+                      .testTag("nav_bar_${destination.name.lowercase()}"),
+                  )
+                }
+              }
+            }
           }
         },
         floatingActionButton = {
@@ -1070,14 +1343,16 @@ private fun AuthenticatedCadenceShell(
               )
             }
             AppDestination.JOURNAL -> {
-              ExtendedFloatingActionButton(
-                onClick = { openNewJournalEditor(null, null) },
-                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.action_new_journal)) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("new_journal_fab"),
-              )
+              if (!journalIsLedgerTab) {
+                ExtendedFloatingActionButton(
+                  onClick = { openNewJournalEditor(null, null) },
+                  icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                  text = { Text(stringResource(R.string.action_new_journal)) },
+                  containerColor = MaterialTheme.colorScheme.primary,
+                  contentColor = MaterialTheme.colorScheme.onPrimary,
+                  modifier = Modifier.testTag("new_journal_fab"),
+                )
+              }
             }
             AppDestination.AIMS -> {
               ExtendedFloatingActionButton(
@@ -1137,7 +1412,7 @@ private fun AuthenticatedCadenceShell(
         editorInitialDueAtMillis = null
         editorInitialAimId = null
       },
-      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, subtasks, aimId, scheduleInSeparateBlock ->
+      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, randomDailyEnabled, randomDailyCount, randomStartHour, randomEndHour, subtasks, aimId, scheduleInSeparateBlock ->
         val wasNew = editingTask == null
         plannerViewModel.saveTask(
           editingTask = editingTask,
@@ -1150,6 +1425,10 @@ private fun AuthenticatedCadenceShell(
           dailyReminderEnabled = dailyEnabled,
           dailyReminderHour = dailyHour,
           dailyReminderMinute = dailyMinute,
+          dailyReminderRandomEnabled = randomDailyEnabled,
+          dailyReminderRandomCount = randomDailyCount,
+          dailyReminderRandomStartHour = randomStartHour,
+          dailyReminderRandomEndHour = randomEndHour,
           subtasks = subtasks,
           aimId = aimId,
           onTaskCreated = if (wasNew && scheduleInSeparateBlock) {
@@ -1326,6 +1605,40 @@ private fun AuthenticatedCadenceShell(
       onDelete = aimViewModel::deleteAim,
     )
   }
+
+  if (showLedgerEditorSheet) {
+    val prefs by preferencesViewModel.preferences.collectAsStateWithLifecycle()
+    LedgerEntrySheet(
+      editingEntry = editingLedgerEntry,
+      defaultCurrencySymbol = prefs.defaultCurrencySymbol,
+      onDismiss = {
+        showLedgerEditorSheet = false
+        editingLedgerEntry = null
+      },
+      onSave = { draft ->
+        ledgerViewModel.saveEntry(editingLedgerEntry, draft)
+        showLedgerEditorSheet = false
+        editingLedgerEntry = null
+      },
+    )
+  }
+
+  activeOverdueSheetTab?.let { initialTab ->
+    val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
+    ActiveOverdueSheet(
+      initialTab = initialTab,
+      allTasks = allTasks,
+      onDismiss = { activeOverdueSheetTab = null },
+      onToggleComplete = plannerViewModel::toggleTaskCompleted,
+      onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
+      onEditTask = { task ->
+        activeOverdueSheetTab = null
+        openEditTaskEditor(task)
+      },
+      onDeleteTask = plannerViewModel::deleteTask,
+      onMoveToActive = moveOverdueTaskToActive,
+    )
+  }
 }
 
 @Composable
@@ -1352,6 +1665,7 @@ private fun DestinationContent(
   timeBlockViewModel: TimeBlockViewModel,
   journalViewModel: JournalViewModel,
   aimViewModel: AimViewModel,
+  ledgerViewModel: LedgerViewModel,
   preferencesViewModel: PreferencesViewModel,
   onNavigateToDestination: (AppDestination) -> Unit,
   onCycleTheme: () -> Unit,
@@ -1373,6 +1687,17 @@ private fun DestinationContent(
   onEditJournalEntry: (JournalEntryItem) -> Unit,
   onNewAimClick: () -> Unit,
   onEditAim: (AimItem) -> Unit,
+  onOpenActiveSheet: () -> Unit,
+  onOpenOverdueSheet: () -> Unit,
+  onMoveTaskToActive: (TaskItem, Long) -> Unit,
+  journalInitialLedgerTab: Boolean,
+  onConsumeJournalInitialLedgerTab: () -> Unit,
+  onJournalSubTabChange: (Boolean) -> Unit,
+  externalOpenLedgerEntryId: String?,
+  onConsumeExternalOpenLedgerEntry: () -> Unit,
+  onOpenLedgerEntryFromCalendar: (String) -> Unit,
+  onNewLedgerEntry: () -> Unit,
+  onEditLedgerEntry: (LedgerEntryItem) -> Unit,
   onShowMessage: (String) -> Unit,
 ) {
   val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
@@ -1438,6 +1763,8 @@ private fun DestinationContent(
             onNewJournalEntry(null, null)
           },
           onNavigateToTimeBlocks = { onNavigateToDestination(AppDestination.TIME_BLOCKS) },
+          onOpenActiveSheet = onOpenActiveSheet,
+          onOpenOverdueSheet = onOpenOverdueSheet,
           onNewTaskClick = { onNewTaskAt(null) },
         )
       }
@@ -1552,6 +1879,7 @@ private fun DestinationContent(
           onUpdateSubtaskReminder = plannerViewModel::updateSubtaskReminder,
           onRequestNotificationPermission = onRequestNotificationPermission,
           onAddToTimeBlock = onAddToTimeBlock,
+          onMoveToActive = onMoveTaskToActive,
           onDeleteTask = plannerViewModel::deleteTask,
           onNewTaskClick = { onNewTaskAt(null) },
         )
@@ -1564,12 +1892,17 @@ private fun DestinationContent(
         val unscheduledActiveTasks by plannerViewModel.unscheduledActiveTasks.collectAsStateWithLifecycle()
         val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
         val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        val ledgerEntries by ledgerViewModel.allEntriesList.collectAsStateWithLifecycle()
+        val preferences by preferencesViewModel.preferences.collectAsStateWithLifecycle()
         CalendarScreen(
           tasksState = tasksState,
           todayKey = todayKey,
           tasksIndex = tasksIndex,
           unscheduledActiveTasks = unscheduledActiveTasks,
           aimsById = aimsById,
+          ledgerEntries = ledgerEntries,
+          defaultCurrencySymbol = preferences.defaultCurrencySymbol,
+          onOpenLedgerEntry = onOpenLedgerEntryFromCalendar,
           onRefreshToday = plannerViewModel::refreshCalendarTodayKey,
           isOnline = isOnline,
           hasPendingWrites = hasPendingWrites,
@@ -1631,6 +1964,12 @@ private fun DestinationContent(
         val searchQuery by journalViewModel.searchQuery.collectAsStateWithLifecycle()
         val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
         val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
+        val ledgerState by ledgerViewModel.ledgerUiState.collectAsStateWithLifecycle()
+        val filteredLedgerEntries by ledgerViewModel.filteredEntries.collectAsStateWithLifecycle()
+        val ledgerSummary by ledgerViewModel.summaryMetrics.collectAsStateWithLifecycle()
+        val ledgerFilterState by ledgerViewModel.filterState.collectAsStateWithLifecycle()
+        val activeLedgerCount by ledgerViewModel.activeEntryCount.collectAsStateWithLifecycle()
+        val preferences by preferencesViewModel.preferences.collectAsStateWithLifecycle()
         JournalScreen(
           entriesState = entriesState,
           filteredEntries = filteredEntries,
@@ -1652,6 +1991,27 @@ private fun DestinationContent(
           onEditEntry = onEditJournalEntry,
           onDeleteEntry = journalViewModel::deleteEntry,
           onNewEntry = onNewJournalEntry,
+          ledgerState = ledgerState,
+          filteredLedgerEntries = filteredLedgerEntries,
+          ledgerSummary = ledgerSummary,
+          ledgerFilterState = ledgerFilterState,
+          activeLedgerCount = activeLedgerCount,
+          defaultCurrencySymbol = preferences.defaultCurrencySymbol,
+          initialLedgerTab = journalInitialLedgerTab,
+          onConsumeInitialLedgerTab = onConsumeJournalInitialLedgerTab,
+          onSubTabChange = onJournalSubTabChange,
+          externalOpenLedgerEntryId = externalOpenLedgerEntryId,
+          onConsumeExternalOpenLedgerEntry = onConsumeExternalOpenLedgerEntry,
+          onLedgerToggleTypeFilter = ledgerViewModel::toggleTypeFilter,
+          onLedgerToggleStatusFilter = ledgerViewModel::toggleStatusFilter,
+          onLedgerToggleKindFilter = ledgerViewModel::toggleKindFilter,
+          onLedgerSearchQueryChange = ledgerViewModel::setSearchQuery,
+          onLedgerClearFilters = ledgerViewModel::clearFilters,
+          onNewLedgerEntry = onNewLedgerEntry,
+          onEditLedgerEntry = onEditLedgerEntry,
+          onMarkLedgerReturned = ledgerViewModel::markReturned,
+          onReopenLedgerEntry = ledgerViewModel::reopenEntry,
+          onDeleteLedgerEntry = ledgerViewModel::deleteEntry,
         )
       }
 
@@ -1686,6 +2046,7 @@ private fun DestinationContent(
           onOpenTimeBlockSettings = onOpenBlockSettings,
           desktopSyncState = desktopSyncState,
           onOpenDesktopSync = onOpenDesktopSync,
+          onDefaultCurrencySymbolChange = preferencesViewModel::setDefaultCurrencySymbol,
         )
       }
     }

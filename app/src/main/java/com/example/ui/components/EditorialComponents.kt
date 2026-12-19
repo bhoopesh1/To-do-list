@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SettingsBrightness
+import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
@@ -532,7 +533,7 @@ fun EditorialTaskCard(
                 )
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(
-                  text = if (task.dailyReminderEnabled) "Deadline: $dueLabel" else dueLabel,
+                  text = if (task.dailyReminderEnabled || task.dailyReminderRandomEnabled) "Deadline: $dueLabel" else dueLabel,
                   style = MaterialTheme.typography.labelSmall,
                   color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                   maxLines = 1,
@@ -633,6 +634,30 @@ fun EditorialTaskCard(
                   text = dailyTimeLabel,
                   style = MaterialTheme.typography.labelSmall,
                   color = dailyContentColor,
+                  maxLines = 1,
+                )
+              }
+            }
+
+            if (task.dailyReminderRandomEnabled) {
+              val randomContentColor = MaterialTheme.colorScheme.onSecondaryContainer
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .background(MaterialTheme.colorScheme.secondaryContainer, BADGE_SHAPE)
+                  .padding(horizontal = 7.dp, vertical = 2.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Shuffle,
+                  contentDescription = null,
+                  tint = randomContentColor,
+                  modifier = Modifier.size(11.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                  text = "Random ${task.dailyReminderRandomCount}×/day",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = randomContentColor,
                   maxLines = 1,
                 )
               }

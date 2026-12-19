@@ -31,6 +31,10 @@ interface TaskDataSource {
     dailyReminderEnabled: Boolean = false,
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
+    dailyReminderRandomEnabled: Boolean = false,
+    dailyReminderRandomCount: Int = 2,
+    dailyReminderRandomStartHour: Int = 9,
+    dailyReminderRandomEndHour: Int = 21,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
   ): Result<String>
@@ -46,6 +50,10 @@ interface TaskDataSource {
     dailyReminderEnabled: Boolean = false,
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
+    dailyReminderRandomEnabled: Boolean = false,
+    dailyReminderRandomCount: Int = 2,
+    dailyReminderRandomStartHour: Int = 9,
+    dailyReminderRandomEndHour: Int = 21,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem> = emptyList(),
@@ -77,6 +85,10 @@ class FirestoreTaskDataSource(
     dailyReminderEnabled: Boolean,
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
+    dailyReminderRandomEnabled: Boolean,
+    dailyReminderRandomCount: Int,
+    dailyReminderRandomStartHour: Int,
+    dailyReminderRandomEndHour: Int,
     subtasks: List<SubtaskItem>,
     aimId: String?,
   ): Result<String> = repository.createTask(
@@ -90,6 +102,10 @@ class FirestoreTaskDataSource(
     dailyReminderEnabled = dailyReminderEnabled,
     dailyReminderHour = dailyReminderHour,
     dailyReminderMinute = dailyReminderMinute,
+    dailyReminderRandomEnabled = dailyReminderRandomEnabled,
+    dailyReminderRandomCount = dailyReminderRandomCount,
+    dailyReminderRandomStartHour = dailyReminderRandomStartHour,
+    dailyReminderRandomEndHour = dailyReminderRandomEndHour,
     subtasks = subtasks,
     aimId = aimId,
   )
@@ -105,6 +121,10 @@ class FirestoreTaskDataSource(
     dailyReminderEnabled: Boolean,
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
+    dailyReminderRandomEnabled: Boolean,
+    dailyReminderRandomCount: Int,
+    dailyReminderRandomStartHour: Int,
+    dailyReminderRandomEndHour: Int,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem>,
@@ -121,6 +141,10 @@ class FirestoreTaskDataSource(
     dailyReminderEnabled = dailyReminderEnabled,
     dailyReminderHour = dailyReminderHour,
     dailyReminderMinute = dailyReminderMinute,
+    dailyReminderRandomEnabled = dailyReminderRandomEnabled,
+    dailyReminderRandomCount = dailyReminderRandomCount,
+    dailyReminderRandomStartHour = dailyReminderRandomStartHour,
+    dailyReminderRandomEndHour = dailyReminderRandomEndHour,
     completed = completed,
     existingCompletedAtMillis = existingCompletedAtMillis,
     subtasks = subtasks,
@@ -226,6 +250,12 @@ private class SharedGuestTaskStore(private val storageFile: File) {
           } else {
             emptyList()
           }
+          val randomStartHr = obj.optInt("dailyReminderRandomStartHour", 9).coerceIn(0, 23)
+          val randomEndHr = obj.optInt("dailyReminderRandomEndHour", 21).coerceIn(randomStartHr, 23)
+          val randomCount = obj.optInt("dailyReminderRandomCount", 2).coerceIn(
+            TaskItem.MIN_RANDOM_DAILY_COUNT,
+            TaskItem.MAX_RANDOM_DAILY_COUNT,
+          )
           add(
             TaskItem(
               id = obj.optString("id"),
@@ -244,6 +274,10 @@ private class SharedGuestTaskStore(private val storageFile: File) {
               dailyReminderEnabled = obj.optBoolean("dailyReminderEnabled", false),
               dailyReminderHour = obj.optInt("dailyReminderHour", 9).coerceIn(0, 23),
               dailyReminderMinute = obj.optInt("dailyReminderMinute", 0).coerceIn(0, 59),
+              dailyReminderRandomEnabled = obj.optBoolean("dailyReminderRandomEnabled", false),
+              dailyReminderRandomCount = randomCount,
+              dailyReminderRandomStartHour = randomStartHr,
+              dailyReminderRandomEndHour = randomEndHr,
               completed = obj.optBoolean("completed", false),
               completedAtMillis = if (obj.has("completedAtMillis") && !obj.isNull("completedAtMillis")) {
                 obj.optLong("completedAtMillis")
@@ -276,6 +310,10 @@ private class SharedGuestTaskStore(private val storageFile: File) {
         put("dailyReminderEnabled", task.dailyReminderEnabled)
         put("dailyReminderHour", task.dailyReminderHour)
         put("dailyReminderMinute", task.dailyReminderMinute)
+        put("dailyReminderRandomEnabled", task.dailyReminderRandomEnabled)
+        put("dailyReminderRandomCount", task.dailyReminderRandomCount)
+        put("dailyReminderRandomStartHour", task.dailyReminderRandomStartHour)
+        put("dailyReminderRandomEndHour", task.dailyReminderRandomEndHour)
         put("completed", task.completed)
         if (task.completedAtMillis != null) put("completedAtMillis", task.completedAtMillis)
         if (task.subtasks.isNotEmpty()) {
@@ -360,6 +398,10 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     dailyReminderEnabled: Boolean,
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
+    dailyReminderRandomEnabled: Boolean,
+    dailyReminderRandomCount: Int,
+    dailyReminderRandomStartHour: Int,
+    dailyReminderRandomEndHour: Int,
     subtasks: List<SubtaskItem>,
     aimId: String?,
   ): Result<String> = runCatching {
@@ -369,6 +411,12 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
     val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
     val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
+    val safeRandomCount = dailyReminderRandomCount.coerceIn(
+      TaskItem.MIN_RANDOM_DAILY_COUNT,
+      TaskItem.MAX_RANDOM_DAILY_COUNT,
+    )
+    val safeRandomStartHour = dailyReminderRandomStartHour.coerceIn(0, 23)
+    val safeRandomEndHour = dailyReminderRandomEndHour.coerceIn(safeRandomStartHour, 23)
     val cleanSubtasks = sanitizeSubtasks(subtasks)
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
       "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
@@ -395,6 +443,10 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
       dailyReminderEnabled = dailyReminderEnabled,
       dailyReminderHour = safeDailyHour,
       dailyReminderMinute = safeDailyMinute,
+      dailyReminderRandomEnabled = dailyReminderRandomEnabled,
+      dailyReminderRandomCount = safeRandomCount,
+      dailyReminderRandomStartHour = safeRandomStartHour,
+      dailyReminderRandomEndHour = safeRandomEndHour,
       completed = false,
       completedAtMillis = null,
       subtasks = cleanSubtasks,
@@ -417,6 +469,10 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     dailyReminderEnabled: Boolean,
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
+    dailyReminderRandomEnabled: Boolean,
+    dailyReminderRandomCount: Int,
+    dailyReminderRandomStartHour: Int,
+    dailyReminderRandomEndHour: Int,
     completed: Boolean,
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem>,
@@ -428,6 +484,12 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
     val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
     val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
+    val safeRandomCount = dailyReminderRandomCount.coerceIn(
+      TaskItem.MIN_RANDOM_DAILY_COUNT,
+      TaskItem.MAX_RANDOM_DAILY_COUNT,
+    )
+    val safeRandomStartHour = dailyReminderRandomStartHour.coerceIn(0, 23)
+    val safeRandomEndHour = dailyReminderRandomEndHour.coerceIn(safeRandomStartHour, 23)
     val cleanSubtasks = sanitizeSubtasks(subtasks)
     require(taskId.isNotBlank()) { "Task ID must not be blank." }
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
@@ -455,6 +517,10 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
             dailyReminderEnabled = dailyReminderEnabled,
             dailyReminderHour = safeDailyHour,
             dailyReminderMinute = safeDailyMinute,
+            dailyReminderRandomEnabled = dailyReminderRandomEnabled,
+            dailyReminderRandomCount = safeRandomCount,
+            dailyReminderRandomStartHour = safeRandomStartHour,
+            dailyReminderRandomEndHour = safeRandomEndHour,
             completed = completed,
             completedAtMillis = if (completed) existingCompletedAtMillis ?: System.currentTimeMillis() else null,
             subtasks = cleanSubtasks,
@@ -517,7 +583,9 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
 
     store.mutate { list ->
       val idx = list.indexOfFirst { it.id == cleanId }
-      val normalized = TaskItem(
+        val randomStartHr = task.dailyReminderRandomStartHour.coerceIn(0, 23)
+        val randomEndHr = task.dailyReminderRandomEndHour.coerceIn(randomStartHr, 23)
+        val normalized = TaskItem(
         id = cleanId,
         userId = SharedGuestTaskStore.GUEST_USER_ID,
         title = cleanTitle,
@@ -530,6 +598,13 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
         dailyReminderEnabled = task.dailyReminderEnabled,
         dailyReminderHour = task.dailyReminderHour.coerceIn(0, 23),
         dailyReminderMinute = task.dailyReminderMinute.coerceIn(0, 59),
+        dailyReminderRandomEnabled = task.dailyReminderRandomEnabled,
+        dailyReminderRandomCount = task.dailyReminderRandomCount.coerceIn(
+          TaskItem.MIN_RANDOM_DAILY_COUNT,
+          TaskItem.MAX_RANDOM_DAILY_COUNT,
+        ),
+        dailyReminderRandomStartHour = randomStartHr,
+        dailyReminderRandomEndHour = randomEndHr,
         completed = task.completed,
         completedAtMillis = if (task.completed) {
           task.completedAtMillis?.takeIf { it >= 0L } ?: System.currentTimeMillis()

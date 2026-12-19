@@ -50,6 +50,22 @@
           "type": "integer",
           "description": "Local minute of hour (0-59) for the recurring daily reminder."
         },
+        "dailyReminderRandomEnabled": {
+          "type": "boolean",
+          "description": "Whether this task sends multiple random daily reminders inside a chosen window until completed or its deadline passes."
+        },
+        "dailyReminderRandomCount": {
+          "type": "integer",
+          "description": "Number of random reminders per day (1-6) when random daily reminders are enabled."
+        },
+        "dailyReminderRandomStartHour": {
+          "type": "integer",
+          "description": "Local window start hour (0-23) for random daily reminders."
+        },
+        "dailyReminderRandomEndHour": {
+          "type": "integer",
+          "description": "Local window end hour (0-23, >= start hour) for random daily reminders."
+        },
         "completed": {
           "type": "boolean",
           "description": "Whether the task has been completed."
@@ -305,6 +321,58 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "A user-owned lending, borrowing, leasing, or renting ledger entry with optional interest schedule and payment cycle.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of the authenticated owner." },
+        "type": { "type": "string", "enum": ["LEND", "BORROW", "LEASE", "RENT"] },
+        "itemKind": { "type": "string", "enum": ["MONEY", "ITEM"] },
+        "title": { "type": "string", "description": "Entry title (1-140 characters)." },
+        "counterparty": { "type": "string", "description": "Person or organization name (0-100 characters)." },
+        "notes": { "type": "string", "description": "Additional details (0-1000 characters)." },
+        "principalAmount": { "type": "number", "description": "Principal amount or item value (0-1e12)." },
+        "currencySymbol": { "type": "string", "description": "Optional currency symbol override (0-8 characters)." },
+        "startDateKey": { "type": "string", "description": "Start date YYYY-MM-DD." },
+        "dueDateKey": { "type": "string", "description": "Due date YYYY-MM-DD." },
+        "dueTimeMinutes": { "type": "integer", "description": "Optional minute of day 0..1439." },
+        "dueAtMillis": { "type": "integer", "description": "Epoch milliseconds for due date/time." },
+        "returnedDateKey": { "type": "string", "description": "Optional returned date YYYY-MM-DD." },
+        "status": { "type": "string", "enum": ["ACTIVE", "RETURNED"] },
+        "paymentCycle": { "type": "string", "enum": ["ONE_TIME", "MONTHLY", "YEARLY"] },
+        "interestEnabled": { "type": "boolean" },
+        "interestType": { "type": "string", "enum": ["SIMPLE", "COMPOUND"] },
+        "interestRatePercent": { "type": "number", "description": "Rate percentage (0-1000)." },
+        "interestRatePeriod": { "type": "string", "enum": ["MONTHLY", "YEARLY"] },
+        "compoundFrequency": { "type": "string", "enum": ["MONTHLY", "YEARLY"] },
+        "reminderEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "type",
+        "itemKind",
+        "title",
+        "counterparty",
+        "notes",
+        "principalAmount",
+        "startDateKey",
+        "dueDateKey",
+        "dueAtMillis",
+        "status",
+        "paymentCycle",
+        "interestEnabled",
+        "interestType",
+        "interestRatePercent",
+        "interestRatePeriod",
+        "compoundFrequency",
+        "reminderEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -331,6 +399,12 @@
         "$ref": "#/entities/Aim"
       },
       "description": "User-scoped long-term aims subcollection isolated to the owning Google Sign-In UID."
+    },
+    "/users/{userId}/ledgerEntries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LedgerEntry"
+      },
+      "description": "User-scoped lending, borrowing, leasing, and renting ledger entries isolated to the owning Google Sign-In UID."
     }
   }
 }

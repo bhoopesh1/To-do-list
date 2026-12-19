@@ -116,6 +116,8 @@ fun DashboardScreen(
   onNavigateToJournal: () -> Unit = {},
   onNewJournalEntry: () -> Unit = {},
   onNavigateToTimeBlocks: () -> Unit = {},
+  onOpenActiveSheet: () -> Unit = {},
+  onOpenOverdueSheet: () -> Unit = {},
   onNewTaskClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -266,7 +268,7 @@ fun DashboardScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                 modifier = Modifier
                   .fillMaxWidth()
-                  .clickable(onClick = onNavigateToOverdue)
+                  .clickable(onClick = onOpenOverdueSheet)
                   .testTag("overdue_nudge_banner"),
               ) {
                 Row(
@@ -303,6 +305,8 @@ fun DashboardScreen(
               ) {
                 TodayProgressCard(
                   metrics = metrics,
+                  onActiveTodayClick = onOpenActiveSheet,
+                  onOverdueClick = onOpenOverdueSheet,
                   modifier = Modifier.weight(1f),
                 )
                 WeeklyMomentumCard(
@@ -313,7 +317,11 @@ fun DashboardScreen(
               }
             } else {
               Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                TodayProgressCard(metrics = metrics)
+                TodayProgressCard(
+                  metrics = metrics,
+                  onActiveTodayClick = onOpenActiveSheet,
+                  onOverdueClick = onOpenOverdueSheet,
+                )
                 WeeklyMomentumCard(
                   series = metrics.weeklySeries,
                   completedTotal = metrics.completedTotal,
@@ -326,7 +334,7 @@ fun DashboardScreen(
           item(key = "priority_breakdown", contentType = "priority_breakdown") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
               Text(
-                text = "Active by priority",
+                text = "Today by priority",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
               )
@@ -336,19 +344,19 @@ fun DashboardScreen(
               ) {
                 PrioritySummaryTile(
                   priority = TaskPriority.HIGH,
-                  count = metrics.highPriorityActive,
+                  count = metrics.highPriorityToday,
                   onClick = { onNavigateToTasksWithPriority(TaskPriority.HIGH) },
                   modifier = Modifier.weight(1f),
                 )
                 PrioritySummaryTile(
                   priority = TaskPriority.MEDIUM,
-                  count = metrics.mediumPriorityActive,
+                  count = metrics.mediumPriorityToday,
                   onClick = { onNavigateToTasksWithPriority(TaskPriority.MEDIUM) },
                   modifier = Modifier.weight(1f),
                 )
                 PrioritySummaryTile(
                   priority = TaskPriority.LOW,
-                  count = metrics.lowPriorityActive,
+                  count = metrics.lowPriorityToday,
                   onClick = { onNavigateToTasksWithPriority(TaskPriority.LOW) },
                   modifier = Modifier.weight(1f),
                 )
@@ -500,6 +508,8 @@ fun DashboardScreen(
 @Composable
 private fun TodayProgressCard(
   metrics: DashboardMetrics,
+  onActiveTodayClick: () -> Unit,
+  onOverdueClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val animatedSweep by animateFloatAsState(
@@ -590,8 +600,25 @@ private fun TodayProgressCard(
         )
         Spacer(modifier = Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-          MetricMiniStat(label = "Active", value = metrics.activeTotal.toString())
-          MetricMiniStat(label = "Completed", value = metrics.completedTotal.toString())
+          MetricMiniStat(
+            label = "Active today",
+            value = metrics.activeTodayCount.toString(),
+            onClick = onActiveTodayClick,
+            modifier = Modifier.testTag("dashboard_stat_active_today"),
+          )
+          if (metrics.overdueCount > 0) {
+            MetricMiniStat(
+              label = "Overdue",
+              value = metrics.overdueCount.toString(),
+              valueColor = MaterialTheme.colorScheme.error,
+              onClick = onOverdueClick,
+              modifier = Modifier.testTag("dashboard_stat_overdue"),
+            )
+          }
+          MetricMiniStat(
+            label = "Upcoming",
+            value = metrics.upcomingCount.toString(),
+          )
         }
       }
     }
@@ -599,19 +626,39 @@ private fun TodayProgressCard(
 }
 
 @Composable
-private fun MetricMiniStat(label: String, value: String) {
-  Column {
+private fun MetricMiniStat(
+  label: String,
+  value: String,
+  valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onBackground,
+  onClick: (() -> Unit)? = null,
+  modifier: Modifier = Modifier,
+) {
+  Column(
+    modifier = modifier
+      .then(
+        if (onClick != null) {
+          Modifier
+            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(end = 4.dp)
+        } else {
+          Modifier
+        },
+      ),
+    verticalArrangement = Arrangement.Center,
+  ) {
     Text(
       text = value,
       style = MaterialTheme.typography.titleMedium.copy(
         fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
       ),
-      color = MaterialTheme.colorScheme.onBackground,
+      color = valueColor,
     )
     Text(
       text = label,
       style = MaterialTheme.typography.bodySmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1,
     )
   }
 }

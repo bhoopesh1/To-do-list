@@ -94,13 +94,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.JournalMetrics
 import com.example.data.model.JournalMood
 import com.example.data.model.JournalPrompts
+import com.example.data.model.LedgerEntryItem
+import com.example.data.model.LedgerEntryType
+import com.example.data.model.LedgerItemKind
+import com.example.data.model.LedgerStatus
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.UiState
 import com.example.ui.components.SyncStatusPill
+import com.example.viewmodel.LedgerFilterState
+import com.example.viewmodel.LedgerSummaryMetrics
 
 @Composable
 fun moodIcon(mood: JournalMood): ImageVector = when (mood) {
@@ -122,6 +132,7 @@ fun moodColors(mood: JournalMood): Pair<Color, Color> = when (mood) {
   JournalMood.STRESSED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun JournalScreen(
   entriesState: UiState<List<JournalEntryItem>>,
@@ -144,9 +155,41 @@ fun JournalScreen(
   onEditEntry: (JournalEntryItem) -> Unit,
   onDeleteEntry: (JournalEntryItem) -> Unit,
   onNewEntry: (String?, String?) -> Unit,
+  ledgerState: UiState<List<LedgerEntryItem>> = UiState.Success(emptyList()),
+  filteredLedgerEntries: List<LedgerEntryItem> = emptyList(),
+  ledgerSummary: LedgerSummaryMetrics = LedgerSummaryMetrics(),
+  ledgerFilterState: LedgerFilterState = LedgerFilterState(),
+  activeLedgerCount: Int = 0,
+  defaultCurrencySymbol: String = "",
+  initialLedgerTab: Boolean = false,
+  onConsumeInitialLedgerTab: () -> Unit = {},
+  onSubTabChange: (Boolean) -> Unit = {},
+  externalOpenLedgerEntryId: String? = null,
+  onConsumeExternalOpenLedgerEntry: () -> Unit = {},
+  onLedgerToggleTypeFilter: (LedgerEntryType?) -> Unit = {},
+  onLedgerToggleStatusFilter: (LedgerStatus?) -> Unit = {},
+  onLedgerToggleKindFilter: (LedgerItemKind?) -> Unit = {},
+  onLedgerSearchQueryChange: (String) -> Unit = {},
+  onLedgerClearFilters: () -> Unit = {},
+  onNewLedgerEntry: () -> Unit = {},
+  onEditLedgerEntry: (LedgerEntryItem) -> Unit = {},
+  onMarkLedgerReturned: (LedgerEntryItem, String) -> Unit = { _, _ -> },
+  onReopenLedgerEntry: (LedgerEntryItem) -> Unit = {},
+  onDeleteLedgerEntry: (LedgerEntryItem) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val todayKey = remember { TimeBlockFormatters.dayKeyForMillis() }
+  var showLedgerTab by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(initialLedgerTab, externalOpenLedgerEntryId) {
+    if (initialLedgerTab || !externalOpenLedgerEntryId.isNullOrBlank()) {
+      showLedgerTab = true
+      onConsumeInitialLedgerTab()
+    }
+  }
+  LaunchedEffect(showLedgerTab) {
+    onSubTabChange(showLedgerTab)
+  }
+
   var promptOffset by rememberSaveable { mutableIntStateOf(0) }
   var showCompactPageIndex by rememberSaveable { mutableStateOf(false) }
   var showCompactTools by rememberSaveable { mutableStateOf(false) }
@@ -178,7 +221,65 @@ fun JournalScreen(
     onDeleteEntry(entry)
   }
 
-  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+  Column(modifier = modifier.fillMaxSize()) {
+    SingleChoiceSegmentedButtonRow(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 8.dp)
+        .testTag("journal_subtab_row"),
+    ) {
+      SegmentedButton(
+        selected = !showLedgerTab,
+        onClick = { showLedgerTab = false },
+        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+        label = { Text("Reflections", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("journal_tab_reflections"),
+      )
+      SegmentedButton(
+        selected = showLedgerTab,
+        onClick = { showLedgerTab = true },
+        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+        label = {
+          val label = if (activeLedgerCount > 0) "Lending ($activeLedgerCount)" else "Lending & Rentals"
+          Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("journal_tab_ledger"),
+      )
+    }
+
+    if (showLedgerTab) {
+      LedgerSection(
+        ledgerState = ledgerState,
+        filteredEntries = filteredLedgerEntries,
+        summary = ledgerSummary,
+        filterState = ledgerFilterState,
+        defaultCurrencySymbol = defaultCurrencySymbol,
+        externalOpenEntryId = externalOpenLedgerEntryId,
+        onConsumeExternalOpenEntry = onConsumeExternalOpenLedgerEntry,
+        onToggleTypeFilter = onLedgerToggleTypeFilter,
+        onToggleStatusFilter = onLedgerToggleStatusFilter,
+        onToggleKindFilter = onLedgerToggleKindFilter,
+        onSearchQueryChange = onLedgerSearchQueryChange,
+        onClearFilters = onLedgerClearFilters,
+        onNewEntry = onNewLedgerEntry,
+        onEditEntry = onEditLedgerEntry,
+        onMarkReturned = onMarkLedgerReturned,
+        onReopenEntry = onReopenLedgerEntry,
+        onDeleteEntry = onDeleteLedgerEntry,
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f),
+      )
+    } else {
+  BoxWithConstraints(
+    modifier = Modifier
+      .fillMaxWidth()
+      .weight(1f),
+  ) {
     val isExpanded = maxWidth >= 840.dp
 
     if (isExpanded) {
@@ -660,6 +761,8 @@ fun JournalScreen(
           }
         }
       }
+    }
+  }
     }
   }
 }

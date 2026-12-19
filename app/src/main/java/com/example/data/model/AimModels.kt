@@ -51,7 +51,7 @@ enum class AimHorizon(
         "quarter", "quarterly", "3m", "3_months", "3 months" -> QUARTER
         "6m", "six_months", "half_year", "6 months" -> SIX_MONTHS
         "year", "yearly", "annual", "1y", "1_year", "1 year" -> THIS_YEAR
-        "multi_year", "multi-year", "multi year", "multi-yr", "longterm", "long_term", "long-term", "ongoing", "ongoing_vision", "ongoing vision", "vision" -> LONG_TERM
+        "multi_year", "multi-year", "multi year", "multi-yr", "years", "longterm", "long_term", "long-term", "ongoing", "ongoing_vision", "ongoing vision", "vision" -> LONG_TERM
         else -> QUARTER
       }
     }
@@ -89,10 +89,15 @@ enum class AimStatus(
   companion object {
     fun fromRaw(raw: String?): AimStatus {
       if (raw.isNullOrBlank()) return ACTIVE
-      return entries.firstOrNull {
-        it.name.equals(raw, ignoreCase = true) ||
-          it.label.equals(raw, ignoreCase = true)
-      } ?: ACTIVE
+      val trimmed = raw.trim()
+      entries.firstOrNull {
+        it.name.equals(trimmed, ignoreCase = true) ||
+          it.label.equals(trimmed, ignoreCase = true)
+      }?.let { return it }
+      return when (trimmed.lowercase(Locale.US)) {
+        "achieved", "done" -> COMPLETED
+        else -> ACTIVE
+      }
     }
   }
 }

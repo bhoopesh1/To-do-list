@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,9 +48,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -78,6 +82,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.auth.GoogleSignInButton
+import com.example.data.model.LedgerEntryItem
+import com.example.data.model.LedgerMathCalculator
 import com.example.data.model.ThemeMode
 import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
@@ -118,6 +124,7 @@ fun SettingsScreen(
   onOpenTimeBlockSettings: () -> Unit = {},
   desktopSyncState: DesktopSyncUiState = DesktopSyncUiState(),
   onOpenDesktopSync: () -> Unit = {},
+  onDefaultCurrencySymbolChange: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val haptic = LocalHapticFeedback.current
@@ -488,6 +495,86 @@ fun SettingsScreen(
           },
           modifier = Modifier.testTag("send_test_notification_button"),
         )
+      }
+    }
+
+    // Lending & Currency Section
+    item(key = "settings_ledger_currency", contentType = "settings_group") {
+      SettingsGroup(title = "Lending & Currency") {
+        @OptIn(ExperimentalLayoutApi::class)
+        Column(
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        ) {
+          val currentSym = preferences.defaultCurrencySymbol
+          var draftSym by remember(currentSym) { mutableStateOf(currentSym) }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            OutlinedTextField(
+              value = draftSym,
+              onValueChange = { raw ->
+                val clipped = raw.take(LedgerEntryItem.MAX_CURRENCY_LENGTH)
+                draftSym = clipped
+                onDefaultCurrencySymbolChange(clipped.trim())
+              },
+              label = { Text("Default symbol") },
+              placeholder = { Text("Optional (e.g. $, ₹)") },
+              singleLine = true,
+              modifier = Modifier
+                .weight(1f)
+                .testTag("settings_currency_symbol_input"),
+            )
+            Surface(
+              color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Column(
+                horizontalAlignment = Alignment.End,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              ) {
+                Text(
+                  text = "PREVIEW",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                  text = LedgerMathCalculator.formatAmount(12500.5, currentSym),
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+            }
+          }
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            LedgerEntryItem.CURRENCY_PRESETS.forEach { preset ->
+              val label = if (preset.isEmpty()) "Plain" else preset
+              val selected = currentSym.trim() == preset
+              FilterChip(
+                selected = selected,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  draftSym = preset
+                  onDefaultCurrencySymbolChange(preset)
+                },
+                label = { Text(label) },
+                modifier = Modifier.testTag("settings_currency_preset_${label.lowercase()}"),
+              )
+            }
+          }
+          Text(
+            text = "Applied to Lending & Rentals entries that don't specify a custom symbol.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
       }
     }
 

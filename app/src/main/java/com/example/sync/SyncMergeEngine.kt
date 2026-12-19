@@ -2,6 +2,7 @@ package com.example.sync
 
 import com.example.data.model.AimItem
 import com.example.data.model.JournalEntryItem
+import com.example.data.model.LedgerEntryItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockItem
 
@@ -22,6 +23,7 @@ data class FullSyncMergePlan(
   val blocks: DomainMergeResult<TimeBlockItem>,
   val journalEntries: DomainMergeResult<JournalEntryItem>,
   val aims: DomainMergeResult<AimItem>,
+  val ledgerEntries: DomainMergeResult<LedgerEntryItem>,
 ) {
   val localMutationCount: Int
     get() = tasks.upsertsFromRemote.size +
@@ -31,7 +33,9 @@ data class FullSyncMergePlan(
       journalEntries.upsertsFromRemote.size +
       journalEntries.deletesLocally.size +
       aims.upsertsFromRemote.size +
-      aims.deletesLocally.size
+      aims.deletesLocally.size +
+      ledgerEntries.upsertsFromRemote.size +
+      ledgerEntries.deletesLocally.size
 }
 
 object SyncMergeEngine {
@@ -142,6 +146,7 @@ object SyncMergeEngine {
     localBlocks: List<TimeBlockItem>,
     localJournalEntries: List<JournalEntryItem>,
     localAims: List<AimItem> = emptyList(),
+    localLedgerEntries: List<LedgerEntryItem> = emptyList(),
     localTombstones: TombstoneSnapshot,
     remotePayload: SyncPayloadDto,
     localTimestampFallbacks: Map<String, Long> = emptyMap(),
@@ -219,11 +224,26 @@ object SyncMergeEngine {
       },
     )
 
+    val ledgerPlan = mergeDomain(
+      localItems = localLedgerEntries,
+      remoteItems = remotePayload.ledgerEntries,
+      localTombstones = localTombstones.deletedLedgerEntries,
+      remoteTombstones = remotePayload.deletedLedgerIds,
+      idSelector = { it.id },
+      updatedAtSelector = { item ->
+        item.updatedAt?.toDate()?.time
+          ?: item.createdAt?.toDate()?.time
+          ?: localTimestampFallbacks[item.id]
+          ?: 0L
+      },
+    )
+
     return FullSyncMergePlan(
       tasks = taskPlan,
       blocks = blockPlan,
       journalEntries = journalPlan,
       aims = aimPlan,
+      ledgerEntries = ledgerPlan,
     )
   }
 }

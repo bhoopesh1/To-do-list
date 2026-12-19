@@ -56,7 +56,12 @@ class ReminderSyncBridge(
     val now = System.currentTimeMillis()
     val todayEnd = TaskMetricsCalculator.endOfDayMillis(now)
     val pendingToday = tasks.filter {
-      !it.completed && (it.dailyReminderEnabled || it.dueAtMillis == null || it.dueAtMillis <= todayEnd)
+      !it.completed && (
+        it.dailyReminderEnabled ||
+          it.dailyReminderRandomEnabled ||
+          it.dueAtMillis == null ||
+          it.dueAtMillis <= todayEnd
+        )
     }
     val highCount = pendingToday.count { it.priorityTier == TaskPriority.HIGH }
     val topTitle = TaskMetricsCalculator.sortTasks(pendingToday).firstOrNull()?.title.orEmpty()
@@ -270,7 +275,14 @@ class TaskPlannerViewModel(
   val unscheduledActiveTasks: StateFlow<List<TaskItem>> = tasksUiState
     .map { state ->
       val allTasks = (state as? UiState.Success)?.data.orEmpty()
-      TaskMetricsCalculator.sortTasks(allTasks.filter { !it.completed && it.dueAtMillis == null })
+      TaskMetricsCalculator.sortTasks(
+        allTasks.filter {
+          !it.completed &&
+            it.dueAtMillis == null &&
+            !it.dailyReminderEnabled &&
+            !it.dailyReminderRandomEnabled
+        },
+      )
     }
     .flowOn(Dispatchers.Default)
     .stateIn(
@@ -377,6 +389,10 @@ class TaskPlannerViewModel(
     dailyReminderEnabled: Boolean = false,
     dailyReminderHour: Int = 9,
     dailyReminderMinute: Int = 0,
+    dailyReminderRandomEnabled: Boolean = false,
+    dailyReminderRandomCount: Int = 2,
+    dailyReminderRandomStartHour: Int = 9,
+    dailyReminderRandomEndHour: Int = 21,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     onTaskCreated: ((TaskItem) -> Unit)? = null,
@@ -387,6 +403,12 @@ class TaskPlannerViewModel(
       return
     }
     val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val safeRandomCount = dailyReminderRandomCount.coerceIn(
+      TaskItem.MIN_RANDOM_DAILY_COUNT,
+      TaskItem.MAX_RANDOM_DAILY_COUNT,
+    )
+    val safeRandomStartHour = dailyReminderRandomStartHour.coerceIn(0, 23)
+    val safeRandomEndHour = dailyReminderRandomEndHour.coerceIn(safeRandomStartHour, 23)
 
     viewModelScope.launch {
       var createdTaskId: String? = null
@@ -401,6 +423,10 @@ class TaskPlannerViewModel(
           dailyReminderEnabled = dailyReminderEnabled,
           dailyReminderHour = dailyReminderHour,
           dailyReminderMinute = dailyReminderMinute,
+          dailyReminderRandomEnabled = dailyReminderRandomEnabled,
+          dailyReminderRandomCount = safeRandomCount,
+          dailyReminderRandomStartHour = safeRandomStartHour,
+          dailyReminderRandomEndHour = safeRandomEndHour,
           subtasks = subtasks,
           aimId = cleanAimId,
         ).map { newId ->
@@ -419,6 +445,10 @@ class TaskPlannerViewModel(
           dailyReminderEnabled = dailyReminderEnabled,
           dailyReminderHour = dailyReminderHour,
           dailyReminderMinute = dailyReminderMinute,
+          dailyReminderRandomEnabled = dailyReminderRandomEnabled,
+          dailyReminderRandomCount = safeRandomCount,
+          dailyReminderRandomStartHour = safeRandomStartHour,
+          dailyReminderRandomEndHour = safeRandomEndHour,
           completed = editingTask.completed,
           existingCompletedAtMillis = editingTask.completedAtMillis,
           subtasks = subtasks,
@@ -452,6 +482,10 @@ class TaskPlannerViewModel(
               dailyReminderEnabled = dailyReminderEnabled,
               dailyReminderHour = dailyReminderHour.coerceIn(0, 23),
               dailyReminderMinute = dailyReminderMinute.coerceIn(0, 59),
+              dailyReminderRandomEnabled = dailyReminderRandomEnabled,
+              dailyReminderRandomCount = safeRandomCount,
+              dailyReminderRandomStartHour = safeRandomStartHour,
+              dailyReminderRandomEndHour = safeRandomEndHour,
               subtasks = subtasks,
             )
           )
@@ -597,6 +631,10 @@ class TaskPlannerViewModel(
         dailyReminderEnabled = task.dailyReminderEnabled,
         dailyReminderHour = task.dailyReminderHour,
         dailyReminderMinute = task.dailyReminderMinute,
+        dailyReminderRandomEnabled = task.dailyReminderRandomEnabled,
+        dailyReminderRandomCount = task.dailyReminderRandomCount,
+        dailyReminderRandomStartHour = task.dailyReminderRandomStartHour,
+        dailyReminderRandomEndHour = task.dailyReminderRandomEndHour,
         subtasks = task.subtasks,
         aimId = task.aimId,
       ).onFailure { err ->

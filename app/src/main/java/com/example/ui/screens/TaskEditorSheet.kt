@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.rounded.Add
@@ -46,6 +47,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
@@ -90,6 +93,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,6 +103,7 @@ import com.example.data.model.AimStatus
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
+import com.example.data.model.TimeBlockFormatters
 import com.example.ui.components.SubtaskReminderPickerDialog
 import com.example.ui.components.TaskSubtaskProgressRow
 import com.example.viewmodel.TaskMetricsCalculator
@@ -127,6 +132,10 @@ fun TaskEditorSheet(
     dailyReminderEnabled: Boolean,
     dailyReminderHour: Int,
     dailyReminderMinute: Int,
+    dailyReminderRandomEnabled: Boolean,
+    dailyReminderRandomCount: Int,
+    dailyReminderRandomStartHour: Int,
+    dailyReminderRandomEndHour: Int,
     subtasks: List<SubtaskItem>,
     aimId: String?,
     scheduleInSeparateBlock: Boolean,
@@ -163,10 +172,30 @@ fun TaskEditorSheet(
   var dailyReminderMinute by remember(editingTask) {
     mutableStateOf(editingTask?.dailyReminderMinute ?: 0)
   }
+  var dailyReminderRandomEnabled by remember(editingTask) {
+    mutableStateOf(editingTask?.dailyReminderRandomEnabled ?: false)
+  }
+  var dailyReminderRandomCount by remember(editingTask) {
+    mutableIntStateOf(
+      (editingTask?.dailyReminderRandomCount ?: 2).coerceIn(
+        TaskItem.MIN_RANDOM_DAILY_COUNT,
+        TaskItem.MAX_RANDOM_DAILY_COUNT,
+      ),
+    )
+  }
+  var dailyReminderRandomStartHour by remember(editingTask) {
+    mutableIntStateOf((editingTask?.dailyReminderRandomStartHour ?: 9).coerceIn(0, 23))
+  }
+  var dailyReminderRandomEndHour by remember(editingTask) {
+    val startHr = (editingTask?.dailyReminderRandomStartHour ?: 9).coerceIn(0, 23)
+    mutableIntStateOf((editingTask?.dailyReminderRandomEndHour ?: 21).coerceIn(startHr, 23))
+  }
 
   var showDatePicker by remember { mutableStateOf(false) }
   var showTimePicker by remember { mutableStateOf(false) }
   var showDailyTimePicker by remember { mutableStateOf(false) }
+  var showRandomStartHourMenu by remember { mutableStateOf(false) }
+  var showRandomEndHourMenu by remember { mutableStateOf(false) }
   var editingReminderSubtaskId by remember { mutableStateOf<String?>(null) }
   var draggingSubtaskId by remember { mutableStateOf<String?>(null) }
   var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -222,6 +251,10 @@ fun TaskEditorSheet(
         placeholder = { Text("What needs your focus?") },
         singleLine = true,
         isError = validationError != null,
+        keyboardOptions = KeyboardOptions(
+          capitalization = KeyboardCapitalization.Sentences,
+          imeAction = ImeAction.Next,
+        ),
         supportingText = {
           Row(
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -248,6 +281,7 @@ fun TaskEditorSheet(
         placeholder = { Text("Add context, steps, or links") },
         minLines = 2,
         maxLines = 4,
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
           .fillMaxWidth()
@@ -572,7 +606,10 @@ fun TaskEditorSheet(
               placeholder = { Text("Add a subtask step...") },
               singleLine = true,
               enabled = subtasks.size < TaskItem.MAX_SUBTASKS,
-              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+              keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Done,
+              ),
               keyboardActions = KeyboardActions(onDone = { addDraftSubtask() }),
               shape = MaterialTheme.shapes.medium,
               modifier = Modifier
@@ -670,6 +707,7 @@ fun TaskEditorSheet(
             onValueChange = { if (it.length <= TaskItem.MAX_CATEGORY_LENGTH) customCategoryDraft = it },
             label = { Text("Custom category") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.weight(1f),
           )
           Button(
@@ -938,6 +976,194 @@ fun TaskEditorSheet(
           }
 
           Spacer(modifier = Modifier.height(10.dp))
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+          Spacer(modifier = Modifier.height(10.dp))
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(
+                imageVector = Icons.Outlined.Shuffle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Column {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Text(
+                    text = "Random reminders at random times",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                  )
+                  if (dailyReminderRandomEnabled) {
+                    Text(
+                      text = "${dailyReminderRandomCount}×/day",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                }
+                Text(
+                  text = "Spread random nudges inside your chosen hours each day",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Switch(
+              checked = dailyReminderRandomEnabled,
+              onCheckedChange = { checked ->
+                dailyReminderRandomEnabled = checked
+                if (checked) {
+                  onRequestNotificationPermission()
+                }
+              },
+              modifier = Modifier.testTag("editor_random_daily_switch"),
+            )
+          }
+
+          if (dailyReminderRandomEnabled) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+              color = MaterialTheme.colorScheme.surfaceContainerLow,
+              shape = MaterialTheme.shapes.medium,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(12.dp),
+              ) {
+                Text(
+                  text = "Reminders per day",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                ) {
+                  for (count in TaskItem.MIN_RANDOM_DAILY_COUNT..TaskItem.MAX_RANDOM_DAILY_COUNT) {
+                    FilterChip(
+                      selected = dailyReminderRandomCount == count,
+                      onClick = { dailyReminderRandomCount = count },
+                      label = { Text("${count}×", maxLines = 1) },
+                      modifier = Modifier.testTag("editor_random_count_$count"),
+                    )
+                  }
+                }
+
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Box(modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                      onClick = { showRandomStartHourMenu = true },
+                      shape = MaterialTheme.shapes.medium,
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("editor_random_from_button"),
+                    ) {
+                      Text(
+                        text = "From: ${TaskMetricsCalculator.formatHourChoice(dailyReminderRandomStartHour)}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    DropdownMenu(
+                      expanded = showRandomStartHourMenu,
+                      onDismissRequest = { showRandomStartHourMenu = false },
+                    ) {
+                      for (hr in 0..23) {
+                        DropdownMenuItem(
+                          text = { Text(TaskMetricsCalculator.formatHourChoice(hr)) },
+                          onClick = {
+                            dailyReminderRandomStartHour = hr
+                            if (dailyReminderRandomEndHour < hr) {
+                              dailyReminderRandomEndHour = hr
+                            }
+                            showRandomStartHourMenu = false
+                          },
+                        )
+                      }
+                    }
+                  }
+
+                  Box(modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                      onClick = { showRandomEndHourMenu = true },
+                      shape = MaterialTheme.shapes.medium,
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("editor_random_until_button"),
+                    ) {
+                      Text(
+                        text = "Until: ${TaskMetricsCalculator.formatHourChoice(dailyReminderRandomEndHour)}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    DropdownMenu(
+                      expanded = showRandomEndHourMenu,
+                      onDismissRequest = { showRandomEndHourMenu = false },
+                    ) {
+                      for (hr in dailyReminderRandomStartHour..23) {
+                        DropdownMenuItem(
+                          text = { Text(TaskMetricsCalculator.formatHourChoice(hr)) },
+                          onClick = {
+                            dailyReminderRandomEndHour = hr
+                            showRandomEndHourMenu = false
+                          },
+                        )
+                      }
+                    }
+                  }
+                }
+
+                val todayKey = remember { TimeBlockFormatters.dayKeyForMillis() }
+                val previewSlots = remember(
+                  editingTask?.id,
+                  todayKey,
+                  dailyReminderRandomCount,
+                  dailyReminderRandomStartHour,
+                  dailyReminderRandomEndHour,
+                ) {
+                  TaskMetricsCalculator.computeDailyRandomReminderSlots(
+                    taskId = editingTask?.id?.takeIf { it.isNotBlank() } ?: "draft_preview",
+                    dayKey = todayKey,
+                    count = dailyReminderRandomCount,
+                    startHour = dailyReminderRandomStartHour,
+                    endHour = dailyReminderRandomEndHour,
+                  )
+                }
+                if (previewSlots.isNotEmpty()) {
+                  val previewTimesText = previewSlots.joinToString(" · ") {
+                    TaskMetricsCalculator.formatMinuteOfDay(it)
+                  }
+                  Text(
+                    text = "Today's random times: $previewTimesText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("editor_random_preview_text"),
+                  )
+                }
+              }
+            }
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
 
           Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1115,6 +1341,10 @@ fun TaskEditorSheet(
               dailyReminderEnabled,
               dailyReminderHour,
               dailyReminderMinute,
+              dailyReminderRandomEnabled,
+              dailyReminderRandomCount,
+              dailyReminderRandomStartHour,
+              dailyReminderRandomEndHour,
               finalSubtasks,
               aimId,
               alsoScheduleAsBlock,
@@ -1147,7 +1377,7 @@ fun TaskEditorSheet(
             val selectedUtc = datePickerState.selectedDateMillis
             if (selectedUtc != null) {
               val existingCal = Calendar.getInstance().apply {
-                timeInMillis = dueAtMillis ?: defaultTodayAtHour(9, 0)
+                timeInMillis = dueAtMillis ?: defaultTodayAtHour(23, 59)
               }
               val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
                 timeInMillis = selectedUtc
@@ -1186,7 +1416,7 @@ fun TaskEditorSheet(
 
   if (showTimePicker) {
     val baseCal = Calendar.getInstance().apply {
-      timeInMillis = dueAtMillis ?: defaultTodayAtHour(9, 0)
+      timeInMillis = dueAtMillis ?: defaultTodayAtHour(23, 59)
     }
     val timePickerState = rememberTimePickerState(
       initialHour = baseCal.get(Calendar.HOUR_OF_DAY),

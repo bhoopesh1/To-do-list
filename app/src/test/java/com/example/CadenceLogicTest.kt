@@ -199,7 +199,7 @@ class CadenceLogicTest {
     assertEquals(listOf("today-med"), workSearch.map { it.id })
 
     val counts = TaskMetricsCalculator.computeScopeCounts(tasks, now)
-    assertEquals(2, counts[TaskFilterScope.TODAY])
+    assertEquals(1, counts[TaskFilterScope.TODAY])
     assertEquals(1, counts[TaskFilterScope.UPCOMING])
     assertEquals(1, counts[TaskFilterScope.OVERDUE])
     assertEquals(4, counts[TaskFilterScope.ALL])
@@ -1274,5 +1274,238 @@ class CadenceLogicTest {
       assertTrue(plan.rows[jump9Am.rowIndex] is com.example.data.model.TimeBlockTimelineRow.OccupiedSpan)
       assertEquals(600, jump9Am.suggestedBlockStartMinute)
     }
+  }
+
+  @Test
+  fun computeDailyRandomReminderSlots_isDeterministicBoundedAndAscending() {
+    val firstRun = TaskMetricsCalculator.computeDailyRandomReminderSlots(
+      taskId = "task-random-1",
+      dayKey = "2026-12-18",
+      count = 4,
+      startHour = 9,
+      endHour = 21,
+    )
+    val secondRun = TaskMetricsCalculator.computeDailyRandomReminderSlots(
+      taskId = "task-random-1",
+      dayKey = "2026-12-18",
+      count = 4,
+      startHour = 9,
+      endHour = 21,
+    )
+    assertEquals(firstRun, secondRun)
+    assertEquals(4, firstRun.size)
+    assertEquals(4, firstRun.distinct().size)
+    assertEquals(firstRun.sorted(), firstRun)
+    assertTrue(firstRun.all { it in (9 * 60)..(21 * 60) })
+
+    // Clamps out-of-range count & inverted window
+    val clamped = TaskMetricsCalculator.computeDailyRandomReminderSlots(
+      taskId = "task-random-2",
+      dayKey = "2026-12-18",
+      count = 20,
+      startHour = 18,
+      endHour = 10,
+    )
+    assertEquals(TaskItem.MAX_RANDOM_DAILY_COUNT, clamped.size)
+    assertTrue(clamped.all { it in (18 * 60)..(18 * 60 + 59) })
+
+    // Different day generates a distinct schedule
+    val nextDay = TaskMetricsCalculator.computeDailyRandomReminderSlots(
+      taskId = "task-random-1",
+      dayKey = "2026-12-19",
+      count = 4,
+      startHour = 9,
+      endHour = 21,
+    )
+    assertNotEquals(firstRun, nextDay)
+  }
+
+  @Test
+  fun randomDailyReminderTask_countsTowardTodayScopeAndDoesNotCollideRequestCodes() {
+    val futureDeadline = System.currentTimeMillis() + 5L * 86_400_000L
+    val randomTask = TaskItem(
+      id = "task-rand-today",
+      title = "Stretch & Hydrate",
+      dueAtMillis = futureDeadline,
+      dailyReminderRandomEnabled = true,
+      dailyReminderRandomCount = 3,
+      dailyReminderRandomStartHour = 8,
+      dailyReminderRandomEndHour = 20,
+      completed = false,
+    )
+
+    val dashboard = TaskMetricsCalculator.computeDashboardMetrics(listOf(randomTask))
+    assertEquals(1, dashboard.todayTotal)
+    assertEquals(0, dashboard.todayCompleted)
+
+    val todayList = TaskMetricsCalculator.filterAndSortTasks(
+      tasks = listOf(randomTask),
+      scope = TaskFilterScope.TODAY,
+      selectedPriority = null,
+      selectedCategory = null,
+      searchQuery = "",
+    )
+    assertEquals(listOf("task-rand-today"), todayList.map { it.id })
+
+    val counts = TaskMetricsCalculator.computeScopeCounts(listOf(randomTask))
+    assertEquals(1, counts[TaskFilterScope.TODAY])
+
+    // Verify all AlarmManager request codes remain distinct across deadline, fixed daily, subtasks, and 6 random slots
+    val codes = mutableSetOf(
+      com.example.notifications.ReminderScheduler.taskRequestCode(randomTask.id),
+      com.example.notifications.ReminderScheduler.dailyTaskRequestCode(randomTask.id),
+      com.example.notifications.ReminderScheduler.subtaskRequestCode(randomTask.id, "sub_1"),
+    )
+    for (slotIdx in 0 until TaskItem.MAX_RANDOM_DAILY_COUNT) {
+      codes.add(com.example.notifications.ReminderScheduler.randomDailyTaskRequestCode(randomTask.id, slotIdx))
+    }
+    assertEquals(3 + TaskItem.MAX_RANDOM_DAILY_COUNT, codes.size)
+  }
+
+  @Test
+  fun aimModels_parseDesktopWireTokensForYearsAndAchievedStatus() {
+    assertEquals(
+      com.example.data.model.AimHorizon.LONG_TERM,
+      com.example.data.model.AimHorizon.fromRaw("YEARS"),
+    )
+    assertEquals(
+      com.example.data.model.AimHorizon.LONG_TERM to 15,
+      com.example.data.model.AimHorizon.parseHorizonAndYears("YEARS", 15),
+    )
+    assertEquals(
+      com.example.data.model.AimStatus.COMPLETED,
+      com.example.data.model.AimStatus.fromRaw("ACHIEVED"),
+    )
+    assertEquals(
+      com.example.data.model.AimStatus.COMPLETED,
+      com.example.data.model.AimStatus.fromRaw("done"),
+    )
+  }
+
+  @Test
+  fun taskMetricsCalculator_defaultsDeadlineToEndOfDayAndSplitsTodayVsOverdue() {
+    val millisDefault = TaskMetricsCalculator.combineDateTimeDefaultEndOfDay(2026, Calendar.DECEMBER, 19)
+    val cal = Calendar.getInstance().apply { timeInMillis = millisDefault }
+    assertEquals(23, cal.get(Calendar.HOUR_OF_DAY))
+    assertEquals(59, cal.get(Calendar.MINUTE))
+
+    val now = Calendar.getInstance().apply {
+      set(2026, Calendar.DECEMBER, 19, 10, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val overdueTask = TaskItem(
+      id = "t-over",
+      title = "Missed yesterday",
+      priority = TaskPriority.HIGH.name,
+      dueAtMillis = now - 3600_000L,
+      completed = false,
+    )
+    val todayHigh = TaskItem(
+      id = "t-today-h",
+      title = "Ship feature",
+      priority = TaskPriority.HIGH.name,
+      dueAtMillis = now + 3600_000L,
+      completed = false,
+    )
+    val tomorrowLow = TaskItem(
+      id = "t-tmrw",
+      title = "Plan week",
+      priority = TaskPriority.LOW.name,
+      dueAtMillis = now + 48L * 3600_000L,
+      completed = false,
+    )
+
+    assertTrue(!TaskMetricsCalculator.isTaskToday(overdueTask, now))
+    assertTrue(TaskMetricsCalculator.isOverdue(overdueTask, now))
+    assertTrue(TaskMetricsCalculator.isTaskToday(todayHigh, now))
+    assertTrue(TaskMetricsCalculator.isUpcoming(tomorrowLow, now))
+
+    val metrics = TaskMetricsCalculator.computeDashboardMetrics(
+      tasks = listOf(overdueTask, todayHigh, tomorrowLow),
+      nowMillis = now,
+    )
+    assertEquals(1, metrics.activeTodayCount)
+    assertEquals(1, metrics.overdueCount)
+    assertEquals(1, metrics.upcomingCount)
+    assertEquals(1, metrics.highPriorityToday)
+    assertEquals(0, metrics.mediumPriorityToday)
+    assertEquals(0, metrics.lowPriorityToday)
+    assertEquals(2, metrics.highPriorityActive)
+  }
+
+  @Test
+  fun ledgerMathCalculator_computesSimpleCompoundInterestSchedulesEventsAndReminders() {
+    val monthsExact = com.example.data.model.LedgerMathCalculator.computeExactMonthsElapsed(
+      "2026-01-31",
+      "2026-02-28",
+    )
+    assertEquals(1.0, monthsExact, 0.001)
+
+    val simpleInterest = com.example.data.model.LedgerMathCalculator.computeInterestForDates(
+      principal = 1000.0,
+      ratePercent = 2.0,
+      ratePeriod = com.example.data.model.LedgerInterestPeriod.MONTHLY,
+      interestType = com.example.data.model.LedgerInterestType.SIMPLE,
+      compoundFrequency = com.example.data.model.LedgerInterestPeriod.MONTHLY,
+      startDateKey = "2026-01-01",
+      endDateKey = "2026-04-01",
+    )
+    assertEquals(60.0, simpleInterest, 0.05)
+
+    val compoundInterest = com.example.data.model.LedgerMathCalculator.computeInterestForDates(
+      principal = 1000.0,
+      ratePercent = 10.0,
+      ratePeriod = com.example.data.model.LedgerInterestPeriod.YEARLY,
+      interestType = com.example.data.model.LedgerInterestType.COMPOUND,
+      compoundFrequency = com.example.data.model.LedgerInterestPeriod.YEARLY,
+      startDateKey = "2026-01-01",
+      endDateKey = "2028-01-01",
+    )
+    assertEquals(210.0, compoundInterest, 0.5)
+
+    val entry = com.example.data.model.LedgerEntryItem(
+      id = "l-1",
+      type = com.example.data.model.LedgerEntryType.LEND.name,
+      itemKind = com.example.data.model.LedgerItemKind.MONEY.name,
+      title = "Equipment Loan",
+      counterparty = "Alex",
+      principalAmount = 1000.0,
+      currencySymbol = null,
+      startDateKey = "2026-01-15",
+      dueDateKey = "2026-04-15",
+      paymentCycle = com.example.data.model.LedgerPaymentCycle.MONTHLY.name,
+      interestEnabled = true,
+      interestType = com.example.data.model.LedgerInterestType.SIMPLE.name,
+      interestRatePercent = 2.0,
+      interestRatePeriod = com.example.data.model.LedgerInterestPeriod.MONTHLY.name,
+      reminderEnabled = true,
+    )
+    val schedule = com.example.data.model.LedgerMathCalculator.computeInterestSchedule(entry, "2026-03-15")
+    assertEquals(40.0, schedule.accruedInterest, 0.1)
+    assertEquals(60.0, schedule.projectedDueInterest, 0.1)
+    assertTrue(schedule.monthlySchedule.isNotEmpty())
+    assertTrue(schedule.yearlySchedule.isNotEmpty())
+
+    assertEquals("₹1,000", com.example.data.model.LedgerMathCalculator.formatAmount(1000.0, "₹"))
+    assertEquals("1,000", com.example.data.model.LedgerMathCalculator.formatAmount(1000.0, ""))
+    assertEquals("₹", com.example.data.model.LedgerMathCalculator.resolveCurrencySymbol(entry.currencySymbol, "₹"))
+    assertEquals("$", com.example.data.model.LedgerMathCalculator.resolveCurrencySymbol(entry.copy(currencySymbol = "$").currencySymbol, "₹"))
+
+    val cycleDates = com.example.data.model.LedgerMathCalculator.getPaymentCycleDates(entry, "2026-01-01", "2026-05-01")
+    assertEquals(listOf("2026-02-15", "2026-03-15"), cycleDates)
+
+    val eventsByDay = com.example.data.model.LedgerMathCalculator.buildCalendarEventsByDay(
+      listOf(entry),
+      "2026-01-01",
+      "2026-05-01",
+    )
+    assertTrue(eventsByDay["2026-01-15"]?.any { it.kind == com.example.data.model.LedgerCalendarEventKind.START } == true)
+    assertTrue(eventsByDay["2026-02-15"]?.any { it.kind == com.example.data.model.LedgerCalendarEventKind.PAYMENT } == true)
+    assertTrue(eventsByDay["2026-04-15"]?.any { it.kind == com.example.data.model.LedgerCalendarEventKind.DUE } == true)
+
+    val dueNow = com.example.data.model.LedgerMathCalculator.computeDueAtMillis("2026-04-15", null)
+    val checkpoints = com.example.data.model.LedgerMathCalculator.computeReminderCheckpoints(entry, dueNow - 24L * 3600_000L)
+    assertTrue(checkpoints.isNotEmpty())
   }
 }

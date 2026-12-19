@@ -6,6 +6,14 @@ import com.example.data.model.AimMilestoneItem
 import com.example.data.model.AimStatus
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.JournalMood
+import com.example.data.model.LedgerEntryItem
+import com.example.data.model.LedgerEntryType
+import com.example.data.model.LedgerInterestPeriod
+import com.example.data.model.LedgerInterestType
+import com.example.data.model.LedgerItemKind
+import com.example.data.model.LedgerMathCalculator
+import com.example.data.model.LedgerPaymentCycle
+import com.example.data.model.LedgerStatus
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
@@ -16,6 +24,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.URI
+import java.util.Calendar
 import java.util.Date
 
 data class ValidatedPeerEndpoint(
@@ -51,10 +60,14 @@ object SyncProtocolCodec {
       put("aims", JSONArray().apply {
         payload.aims.forEach { put(aimToJson(it, localTimestampFallbacks[it.id])) }
       })
+      put("ledgerEntries", JSONArray().apply {
+        payload.ledgerEntries.forEach { put(ledgerToJson(it, localTimestampFallbacks[it.id])) }
+      })
       put("deletedTaskIds", JSONObject(payload.deletedTaskIds))
       put("deletedBlockIds", JSONObject(payload.deletedBlockIds))
       put("deletedJournalIds", JSONObject(payload.deletedJournalIds))
       put("deletedAimIds", JSONObject(payload.deletedAimIds))
+      put("deletedLedgerIds", JSONObject(payload.deletedLedgerIds))
     }
     return root.toString()
   }
@@ -104,6 +117,16 @@ object SyncProtocolCodec {
       }
     } else emptyList()
 
+    val ledgerArray = root.optJSONArray("ledgerEntries")
+    val ledgerEntries = if (ledgerArray != null) {
+      buildList {
+        for (i in 0 until ledgerArray.length()) {
+          val obj = ledgerArray.optJSONObject(i) ?: continue
+          jsonToLedger(obj)?.let { add(it) }
+        }
+      }
+    } else emptyList()
+
     SyncPayloadDto(
       protocolVersion = version,
       clientDevice = root.optString("clientDevice", "").take(64),
@@ -112,10 +135,12 @@ object SyncProtocolCodec {
       timeBlocks = blocks,
       journalEntries = entries,
       aims = aims,
+      ledgerEntries = ledgerEntries,
       deletedTaskIds = jsonToTombstones(root.optJSONObject("deletedTaskIds")),
       deletedBlockIds = jsonToTombstones(root.optJSONObject("deletedBlockIds")),
       deletedJournalIds = jsonToTombstones(root.optJSONObject("deletedJournalIds")),
       deletedAimIds = jsonToTombstones(root.optJSONObject("deletedAimIds")),
+      deletedLedgerIds = jsonToTombstones(root.optJSONObject("deletedLedgerIds")),
       appliedChanges = root.optInt("appliedChanges", 0),
     )
   }
@@ -135,6 +160,10 @@ object SyncProtocolCodec {
       put("dailyReminderEnabled", task.dailyReminderEnabled)
       put("dailyReminderHour", task.dailyReminderHour)
       put("dailyReminderMinute", task.dailyReminderMinute)
+      put("dailyReminderRandomEnabled", task.dailyReminderRandomEnabled)
+      put("dailyReminderRandomCount", task.dailyReminderRandomCount)
+      put("dailyReminderRandomStartHour", task.dailyReminderRandomStartHour)
+      put("dailyReminderRandomEndHour", task.dailyReminderRandomEndHour)
       put("completed", task.completed)
       if (task.completedAtMillis != null) put("completedAtMillis", task.completedAtMillis)
       put("subtasks", JSONArray().apply {
@@ -197,6 +226,13 @@ object SyncProtocolCodec {
       sanitizeId(obj.optString("aimId"))
     } else null
 
+    val randomCount = obj.optInt("dailyReminderRandomCount", 2).coerceIn(
+      TaskItem.MIN_RANDOM_DAILY_COUNT,
+      TaskItem.MAX_RANDOM_DAILY_COUNT,
+    )
+    val randomStartHr = obj.optInt("dailyReminderRandomStartHour", 9).coerceIn(0, 23)
+    val randomEndHr = obj.optInt("dailyReminderRandomEndHour", 21).coerceIn(randomStartHr, 23)
+
     return TaskItem(
       id = id,
       title = title,
@@ -210,6 +246,10 @@ object SyncProtocolCodec {
       dailyReminderEnabled = obj.optBoolean("dailyReminderEnabled", false),
       dailyReminderHour = obj.optInt("dailyReminderHour", 9).coerceIn(0, 23),
       dailyReminderMinute = obj.optInt("dailyReminderMinute", 0).coerceIn(0, 59),
+      dailyReminderRandomEnabled = obj.optBoolean("dailyReminderRandomEnabled", false),
+      dailyReminderRandomCount = randomCount,
+      dailyReminderRandomStartHour = randomStartHr,
+      dailyReminderRandomEndHour = randomEndHr,
       completed = completed,
       completedAtMillis = completedAt,
       subtasks = subtasks,
@@ -338,16 +378,36 @@ object SyncProtocolCodec {
   private fun aimToJson(aim: AimItem, fallbackMillis: Long?): JSONObject {
     val created = aim.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
     val updated = aim.updatedAt?.toDate()?.time ?: created
+    val customYears = aim.customHorizonYears
+    val wireHorizon = when (aim.horizonTier) {
+      AimHorizon.THIS_MONTH -> "1M"
+      AimHorizon.QUARTER -> "3M"
+      AimHorizon.SIX_MONTHS -> "6M"
+      AimHorizon.THIS_YEAR -> "1Y"
+      AimHorizon.LONG_TERM -> if (customYears != null) "YEARS" else "ONGOING"
+    }
+    val wireStatus = when (aim.statusTier) {
+      AimStatus.ACTIVE -> "ACTIVE"
+      AimStatus.PAUSED -> "PAUSED"
+      AimStatus.COMPLETED, AimStatus.ARCHIVED -> "ACHIEVED"
+    }
     return JSONObject().apply {
       put("id", aim.id)
       put("title", aim.title)
       put("description", aim.description)
       put("category", aim.category)
-      put("horizon", aim.horizonTier.name)
-      aim.customHorizonYears?.let { put("horizonYears", it) }
-      put("status", aim.statusTier.name)
-      if (aim.targetAtMillis != null) put("targetAtMillis", aim.targetAtMillis)
-      if (aim.completedAtMillis != null) put("completedAtMillis", aim.completedAtMillis)
+      put("priority", "MEDIUM")
+      put("horizon", wireHorizon)
+      if (customYears != null) put("horizonYears", customYears)
+      put("status", wireStatus)
+      if (aim.targetAtMillis != null) {
+        put("targetAtMillis", aim.targetAtMillis)
+        put("targetDateKey", TimeBlockFormatters.dayKeyForMillis(aim.targetAtMillis))
+      }
+      if (aim.completedAtMillis != null) {
+        put("completedAtMillis", aim.completedAtMillis)
+        put("achievedAtMillis", aim.completedAtMillis)
+      }
       put(
         "milestones",
         JSONArray().apply {
@@ -394,12 +454,29 @@ object SyncProtocolCodec {
       }.take(AimItem.MAX_MILESTONES)
     } else emptyList()
 
-    val targetAt = if (obj.has("targetAtMillis") && !obj.isNull("targetAtMillis")) {
+    val rawTargetAt = if (obj.has("targetAtMillis") && !obj.isNull("targetAtMillis")) {
       obj.optLong("targetAtMillis", -1L).takeIf { it >= 0L }
     } else null
+    val rawTargetDateKey = obj.optString("targetDateKey", "").trim()
+      .ifEmpty { obj.optString("targetDayKey", "").trim() }
+    val targetAt = rawTargetAt ?: rawTargetDateKey.takeIf { DAY_KEY_REGEX.matches(it) }?.let { key ->
+      TimeBlockFormatters.parseDayKey(key)?.let { (y, m, d) ->
+        Calendar.getInstance().apply {
+          set(y, m, d, 12, 0, 0)
+          set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+      }
+    }
+
     val status = AimStatus.fromRaw(obj.optString("status"))
-    val completedAt = if (status == AimStatus.COMPLETED && obj.has("completedAtMillis") && !obj.isNull("completedAtMillis")) {
-      obj.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
+    val completedAt = if (status == AimStatus.COMPLETED) {
+      val primaryCompleted = if (obj.has("completedAtMillis") && !obj.isNull("completedAtMillis")) {
+        obj.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
+      } else null
+      val fallbackAchieved = if (obj.has("achievedAtMillis") && !obj.isNull("achievedAtMillis")) {
+        obj.optLong("achievedAtMillis", -1L).takeIf { it >= 0L }
+      } else null
+      primaryCompleted ?: fallbackAchieved
     } else null
 
     val explicitYears = if (obj.has("horizonYears") && !obj.isNull("horizonYears")) {
@@ -422,6 +499,90 @@ object SyncProtocolCodec {
       targetAtMillis = targetAt,
       milestones = milestones,
       completedAtMillis = completedAt,
+      createdAt = createdMillis?.let { Timestamp(Date(it)) },
+      updatedAt = Timestamp(Date(updatedMillis)),
+    )
+  }
+
+  private fun ledgerToJson(entry: LedgerEntryItem, fallbackMillis: Long?): JSONObject {
+    val created = entry.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
+    val updated = entry.updatedAt?.toDate()?.time ?: created
+    return JSONObject().apply {
+      put("id", entry.id)
+      put("type", entry.entryType.name)
+      put("itemKind", entry.kind.name)
+      put("title", entry.title)
+      put("counterparty", entry.counterparty)
+      put("notes", entry.notes)
+      put("principalAmount", entry.principalAmount)
+      if (!entry.currencySymbol.isNullOrBlank()) put("currencySymbol", entry.currencySymbol)
+      put("startDateKey", entry.startDateKey)
+      put("dueDateKey", entry.dueDateKey)
+      if (entry.dueTimeMinutes != null) put("dueTimeMinutes", entry.dueTimeMinutes)
+      put("dueAtMillis", entry.dueAtMillis)
+      if (!entry.returnedDateKey.isNullOrBlank()) put("returnedDateKey", entry.returnedDateKey)
+      put("status", entry.entryStatus.name)
+      put("paymentCycle", entry.cycle.name)
+      put("interestEnabled", entry.interestEnabled)
+      put("interestType", entry.interestCalcType.name)
+      put("interestRatePercent", entry.interestRatePercent)
+      put("interestRatePeriod", entry.ratePeriod.name)
+      put("compoundFrequency", entry.compoundPeriod.name)
+      put("reminderEnabled", entry.reminderEnabled)
+      put("createdAtMillis", created)
+      put("updatedAtMillis", updated)
+    }
+  }
+
+  private fun jsonToLedger(obj: JSONObject): LedgerEntryItem? {
+    val id = sanitizeId(obj.optString("id")) ?: return null
+    val title = obj.optString("title").trim().take(LedgerEntryItem.MAX_TITLE_LENGTH)
+    if (title.isEmpty()) return null
+    val createdMillis = obj.optLong("createdAtMillis", 0L).takeIf { it > 0L }
+    val updatedMillis = obj.optLong("updatedAtMillis", 0L).takeIf { it > 0L }
+      ?: createdMillis
+      ?: System.currentTimeMillis()
+    val fallbackDay = LedgerMathCalculator.todayDayKey()
+    val startDateKey = obj.optString("startDateKey").trim().takeIf { DAY_KEY_REGEX.matches(it) } ?: fallbackDay
+    val dueDateKey = obj.optString("dueDateKey").trim().takeIf { DAY_KEY_REGEX.matches(it) } ?: startDateKey
+    val dueTimeMinutes = if (obj.has("dueTimeMinutes") && !obj.isNull("dueTimeMinutes")) {
+      obj.optInt("dueTimeMinutes").coerceIn(0, 1439)
+    } else null
+    val dueAtMillis = obj.optLong("dueAtMillis", -1L).takeIf { it >= 0L }
+      ?: LedgerMathCalculator.computeDueAtMillis(dueDateKey, dueTimeMinutes, fallbackDay)
+    val returnedDateKey = if (obj.has("returnedDateKey") && !obj.isNull("returnedDateKey")) {
+      obj.optString("returnedDateKey").trim().takeIf { DAY_KEY_REGEX.matches(it) }
+    } else null
+    val currencySymbol = if (obj.has("currencySymbol") && !obj.isNull("currencySymbol")) {
+      obj.optString("currencySymbol").trim().take(LedgerEntryItem.MAX_CURRENCY_LENGTH).ifEmpty { null }
+    } else null
+    val principal = obj.optDouble("principalAmount", 0.0)
+      .takeIf { it.isFinite() }?.coerceIn(0.0, LedgerEntryItem.MAX_PRINCIPAL_AMOUNT) ?: 0.0
+    val rate = obj.optDouble("interestRatePercent", 0.0)
+      .takeIf { it.isFinite() }?.coerceIn(0.0, LedgerEntryItem.MAX_INTEREST_RATE) ?: 0.0
+
+    return LedgerEntryItem(
+      id = id,
+      type = LedgerEntryType.fromRaw(obj.optString("type")).name,
+      itemKind = LedgerItemKind.fromRaw(obj.optString("itemKind")).name,
+      title = title,
+      counterparty = obj.optString("counterparty", "").trim().take(LedgerEntryItem.MAX_COUNTERPARTY_LENGTH),
+      notes = obj.optString("notes", "").trim().take(LedgerEntryItem.MAX_NOTES_LENGTH),
+      principalAmount = principal,
+      currencySymbol = currencySymbol,
+      startDateKey = startDateKey,
+      dueDateKey = dueDateKey,
+      dueTimeMinutes = dueTimeMinutes,
+      dueAtMillis = dueAtMillis,
+      returnedDateKey = returnedDateKey,
+      status = LedgerStatus.fromRaw(obj.optString("status")).name,
+      paymentCycle = LedgerPaymentCycle.fromRaw(obj.optString("paymentCycle")).name,
+      interestEnabled = obj.optBoolean("interestEnabled", false),
+      interestType = LedgerInterestType.fromRaw(obj.optString("interestType")).name,
+      interestRatePercent = rate,
+      interestRatePeriod = LedgerInterestPeriod.fromRaw(obj.optString("interestRatePeriod")).name,
+      compoundFrequency = LedgerInterestPeriod.fromRaw(obj.optString("compoundFrequency")).name,
+      reminderEnabled = obj.optBoolean("reminderEnabled", true),
       createdAt = createdMillis?.let { Timestamp(Date(it)) },
       updatedAt = Timestamp(Date(updatedMillis)),
     )
@@ -544,6 +705,10 @@ Sync JSON Body (used for both POST request & response):
       "dailyReminderEnabled": false,
       "dailyReminderHour": 9,
       "dailyReminderMinute": 0,
+      "dailyReminderRandomEnabled": false,
+      "dailyReminderRandomCount": 2,
+      "dailyReminderRandomStartHour": 9,
+      "dailyReminderRandomEndHour": 21,
       "completed": false,
       "completedAtMillis": null,
       "subtasks": [
@@ -576,9 +741,10 @@ Sync JSON Body (used for both POST request & response):
       "title": "Launch Product Milestone",
       "description": "Long-term quarterly goal",
       "category": "Work",
-      "horizon": "QUARTER",
+      "priority": "MEDIUM",
+      "horizon": "3M",
       "status": "ACTIVE",
-      "targetAtMillis": null,
+      "targetDateKey": null,
       "milestones": [
         { "id": "m_1", "title": "Define scope", "completed": true }
       ],
@@ -586,10 +752,12 @@ Sync JSON Body (used for both POST request & response):
       "updatedAtMillis": 1733600000000
     }
   ],
+  "ledgerEntries": [],
   "deletedTaskIds": {},
   "deletedBlockIds": {},
   "deletedJournalIds": {},
-  "deletedAimIds": {}
+  "deletedAimIds": {},
+  "deletedLedgerIds": {}
 }
 """.trimIndent()
   }

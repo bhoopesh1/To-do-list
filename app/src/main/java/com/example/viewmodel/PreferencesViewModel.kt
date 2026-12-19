@@ -315,4 +315,10 @@ class PreferencesViewModel(
       preferencesRepository.setDesktopPairingToken(token)
     }
   }
+
+  fun setDefaultCurrencySymbol(symbol: String) {
+    viewModelScope.launch {
+      preferencesRepository.setDefaultCurrencySymbol(symbol)
+    }
+  }
 }

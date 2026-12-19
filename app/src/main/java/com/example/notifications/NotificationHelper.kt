@@ -72,14 +72,17 @@ object NotificationHelper {
     priorityLabel: String,
     deadlineMillis: Long? = null,
     isDailyReminder: Boolean = false,
+    isRandomDailyReminder: Boolean = false,
+    randomCount: Int = 2,
+    randomSlotIndex: Int = 0,
   ) {
     if (!hasNotificationPermission(context)) return
     ensureChannels(context)
 
-    val notificationId = if (isDailyReminder) {
-      (taskId.hashCode() and 0x3FFFFFFF) + 20000
-    } else {
-      (taskId.hashCode() and 0x3FFFFFFF) + 10000
+    val notificationId = when {
+      isRandomDailyReminder -> 0x60000000 or (("$taskId::$randomSlotIndex").hashCode() and 0x0FFFFFFF)
+      isDailyReminder -> (taskId.hashCode() and 0x3FFFFFFF) + 20000
+      else -> (taskId.hashCode() and 0x3FFFFFFF) + 10000
     }
 
     val intent = Intent(context, MainActivity::class.java).apply {
@@ -94,15 +97,24 @@ object NotificationHelper {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    val bodyText = if (isDailyReminder) {
-      val deadlineLabel = com.example.viewmodel.TaskMetricsCalculator.formatDueLabel(deadlineMillis)
-      if (deadlineLabel != null) {
-        "$priorityLabel priority · $category · Daily reminder · Deadline: $deadlineLabel"
-      } else {
-        "$priorityLabel priority · $category · Daily reminder"
+    val bodyText = when {
+      isRandomDailyReminder -> {
+        val deadlineLabel = com.example.viewmodel.TaskMetricsCalculator.formatDueLabel(deadlineMillis)
+        if (deadlineLabel != null) {
+          "$priorityLabel priority · $category · Random daily reminder (${randomCount}×/day) · Deadline: $deadlineLabel"
+        } else {
+          "$priorityLabel priority · $category · Random daily reminder (${randomCount}×/day)"
+        }
       }
-    } else {
-      "$priorityLabel priority · $category · Deadline due now"
+      isDailyReminder -> {
+        val deadlineLabel = com.example.viewmodel.TaskMetricsCalculator.formatDueLabel(deadlineMillis)
+        if (deadlineLabel != null) {
+          "$priorityLabel priority · $category · Daily reminder · Deadline: $deadlineLabel"
+        } else {
+          "$priorityLabel priority · $category · Daily reminder"
+        }
+      }
+      else -> "$priorityLabel priority · $category · Deadline due now"
     }
 
     val notification = NotificationCompat.Builder(context, CHANNEL_TASK_REMINDERS)

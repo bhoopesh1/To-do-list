@@ -183,6 +183,52 @@ test("Rejects @DocumentId id key, ghost fields, invalid priority, oversized titl
     tasksCol.doc("task_bad_min").set(validTaskPayload(ALICE_UID, { dailyReminderMinute: 60 }))
   );
 
+  // Accepts valid random daily reminder configuration and partial update
+  await assertSucceeds(
+    tasksCol.doc("task_random_ok").set(
+      validTaskPayload(ALICE_UID, {
+        dailyReminderRandomEnabled: true,
+        dailyReminderRandomCount: 4,
+        dailyReminderRandomStartHour: 8,
+        dailyReminderRandomEndHour: 20,
+      })
+    )
+  );
+  await assertSucceeds(
+    tasksCol.doc("task_random_ok").update({
+      dailyReminderRandomEnabled: true,
+      dailyReminderRandomCount: 6,
+      dailyReminderRandomStartHour: 10,
+      dailyReminderRandomEndHour: 10,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Rejects out-of-bounds random daily reminder count/hours or inverted window
+  await assertFails(
+    tasksCol.doc("task_bad_rand_count_low").set(
+      validTaskPayload(ALICE_UID, { dailyReminderRandomCount: 0 })
+    )
+  );
+  await assertFails(
+    tasksCol.doc("task_bad_rand_count_high").set(
+      validTaskPayload(ALICE_UID, { dailyReminderRandomCount: 7 })
+    )
+  );
+  await assertFails(
+    tasksCol.doc("task_bad_rand_start").set(
+      validTaskPayload(ALICE_UID, { dailyReminderRandomStartHour: 24 })
+    )
+  );
+  await assertFails(
+    tasksCol.doc("task_bad_rand_window").set(
+      validTaskPayload(ALICE_UID, {
+        dailyReminderRandomStartHour: 18,
+        dailyReminderRandomEndHour: 9,
+      })
+    )
+  );
+
   // Rejects future createdAt timestamp
   await assertFails(
     tasksCol
@@ -585,5 +631,118 @@ test("Aims: owner can create, list, update status/milestones/fields, link tasks/
   await assertSucceeds(aliceAims.doc("aim_1").delete());
   await assertSucceeds(aliceAims.doc("aim_multi_25").delete());
 });
+
+function validLedgerPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    type: "LEND",
+    itemKind: "MONEY",
+    title: "Emergency loan to Alex",
+    counterparty: "Alex Rivera",
+    notes: "Repay in 3 monthly installments",
+    principalAmount: 1500,
+    currencySymbol: "$",
+    startDateKey: "2026-12-01",
+    dueDateKey: "2027-03-01",
+    dueTimeMinutes: 1439,
+    dueAtMillis: Date.now() + 86400000 * 60,
+    status: "ACTIVE",
+    paymentCycle: "MONTHLY",
+    interestEnabled: true,
+    interestType: "SIMPLE",
+    interestRatePercent: 2,
+    interestRatePeriod: "MONTHLY",
+    compoundFrequency: "MONTHLY",
+    reminderEnabled: true,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("LedgerEntries: owner can create, list, mark returned, edit, and delete; rejects invalid fields and cross-user access", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceLedger = aliceDb.collection(`users/${ALICE_UID}/ledgerEntries`);
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/ledgerEntries`).get());
+  await assertFails(
+    unauthDb.collection(`users/${ALICE_UID}/ledgerEntries`).doc("l_unauth").set(validLedgerPayload(ALICE_UID))
+  );
+
+  // Create & list succeed
+  await assertSucceeds(aliceLedger.doc("ledger_1").set(validLedgerPayload(ALICE_UID)));
+  await assertSucceeds(aliceLedger.get());
+
+  // Partial status update (mark returned) succeeds
+  await assertSucceeds(
+    aliceLedger.doc("ledger_1").update({
+      status: "RETURNED",
+      returnedDateKey: "2027-02-20",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Full edit succeeds (reopen + switch to compound)
+  await assertSucceeds(
+    aliceLedger.doc("ledger_1").update({
+      type: "LEASE",
+      itemKind: "ITEM",
+      title: "Studio camera lease",
+      principalAmount: 2500,
+      currencySymbol: "₹",
+      status: "ACTIVE",
+      returnedDateKey: null,
+      interestType: "COMPOUND",
+      compoundFrequency: "YEARLY",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Cross-user denied
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/ledgerEntries`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/ledgerEntries`).doc("ledger_1").get());
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/ledgerEntries`).doc("ledger_1").update({
+      status: "RETURNED",
+      returnedDateKey: "2026-12-20",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/ledgerEntries`).doc("ledger_1").delete());
+
+  // Rejects invalid enums, out-of-bounds rate/amount/time, ghost keys, bad date key, @DocumentId id
+  await assertFails(aliceLedger.doc("l_bad_type").set(validLedgerPayload(ALICE_UID, { type: "GIFT" })));
+  await assertFails(aliceLedger.doc("l_bad_kind").set(validLedgerPayload(ALICE_UID, { itemKind: "SERVICE" })));
+  await assertFails(aliceLedger.doc("l_bad_status").set(validLedgerPayload(ALICE_UID, { status: "CLOSED" })));
+  await assertFails(aliceLedger.doc("l_bad_rate").set(validLedgerPayload(ALICE_UID, { interestRatePercent: 1001 })));
+  await assertFails(aliceLedger.doc("l_bad_amt").set(validLedgerPayload(ALICE_UID, { principalAmount: -5 })));
+  await assertFails(aliceLedger.doc("l_bad_time").set(validLedgerPayload(ALICE_UID, { dueTimeMinutes: 1440 })));
+  await assertFails(aliceLedger.doc("l_bad_date").set(validLedgerPayload(ALICE_UID, { startDateKey: "12-01-2026" })));
+  await assertFails(aliceLedger.doc("l_bad_curr").set(validLedgerPayload(ALICE_UID, { currencySymbol: "TOOLONGCURR" })));
+  await assertFails(aliceLedger.doc("l_ghost").set(validLedgerPayload(ALICE_UID, { extra: true })));
+  await assertFails(aliceLedger.doc("l_id").set(validLedgerPayload(ALICE_UID, { id: "l_id" })));
+
+  // Rejects immutable tampering
+  await assertFails(
+    aliceLedger.doc("ledger_1").update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    aliceLedger.doc("ledger_1").update({
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(aliceLedger.doc("ledger_1").delete());
+});
+
 
 

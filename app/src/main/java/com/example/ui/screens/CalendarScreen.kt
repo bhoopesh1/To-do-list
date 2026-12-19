@@ -72,10 +72,17 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.model.AimItem
 import com.example.data.model.CalendarRange
+import com.example.data.model.LedgerCalendarEvent
+import com.example.data.model.LedgerCalendarEventKind
+import com.example.data.model.LedgerEntryItem
+import com.example.data.model.LedgerItemKind
+import com.example.data.model.LedgerMathCalculator
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
+import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.UiState
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
 import com.example.ui.components.SubtaskReminderPickerDialog
@@ -131,6 +138,9 @@ fun CalendarScreen(
   tasksIndex: CalendarTasksIndex,
   unscheduledActiveTasks: List<TaskItem>,
   aimsById: Map<String, AimItem> = emptyMap(),
+  ledgerEntries: List<LedgerEntryItem> = emptyList(),
+  defaultCurrencySymbol: String = "",
+  onOpenLedgerEntry: (String) -> Unit = {},
   onRefreshToday: () -> Unit,
   isOnline: Boolean,
   hasPendingWrites: Boolean,
@@ -150,6 +160,20 @@ fun CalendarScreen(
   var selectedDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
   var anchorDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
   var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
+
+  val ledgerEventsByDay = remember(ledgerEntries, anchorDay) {
+    if (ledgerEntries.isEmpty()) {
+      emptyMap()
+    } else {
+      val start = anchorDay.shiftDays(-400)
+      val end = anchorDay.shiftDays(400)
+      LedgerMathCalculator.buildCalendarEventsByDay(
+        entries = ledgerEntries,
+        rangeStartKey = TimeBlockFormatters.dayKeyFor(start.year, start.month, start.dayOfMonth),
+        rangeEndKey = TimeBlockFormatters.dayKeyFor(end.year, end.month, end.dayOfMonth),
+      )
+    }
+  }
 
   LifecycleResumeEffect(Unit) {
     onRefreshToday()
@@ -398,6 +422,9 @@ fun CalendarScreen(
               day = selectedDay,
               todayKey = todayKey,
               dayTasks = tasksIndex.tasksFor(selectedDay),
+              dayLedgerEvents = ledgerEventsByDay[selectedDay.toIsoKey()].orEmpty(),
+              defaultCurrencySymbol = defaultCurrencySymbol,
+              onOpenLedgerEntry = onOpenLedgerEntry,
               unscheduledTodayTasks = if (selectedDay == todayKey) unscheduledActiveTasks else emptyList(),
               aimsById = aimsById,
               onToggleTaskComplete = onToggleTaskComplete,
@@ -417,6 +444,9 @@ fun CalendarScreen(
               todayKey = todayKey,
               selectedDay = selectedDay,
               tasksIndex = tasksIndex,
+              ledgerEventsByDay = ledgerEventsByDay,
+              defaultCurrencySymbol = defaultCurrencySymbol,
+              onOpenLedgerEntry = onOpenLedgerEntry,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
               onEditTask = onEditTask,
@@ -428,6 +458,9 @@ fun CalendarScreen(
               selectedDay = selectedDay,
               todayKey = todayKey,
               tasksIndex = tasksIndex,
+              ledgerEventsByDay = ledgerEventsByDay,
+              defaultCurrencySymbol = defaultCurrencySymbol,
+              onOpenLedgerEntry = onOpenLedgerEntry,
               aimsById = aimsById,
               onSelectDay = {
                 selectedDay = it
@@ -452,6 +485,9 @@ fun CalendarScreen(
               selectedDay = selectedDay,
               todayKey = todayKey,
               tasksIndex = tasksIndex,
+              ledgerEventsByDay = ledgerEventsByDay,
+              defaultCurrencySymbol = defaultCurrencySymbol,
+              onOpenLedgerEntry = onOpenLedgerEntry,
               aimsById = aimsById,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
@@ -472,6 +508,9 @@ fun CalendarScreen(
               selectedDay = selectedDay,
               todayKey = todayKey,
               tasksIndex = tasksIndex,
+              ledgerEventsByDay = ledgerEventsByDay,
+              defaultCurrencySymbol = defaultCurrencySymbol,
+              onOpenLedgerEntry = onOpenLedgerEntry,
               aimsById = aimsById,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
@@ -575,6 +614,9 @@ private fun OneDayTimelineView(
   day: CalendarDayKey,
   todayKey: CalendarDayKey,
   dayTasks: List<TaskItem>,
+  dayLedgerEvents: List<LedgerCalendarEvent> = emptyList(),
+  defaultCurrencySymbol: String = "",
+  onOpenLedgerEntry: (String) -> Unit = {},
   unscheduledTodayTasks: List<TaskItem>,
   aimsById: Map<String, AimItem>,
   onToggleTaskComplete: (TaskItem) -> Unit,
@@ -597,6 +639,15 @@ private fun OneDayTimelineView(
         cal.get(Calendar.HOUR_OF_DAY)
       } else if (task.dailyReminderEnabled) {
         task.dailyReminderHour.coerceIn(0, 23)
+      } else if (task.dailyReminderRandomEnabled) {
+        val slots = TaskMetricsCalculator.computeDailyRandomReminderSlots(
+          taskId = task.id,
+          dayKey = TimeBlockFormatters.dayKeyFor(day.year, day.month, day.dayOfMonth),
+          count = task.dailyReminderRandomCount,
+          startHour = task.dailyReminderRandomStartHour,
+          endHour = task.dailyReminderRandomEndHour,
+        )
+        (slots.firstOrNull()?.div(60) ?: task.dailyReminderRandomStartHour).coerceIn(0, 23)
       } else if (due != null) {
         cal.timeInMillis = due
         cal.get(Calendar.HOUR_OF_DAY)
@@ -657,6 +708,23 @@ private fun OneDayTimelineView(
         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(4.dp))
         Text("Add task", maxLines = 1)
+      }
+    }
+
+    if (dayLedgerEvents.isNotEmpty()) {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 4.dp),
+      ) {
+        dayLedgerEvents.forEach { evt ->
+          LedgerCalendarEventRow(
+            event = evt,
+            defaultCurrencySymbol = defaultCurrencySymbol,
+            onClick = { onOpenLedgerEntry(evt.entryId) },
+          )
+        }
       }
     }
 
@@ -827,6 +895,9 @@ private fun MultiDayColumnsView(
   todayKey: CalendarDayKey,
   selectedDay: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
+  ledgerEventsByDay: Map<String, List<LedgerCalendarEvent>> = emptyMap(),
+  defaultCurrencySymbol: String = "",
+  onOpenLedgerEntry: (String) -> Unit = {},
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onEditTask: (TaskItem) -> Unit,
@@ -909,7 +980,8 @@ private fun MultiDayColumnsView(
               .verticalScroll(rememberScrollState())
               .padding(6.dp),
           ) {
-            if (dayTasks.isEmpty()) {
+            val dayLedgerEvents = ledgerEventsByDay[day.toIsoKey()].orEmpty()
+            if (dayTasks.isEmpty() && dayLedgerEvents.isEmpty()) {
               Text(
                 text = "Clear",
                 style = MaterialTheme.typography.bodySmall,
@@ -920,6 +992,14 @@ private fun MultiDayColumnsView(
                   .padding(vertical = 16.dp),
               )
             } else {
+              dayLedgerEvents.forEach { evt ->
+                key(evt.key) {
+                  LedgerCalendarEventPill(
+                    event = evt,
+                    onClick = { onOpenLedgerEntry(evt.entryId) },
+                  )
+                }
+              }
               dayTasks.forEach { task ->
                 key(task.id) {
                   CompactSchedulePill(
@@ -959,6 +1039,9 @@ private fun OneWeekCalendarView(
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
+  ledgerEventsByDay: Map<String, List<LedgerCalendarEvent>> = emptyMap(),
+  defaultCurrencySymbol: String = "",
+  onOpenLedgerEntry: (String) -> Unit = {},
   aimsById: Map<String, AimItem>,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
@@ -980,6 +1063,9 @@ private fun OneWeekCalendarView(
         todayKey = todayKey,
         selectedDay = selectedDay,
         tasksIndex = tasksIndex,
+        ledgerEventsByDay = ledgerEventsByDay,
+        defaultCurrencySymbol = defaultCurrencySymbol,
+        onOpenLedgerEntry = onOpenLedgerEntry,
         onSelectDay = onSelectDay,
         onToggleTaskComplete = onToggleTaskComplete,
         onEditTask = onEditTask,
@@ -1001,6 +1087,7 @@ private fun OneWeekCalendarView(
               isToday = day == todayKey,
               isSelected = day == selectedDay,
               daySummary = tasksIndex.byDay[day],
+              hasLedgerEvents = !ledgerEventsByDay[day.toIsoKey()].isNullOrEmpty(),
               onClick = { onSelectDay(day) },
               modifier = Modifier.weight(1f),
             )
@@ -1011,6 +1098,9 @@ private fun OneWeekCalendarView(
           selectedDay = selectedDay,
           todayKey = todayKey,
           dayTasks = tasksIndex.tasksFor(selectedDay),
+          dayLedgerEvents = ledgerEventsByDay[selectedDay.toIsoKey()].orEmpty(),
+          defaultCurrencySymbol = defaultCurrencySymbol,
+          onOpenLedgerEntry = onOpenLedgerEntry,
           aimsById = aimsById,
           onToggleTaskComplete = onToggleTaskComplete,
           onToggleSubtask = onToggleSubtask,
@@ -1036,6 +1126,9 @@ private fun TwoWeeksOrMonthGridView(
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
+  ledgerEventsByDay: Map<String, List<LedgerCalendarEvent>> = emptyMap(),
+  defaultCurrencySymbol: String = "",
+  onOpenLedgerEntry: (String) -> Unit = {},
   aimsById: Map<String, AimItem>,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
@@ -1078,6 +1171,7 @@ private fun TwoWeeksOrMonthGridView(
             todayKey = todayKey,
             selectedDay = selectedDay,
             tasksIndex = tasksIndex,
+            ledgerEventsByDay = ledgerEventsByDay,
             onSelectDay = onSelectDay,
           )
         }
@@ -1095,6 +1189,9 @@ private fun TwoWeeksOrMonthGridView(
             selectedDay = selectedDay,
             todayKey = todayKey,
             dayTasks = tasksIndex.tasksFor(selectedDay),
+            dayLedgerEvents = ledgerEventsByDay[selectedDay.toIsoKey()].orEmpty(),
+            defaultCurrencySymbol = defaultCurrencySymbol,
+            onOpenLedgerEntry = onOpenLedgerEntry,
             aimsById = aimsById,
             onToggleTaskComplete = onToggleTaskComplete,
             onToggleSubtask = onToggleSubtask,
@@ -1123,6 +1220,7 @@ private fun TwoWeeksOrMonthGridView(
             todayKey = todayKey,
             selectedDay = selectedDay,
             tasksIndex = tasksIndex,
+            ledgerEventsByDay = ledgerEventsByDay,
             onSelectDay = onSelectDay,
           )
         }
@@ -1131,6 +1229,9 @@ private fun TwoWeeksOrMonthGridView(
           selectedDay = selectedDay,
           todayKey = todayKey,
           dayTasks = tasksIndex.tasksFor(selectedDay),
+          dayLedgerEvents = ledgerEventsByDay[selectedDay.toIsoKey()].orEmpty(),
+          defaultCurrencySymbol = defaultCurrencySymbol,
+          onOpenLedgerEntry = onOpenLedgerEntry,
           aimsById = aimsById,
           onToggleTaskComplete = onToggleTaskComplete,
           onToggleSubtask = onToggleSubtask,
@@ -1171,6 +1272,7 @@ private fun CalendarRowsBlock(
   todayKey: CalendarDayKey,
   selectedDay: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
+  ledgerEventsByDay: Map<String, List<LedgerCalendarEvent>> = emptyMap(),
   onSelectDay: (CalendarDayKey) -> Unit,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1187,6 +1289,7 @@ private fun CalendarRowsBlock(
             isToday = day == todayKey,
             isSelected = day == selectedDay,
             daySummary = tasksIndex.byDay[day],
+            hasLedgerEvents = !ledgerEventsByDay[day.toIsoKey()].isNullOrEmpty(),
             onClick = { onSelectDay(day) },
             modifier = Modifier.weight(1f),
           )
@@ -1204,6 +1307,7 @@ private fun CalendarGridDayCell(
   isToday: Boolean,
   isSelected: Boolean,
   daySummary: CalendarDaySummary?,
+  hasLedgerEvents: Boolean = false,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -1256,12 +1360,12 @@ private fun CalendarGridDayCell(
 
     Spacer(modifier = Modifier.height(3.dp))
 
-    if (dayTasks.isNotEmpty()) {
+    if (dayTasks.isNotEmpty() || hasLedgerEvents) {
       Row(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        dayTasks.take(3).forEach { task ->
+        dayTasks.take(if (hasLedgerEvents) 2 else 3).forEach { task ->
           val dotColor = if (isSelected) {
             MaterialTheme.colorScheme.onPrimary
           } else if (task.completed) {
@@ -1273,6 +1377,16 @@ private fun CalendarGridDayCell(
             modifier = Modifier
               .size(5.dp)
               .background(dotColor, CircleShape),
+          )
+        }
+        if (hasLedgerEvents) {
+          Box(
+            modifier = Modifier
+              .size(5.dp)
+              .background(
+                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.tertiary,
+                shape = CircleShape,
+              ),
           )
         }
       }
@@ -1287,6 +1401,9 @@ private fun SelectedDayAgendaPane(
   selectedDay: CalendarDayKey,
   todayKey: CalendarDayKey,
   dayTasks: List<TaskItem>,
+  dayLedgerEvents: List<LedgerCalendarEvent> = emptyList(),
+  defaultCurrencySymbol: String = "",
+  onOpenLedgerEntry: (String) -> Unit = {},
   aimsById: Map<String, AimItem>,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
@@ -1320,8 +1437,14 @@ private fun SelectedDayAgendaPane(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+        val summaryText = when {
+          dayTasks.isEmpty() && dayLedgerEvents.isEmpty() -> "No tasks scheduled"
+          dayLedgerEvents.isEmpty() -> "${dayTasks.size} scheduled"
+          dayTasks.isEmpty() -> "${dayLedgerEvents.size} ledger ${if (dayLedgerEvents.size == 1) "event" else "events"}"
+          else -> "${dayTasks.size} scheduled · ${dayLedgerEvents.size} ledger"
+        }
         Text(
-          text = if (dayTasks.isEmpty()) "No tasks scheduled" else "${dayTasks.size} scheduled",
+          text = summaryText,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1339,7 +1462,7 @@ private fun SelectedDayAgendaPane(
       }
     }
 
-    if (dayTasks.isEmpty()) {
+    if (dayTasks.isEmpty() && dayLedgerEvents.isEmpty()) {
       Box(
         modifier = Modifier
           .fillMaxWidth()
@@ -1362,6 +1485,18 @@ private fun SelectedDayAgendaPane(
           .weight(1f),
       ) {
         items(
+          items = dayLedgerEvents,
+          key = { it.key },
+          contentType = { "ledger_event" },
+        ) { evt ->
+          LedgerCalendarEventRow(
+            event = evt,
+            defaultCurrencySymbol = defaultCurrencySymbol,
+            onClick = { onOpenLedgerEntry(evt.entryId) },
+            modifier = Modifier.animateItem(),
+          )
+        }
+        items(
           items = dayTasks,
           key = { it.id },
           contentType = { "task_card" },
@@ -1379,6 +1514,130 @@ private fun SelectedDayAgendaPane(
             modifier = Modifier.animateItem(),
           )
         }
+      }
+    }
+  }
+}
+
+private fun CalendarDayKey.toIsoKey(): String =
+  TimeBlockFormatters.dayKeyFor(year, month, dayOfMonth)
+
+@Composable
+private fun LedgerCalendarEventRow(
+  event: LedgerCalendarEvent,
+  defaultCurrencySymbol: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val isDue = event.kind == LedgerCalendarEventKind.DUE
+  val containerColor = if (isDue) {
+    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f)
+  } else {
+    MaterialTheme.colorScheme.surfaceContainerLow
+  }
+  val contentColor = if (isDue) {
+    MaterialTheme.colorScheme.onTertiaryContainer
+  } else {
+    MaterialTheme.colorScheme.onSurface
+  }
+  val amountText = if (event.entry.kind == LedgerItemKind.MONEY && event.entry.principalAmount > 0.0) {
+    val sym = LedgerMathCalculator.resolveCurrencySymbol(event.entry.currencySymbol, defaultCurrencySymbol)
+    LedgerMathCalculator.formatAmount(event.entry.principalAmount, sym)
+  } else null
+
+  Surface(
+    onClick = onClick,
+    color = containerColor,
+    contentColor = contentColor,
+    shape = MaterialTheme.shapes.medium,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = if (isDue) 0.5f else 0.25f)),
+    modifier = modifier
+      .fillMaxWidth()
+      .heightIn(min = 48.dp)
+      .testTag("calendar_ledger_event_${event.key}"),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.AccountBalanceWallet,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.tertiary,
+        modifier = Modifier.size(18.dp),
+      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = event.entry.title,
+          style = MaterialTheme.typography.titleSmall,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = buildString {
+            append(event.label)
+            if (event.entry.counterparty.isNotBlank()) {
+              append(" · ")
+              append(event.entry.counterparty)
+            }
+          },
+          style = MaterialTheme.typography.bodySmall,
+          color = contentColor.copy(alpha = 0.8f),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (amountText != null) {
+        Text(
+          text = amountText,
+          style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+          maxLines = 1,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun LedgerCalendarEventPill(
+  event: LedgerCalendarEvent,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+    shape = RoundedCornerShape(8.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 48.dp)
+      .testTag("calendar_ledger_pill_${event.key}"),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.AccountBalanceWallet,
+        contentDescription = null,
+        modifier = Modifier.size(13.dp),
+      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = event.entry.title,
+          style = MaterialTheme.typography.labelMedium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = event.label,
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
     }
   }
@@ -1513,6 +1772,16 @@ private fun CompactSchedulePill(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
           )
+        } else if (showTime && task.dailyReminderRandomEnabled) {
+          Text(
+            text = "Rand ${task.dailyReminderRandomCount}×",
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontFamily = JetBrainsMonoFontFamily,
+              fontSize = 10.sp,
+            ),
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+          )
         }
       }
     }
@@ -1535,7 +1804,7 @@ internal fun buildCalendarTasksIndex(
       if (list.none { it.id == task.id }) list.add(task)
     }
 
-    if (task.dailyReminderEnabled && !task.completed) {
+    if ((task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed) {
       val endKey = when {
         deadlineKey != null && deadlineKey < todayKey -> null
         deadlineKey != null && deadlineKey < horizonKey -> deadlineKey

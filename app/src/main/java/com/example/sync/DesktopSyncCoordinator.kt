@@ -4,12 +4,14 @@ import android.content.Context
 import android.util.Log
 import com.example.data.model.AimItem
 import com.example.data.model.JournalEntryItem
+import com.example.data.model.LedgerEntryItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockItem
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.AimDataSource
 import com.example.data.repository.JournalDataSource
+import com.example.data.repository.LedgerDataSource
 import com.example.data.repository.TaskDataSource
 import com.example.data.repository.TimeBlockDataSource
 import kotlinx.coroutines.CancellationException
@@ -39,10 +41,12 @@ class DesktopSyncCoordinator(
   private val timeBlockDataSource: TimeBlockDataSource,
   private val journalDataSource: JournalDataSource,
   private val aimDataSource: AimDataSource,
+  private val ledgerDataSource: LedgerDataSource,
   private val tasksFlow: StateFlow<List<TaskItem>>,
   private val blocksFlow: StateFlow<List<TimeBlockItem>>,
   private val journalFlow: StateFlow<List<JournalEntryItem>>,
   private val aimsFlow: StateFlow<List<AimItem>>,
+  private val ledgerFlow: StateFlow<List<LedgerEntryItem>>,
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val syncMutex = Mutex()
@@ -97,13 +101,14 @@ class DesktopSyncCoordinator(
     }
 
     scope.launch {
-      combine(tasksFlow, blocksFlow, journalFlow, aimsFlow) { tasks, blocks, journal, aims ->
+      combine(tasksFlow, blocksFlow, journalFlow, aimsFlow, ledgerFlow) { tasks, blocks, journal, aims, ledger ->
         val now = System.currentTimeMillis()
         tasks.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
         blocks.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
         journal.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
         aims.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
-        "${tasks.hashCode()}_${blocks.hashCode()}_${journal.hashCode()}_${aims.hashCode()}"
+        ledger.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
+        "${tasks.hashCode()}_${blocks.hashCode()}_${journal.hashCode()}_${aims.hashCode()}_${ledger.hashCode()}"
       }.collectLatest { signature ->
         val prev = lastKnownSignature
         lastKnownSignature = signature
@@ -799,7 +804,7 @@ class DesktopSyncCoordinator(
                 endpoint = "POST /api/v1/sync",
                 peerAddress = targetHost,
                 statusCode = 200,
-                summary = "Synced ${merged.aims.size}A · ${merged.tasks.size}T · ${merged.timeBlocks.size}B · ${merged.journalEntries.size}J",
+                summary = "Synced ${merged.aims.size}A · ${merged.tasks.size}T · ${merged.timeBlocks.size}B · ${merged.journalEntries.size}J · ${merged.ledgerEntries.size}L",
                 isSuccess = true,
               ),
             )
@@ -855,10 +860,12 @@ class DesktopSyncCoordinator(
       timeBlocks = blocksFlow.value,
       journalEntries = journalFlow.value,
       aims = aimsFlow.value,
+      ledgerEntries = ledgerFlow.value,
       deletedTaskIds = tombstones.deletedTasks,
       deletedBlockIds = tombstones.deletedBlocks,
       deletedJournalIds = tombstones.deletedJournalEntries,
       deletedAimIds = tombstones.deletedAims,
+      deletedLedgerIds = tombstones.deletedLedgerEntries,
       appliedChanges = 0,
     )
   }
@@ -871,6 +878,7 @@ class DesktopSyncCoordinator(
     val localBlocks = blocksFlow.value
     val localJournal = journalFlow.value
     val localAims = aimsFlow.value
+    val localLedger = ledgerFlow.value
     val localTombstones = tombstoneStore.getSnapshot()
 
     val plan = SyncMergeEngine.computeMergePlan(
@@ -878,6 +886,7 @@ class DesktopSyncCoordinator(
       localBlocks = localBlocks,
       localJournalEntries = localJournal,
       localAims = localAims,
+      localLedgerEntries = localLedger,
       localTombstones = localTombstones,
       remotePayload = incoming,
       localTimestampFallbacks = localMutationFallbacks,
@@ -923,15 +932,25 @@ class DesktopSyncCoordinator(
         .onFailure { Log.w(TAG, "Failed deleting synced journal $id", it) }
     }
 
+    plan.ledgerEntries.upsertsFromRemote.forEach { target ->
+      ledgerDataSource.upsertEntryFromSync(target.item, target.existsLocally)
+        .onFailure { Log.w(TAG, "Failed applying synced ledger ${target.item.id}", it) }
+    }
+    plan.ledgerEntries.deletesLocally.forEach { id ->
+      ledgerDataSource.deleteEntry(id)
+        .onFailure { Log.w(TAG, "Failed deleting synced ledger $id", it) }
+    }
+
     tombstoneStore.replaceMerged(
       deletedTasks = plan.tasks.mergedTombstones,
       deletedBlocks = plan.blocks.mergedTombstones,
       deletedJournalEntries = plan.journalEntries.mergedTombstones,
       deletedAims = plan.aims.mergedTombstones,
+      deletedLedgerEntries = plan.ledgerEntries.mergedTombstones,
     )
 
     val now = System.currentTimeMillis()
-    val summary = "${plan.aims.mergedItems.size} aims · ${plan.tasks.mergedItems.size} tasks · ${plan.blocks.mergedItems.size} blocks · ${plan.journalEntries.mergedItems.size} journal ($sourceName)"
+    val summary = "${plan.aims.mergedItems.size} aims · ${plan.tasks.mergedItems.size} tasks · ${plan.blocks.mergedItems.size} blocks · ${plan.journalEntries.mergedItems.size} journal · ${plan.ledgerEntries.mergedItems.size} ledger ($sourceName)"
     preferencesRepository.recordDesktopSyncSuccess(now, summary)
 
     _uiState.value = _uiState.value.copy(
@@ -952,10 +971,12 @@ class DesktopSyncCoordinator(
       timeBlocks = plan.blocks.mergedItems,
       journalEntries = plan.journalEntries.mergedItems,
       aims = plan.aims.mergedItems,
+      ledgerEntries = plan.ledgerEntries.mergedItems,
       deletedTaskIds = plan.tasks.mergedTombstones,
       deletedBlockIds = plan.blocks.mergedTombstones,
       deletedJournalIds = plan.journalEntries.mergedTombstones,
       deletedAimIds = plan.aims.mergedTombstones,
+      deletedLedgerIds = plan.ledgerEntries.mergedTombstones,
       appliedChanges = plan.localMutationCount,
     )
   }

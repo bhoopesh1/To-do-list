@@ -62,6 +62,7 @@ data class AppPreferences(
   val desktopPairingToken: String = "",
   val lastDesktopSyncAtMillis: Long = 0L,
   val lastDesktopSyncSummary: String = "",
+  val defaultCurrencySymbol: String = "",
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -105,6 +106,7 @@ class PreferencesRepository(private val context: Context) {
         desktopPairingToken = prefs[KEY_DESKTOP_PAIRING_TOKEN] ?: "",
         lastDesktopSyncAtMillis = prefs[KEY_LAST_DESKTOP_SYNC_AT_MILLIS] ?: 0L,
         lastDesktopSyncSummary = prefs[KEY_LAST_DESKTOP_SYNC_SUMMARY] ?: "",
+        defaultCurrencySymbol = prefs[KEY_DEFAULT_CURRENCY_SYMBOL] ?: "",
       )
     }
 
@@ -289,6 +291,12 @@ class PreferencesRepository(private val context: Context) {
     }
   }
 
+  suspend fun setDefaultCurrencySymbol(symbol: String) {
+    dataStore.edit {
+      it[KEY_DEFAULT_CURRENCY_SYMBOL] = symbol.trim().take(8)
+    }
+  }
+
   companion object {
     const val MIN_INTERVAL_MINUTES = 5
     const val MAX_INTERVAL_MINUTES = 720
@@ -337,5 +345,6 @@ class PreferencesRepository(private val context: Context) {
     private val KEY_DESKTOP_PAIRING_TOKEN = stringPreferencesKey("desktop_pairing_token")
     private val KEY_LAST_DESKTOP_SYNC_AT_MILLIS = longPreferencesKey("last_desktop_sync_at_millis")
     private val KEY_LAST_DESKTOP_SYNC_SUMMARY = stringPreferencesKey("last_desktop_sync_summary")
+    private val KEY_DEFAULT_CURRENCY_SYMBOL = stringPreferencesKey("default_currency_symbol")
   }
 }

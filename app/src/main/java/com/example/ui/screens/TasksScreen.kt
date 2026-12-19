@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewDay
@@ -140,6 +141,7 @@ fun TasksScreen(
   onUpdateSubtaskReminder: ((TaskItem, String, Long?, Boolean) -> Unit)? = null,
   onRequestNotificationPermission: (() -> Unit)? = null,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
+  onMoveToActive: ((TaskItem, Long) -> Unit)? = null,
   onDeleteTask: (TaskItem) -> Unit,
   onNewTaskClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -150,6 +152,7 @@ fun TasksScreen(
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
+    var rescheduleTarget by remember { mutableStateOf<TaskItem?>(null) }
     val hasSecondaryFilter = selectedPriority != null || selectedCategory != null || !selectedAimId.isNullOrBlank()
     val showSearchBar = searchExpanded || searchQuery.isNotBlank()
     val showSecondaryFilters = filtersExpanded || hasSecondaryFilter
@@ -471,27 +474,52 @@ fun TasksScreen(
                   key = { it.id },
                   contentType = { "task_card" },
                 ) { task ->
-                  EditorialTaskCard(
-                    task = task,
-                    isSelected = isExpandedListDetail && selectedTask?.id == task.id,
-                    isScheduledInBlock = task.id in scheduledBlockTaskIds,
-                    aimTitle = task.aimId?.let { aimsById[it]?.title },
-                    onAimClick = task.aimId?.takeIf { aimsById.containsKey(it) }?.let { aimId ->
-                      { onToggleAimFilter(aimId) }
-                    },
-                    onToggleComplete = { onToggleTaskComplete(task) },
-                    onToggleSubtask = onToggleSubtask?.let { cb -> { subtaskId -> cb(task, subtaskId) } },
-                    onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
-                    onMoveSubtask = onMoveSubtask?.let { cb -> { from, to -> cb(task, from, to) } },
-                    onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
-                      { sub -> reminderDialogTarget = task to sub }
-                    },
-                    onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(task) } },
-                    onSingleTap = if (isExpandedListDetail) { { onSelectTask(task) } } else null,
-                    onClick = { onEditTask(task) },
-                    onDelete = { onDeleteTask(task) },
+                  val isTaskOverdue = remember(task.completed, task.dueAtMillis) {
+                    TaskMetricsCalculator.isOverdue(task)
+                  }
+                  Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.animateItem(),
-                  )
+                  ) {
+                    EditorialTaskCard(
+                      task = task,
+                      isSelected = isExpandedListDetail && selectedTask?.id == task.id,
+                      isScheduledInBlock = task.id in scheduledBlockTaskIds,
+                      aimTitle = task.aimId?.let { aimsById[it]?.title },
+                      onAimClick = task.aimId?.takeIf { aimsById.containsKey(it) }?.let { aimId ->
+                        { onToggleAimFilter(aimId) }
+                      },
+                      onToggleComplete = { onToggleTaskComplete(task) },
+                      onToggleSubtask = onToggleSubtask?.let { cb -> { subtaskId -> cb(task, subtaskId) } },
+                      onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
+                      onMoveSubtask = onMoveSubtask?.let { cb -> { from, to -> cb(task, from, to) } },
+                      onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
+                        { sub -> reminderDialogTarget = task to sub }
+                      },
+                      onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(task) } },
+                      onSingleTap = if (isExpandedListDetail) { { onSelectTask(task) } } else null,
+                      onClick = { onEditTask(task) },
+                      onDelete = { onDeleteTask(task) },
+                    )
+                    if (isTaskOverdue && onMoveToActive != null) {
+                      OutlinedButton(
+                        onClick = { rescheduleTarget = task },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                          .heightIn(min = 48.dp)
+                          .padding(start = 4.dp)
+                          .testTag("task_move_to_active_${task.id}"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Outlined.Schedule,
+                          contentDescription = null,
+                          modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Move to Active", maxLines = 1)
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -546,6 +574,7 @@ fun TasksScreen(
                 { sub -> reminderDialogTarget = selectedTask to sub }
               },
               onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(selectedTask) } },
+              onMoveToActive = onMoveToActive?.let { { rescheduleTarget = selectedTask } },
               onEdit = { onEditTask(selectedTask) },
               onDelete = { onDeleteTask(selectedTask) },
               onClose = onClearSelectedTask,
@@ -566,6 +595,17 @@ fun TasksScreen(
         onDismiss = { reminderDialogTarget = null },
       )
     }
+
+    rescheduleTarget?.let { target ->
+      MoveToActiveDialog(
+        taskTitle = target.title,
+        onDismiss = { rescheduleTarget = null },
+        onConfirm = { newDueAtMillis ->
+          onMoveToActive?.invoke(target, newDueAtMillis)
+          rescheduleTarget = null
+        },
+      )
+    }
   }
 }
 
@@ -581,6 +621,7 @@ private fun TaskDetailPane(
   onMoveSubtask: ((Int, Int) -> Unit)? = null,
   onEditSubtaskReminder: ((SubtaskItem) -> Unit)? = null,
   onAddToTimeBlock: (() -> Unit)? = null,
+  onMoveToActive: (() -> Unit)? = null,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
   onClose: () -> Unit,
@@ -685,6 +726,51 @@ private fun TaskDetailPane(
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.primary,
             )
+          }
+        }
+
+        if (task.dailyReminderRandomEnabled) {
+          val startHr = task.dailyReminderRandomStartHour.coerceIn(0, 23)
+          val endHr = task.dailyReminderRandomEndHour.coerceIn(startHr, 23)
+          val todaySlots = remember(
+            task.id,
+            task.dailyReminderRandomCount,
+            startHr,
+            endHr,
+          ) {
+            TaskMetricsCalculator.computeDailyRandomReminderSlots(
+              taskId = task.id,
+              dayKey = com.example.data.model.TimeBlockFormatters.dayKeyForMillis(),
+              count = task.dailyReminderRandomCount,
+              startHour = startHr,
+              endHour = endHr,
+            )
+          }
+          val slotsText = todaySlots.joinToString(" · ") { TaskMetricsCalculator.formatMinuteOfDay(it) }
+          Row(verticalAlignment = Alignment.Top) {
+            Icon(
+              imageVector = Icons.Outlined.Shuffle,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+              Text(
+                text = "Random ${task.dailyReminderRandomCount}×/day (${TaskMetricsCalculator.formatHourChoice(startHr)} – ${TaskMetricsCalculator.formatHourChoice(endHr)})",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              if (slotsText.isNotBlank()) {
+                Text(
+                  text = "Today: $slotsText",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
           }
         }
 
@@ -1025,6 +1111,22 @@ private fun TaskDetailPane(
       Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
       Spacer(modifier = Modifier.width(8.dp))
       Text(if (task.completed) "Mark as active" else "Mark as completed", maxLines = 1)
+    }
+
+    if (isOverdue && onMoveToActive != null) {
+      Spacer(modifier = Modifier.height(10.dp))
+      OutlinedButton(
+        onClick = onMoveToActive,
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .testTag("detail_move_to_active_button"),
+        shape = MaterialTheme.shapes.medium,
+      ) {
+        Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Move to Active", maxLines = 1)
+      }
     }
 
     if (onAddToTimeBlock != null) {

@@ -6,15 +6,18 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.example.data.model.TaskItem
+import com.example.data.model.TimeBlockFormatters
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.IntervalNotificationMode
 import com.example.data.preferences.PreferencesRepository
+import com.example.viewmodel.TaskMetricsCalculator
 import java.util.Calendar
 import kotlin.random.Random
 
 object ReminderScheduler {
   const val ACTION_TASK_REMINDER = "com.example.cadence.ACTION_TASK_REMINDER"
   const val ACTION_DAILY_TASK_REMINDER = "com.example.cadence.ACTION_DAILY_TASK_REMINDER"
+  const val ACTION_RANDOM_DAILY_TASK_REMINDER = "com.example.cadence.ACTION_RANDOM_DAILY_TASK_REMINDER"
   const val ACTION_SUBTASK_REMINDER = "com.example.cadence.ACTION_SUBTASK_REMINDER"
   const val ACTION_MORNING_DIGEST = "com.example.cadence.ACTION_MORNING_DIGEST"
   const val ACTION_INTERVAL_REMINDER = "com.example.cadence.ACTION_INTERVAL_REMINDER"
@@ -26,6 +29,11 @@ object ReminderScheduler {
   const val EXTRA_DAILY_HOUR = "daily_hour"
   const val EXTRA_DAILY_MINUTE = "daily_minute"
   const val EXTRA_IS_DAILY_REMINDER = "is_daily_reminder"
+  const val EXTRA_IS_RANDOM_DAILY_REMINDER = "is_random_daily_reminder"
+  const val EXTRA_RANDOM_COUNT = "random_count"
+  const val EXTRA_RANDOM_START_HOUR = "random_start_hour"
+  const val EXTRA_RANDOM_END_HOUR = "random_end_hour"
+  const val EXTRA_RANDOM_SLOT_INDEX = "random_slot_index"
   const val EXTRA_SUBTASK_ID = "subtask_id"
   const val EXTRA_SUBTASK_TITLE = "subtask_title"
 
@@ -57,6 +65,13 @@ object ReminderScheduler {
         anyScheduled = true
       } else {
         cancelDailyTaskReminder(context, task.id)
+      }
+
+      if (remindersEnabled && task.dailyReminderRandomEnabled && !task.completed && beforeDeadline) {
+        scheduleRandomDailyTaskReminders(context, task)
+        anyScheduled = true
+      } else {
+        cancelRandomDailyTaskReminders(context, task.id)
       }
 
       if (anyScheduled) {
@@ -176,9 +191,108 @@ object ReminderScheduler {
     scheduleAlarmSafe(alarmManager, nextTrigger, pendingIntent)
   }
 
+  fun scheduleRandomDailyTaskReminders(context: Context, task: TaskItem) {
+    if (task.completed || !task.dailyReminderRandomEnabled) {
+      cancelRandomDailyTaskReminders(context, task.id)
+      return
+    }
+    val safeCount = task.dailyReminderRandomCount.coerceIn(
+      TaskItem.MIN_RANDOM_DAILY_COUNT,
+      TaskItem.MAX_RANDOM_DAILY_COUNT,
+    )
+    val safeStartHour = task.dailyReminderRandomStartHour.coerceIn(0, 23)
+    val safeEndHour = task.dailyReminderRandomEndHour.coerceIn(safeStartHour, 23)
+    val now = System.currentTimeMillis()
+    val dueAt = task.dueAtMillis?.takeIf { it > 0L }
+
+    val upcomingTriggers = computeUpcomingRandomDailyTriggers(
+      taskId = task.id,
+      count = safeCount,
+      startHour = safeStartHour,
+      endHour = safeEndHour,
+      deadlineMillis = dueAt,
+      nowMillis = now,
+    ).take(safeCount)
+
+    if (upcomingTriggers.isEmpty()) {
+      cancelRandomDailyTaskReminders(context, task.id)
+      return
+    }
+
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    for (slotIndex in upcomingTriggers.indices) {
+      val triggerAt = upcomingTriggers[slotIndex]
+      val pendingIntent = buildRandomDailyTaskPendingIntent(
+        context = context,
+        taskId = task.id,
+        title = task.title,
+        category = task.category,
+        priorityLabel = task.priorityTier.label,
+        deadlineMillis = dueAt ?: -1L,
+        count = safeCount,
+        startHour = safeStartHour,
+        endHour = safeEndHour,
+        slotIndex = slotIndex,
+      )
+      scheduleAlarmSafe(alarmManager, triggerAt, pendingIntent)
+    }
+    for (slotIndex in upcomingTriggers.size until TaskItem.MAX_RANDOM_DAILY_COUNT) {
+      cancelRandomDailySlot(context, task.id, slotIndex)
+    }
+  }
+
+  fun scheduleNextRandomDailyAlarmFromReceiver(
+    context: Context,
+    taskId: String,
+    title: String,
+    category: String,
+    priorityLabel: String,
+    count: Int,
+    startHour: Int,
+    endHour: Int,
+    slotIndex: Int,
+    deadlineMillis: Long?,
+  ) {
+    val safeCount = count.coerceIn(
+      TaskItem.MIN_RANDOM_DAILY_COUNT,
+      TaskItem.MAX_RANDOM_DAILY_COUNT,
+    )
+    val safeStartHour = startHour.coerceIn(0, 23)
+    val safeEndHour = endHour.coerceIn(safeStartHour, 23)
+    val safeSlotIndex = slotIndex.coerceIn(0, safeCount - 1)
+    val now = System.currentTimeMillis()
+    val validDeadline = deadlineMillis?.takeIf { it > 0L }
+
+    val upcoming = computeUpcomingRandomDailyTriggers(
+      taskId = taskId,
+      count = safeCount,
+      startHour = safeStartHour,
+      endHour = safeEndHour,
+      deadlineMillis = validDeadline,
+      nowMillis = now,
+    )
+    val nextTrigger = upcoming.getOrNull(safeSlotIndex) ?: upcoming.firstOrNull() ?: return
+
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val pendingIntent = buildRandomDailyTaskPendingIntent(
+      context = context,
+      taskId = taskId,
+      title = title,
+      category = category,
+      priorityLabel = priorityLabel,
+      deadlineMillis = validDeadline ?: -1L,
+      count = safeCount,
+      startHour = safeStartHour,
+      endHour = safeEndHour,
+      slotIndex = safeSlotIndex,
+    )
+    scheduleAlarmSafe(alarmManager, nextTrigger, pendingIntent)
+  }
+
   fun cancelTaskReminder(context: Context, taskId: String, subtaskIds: List<String> = emptyList()) {
     cancelDeadlineTaskReminder(context, taskId)
     cancelDailyTaskReminder(context, taskId)
+    cancelRandomDailyTaskReminders(context, taskId)
     subtaskIds.forEach { subId -> cancelSubtaskReminder(context, taskId, subId) }
   }
 
@@ -256,6 +370,31 @@ object ReminderScheduler {
     val pendingIntent = PendingIntent.getBroadcast(
       context,
       dailyTaskRequestCode(taskId),
+      intent,
+      PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+    )
+    if (pendingIntent != null) {
+      alarmManager.cancel(pendingIntent)
+      pendingIntent.cancel()
+    }
+  }
+
+  fun cancelRandomDailyTaskReminders(context: Context, taskId: String) {
+    if (taskId.isBlank()) return
+    for (slotIndex in 0 until TaskItem.MAX_RANDOM_DAILY_COUNT) {
+      cancelRandomDailySlot(context, taskId, slotIndex)
+    }
+  }
+
+  private fun cancelRandomDailySlot(context: Context, taskId: String, slotIndex: Int) {
+    if (taskId.isBlank()) return
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val intent = Intent(context, TaskNotificationReceiver::class.java).apply {
+      action = ACTION_RANDOM_DAILY_TASK_REMINDERS_KEY(taskId, slotIndex)
+    }
+    val pendingIntent = PendingIntent.getBroadcast(
+      context,
+      randomDailyTaskRequestCode(taskId, slotIndex),
       intent,
       PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -455,11 +594,85 @@ object ReminderScheduler {
     )
   }
 
+  private fun computeUpcomingRandomDailyTriggers(
+    taskId: String,
+    count: Int,
+    startHour: Int,
+    endHour: Int,
+    deadlineMillis: Long?,
+    nowMillis: Long,
+  ): List<Long> {
+    val triggers = mutableListOf<Long>()
+    val cal = Calendar.getInstance()
+    for (dayOffset in 0..2) {
+      cal.timeInMillis = nowMillis
+      cal.add(Calendar.DAY_OF_YEAR, dayOffset)
+      val dayKey = TimeBlockFormatters.dayKeyForMillis(cal.timeInMillis)
+      val slots = TaskMetricsCalculator.computeDailyRandomReminderSlots(
+        taskId = taskId,
+        dayKey = dayKey,
+        count = count,
+        startHour = startHour,
+        endHour = endHour,
+      )
+      for (minuteOfDay in slots) {
+        val triggerCal = Calendar.getInstance().apply {
+          timeInMillis = cal.timeInMillis
+          set(Calendar.HOUR_OF_DAY, minuteOfDay / 60)
+          set(Calendar.MINUTE, minuteOfDay % 60)
+          set(Calendar.SECOND, 0)
+          set(Calendar.MILLISECOND, 0)
+        }
+        val triggerMillis = triggerCal.timeInMillis
+        if (triggerMillis > nowMillis + 5_000L && (deadlineMillis == null || triggerMillis <= deadlineMillis)) {
+          triggers.add(triggerMillis)
+        }
+      }
+    }
+    return triggers
+  }
+
+  private fun buildRandomDailyTaskPendingIntent(
+    context: Context,
+    taskId: String,
+    title: String,
+    category: String,
+    priorityLabel: String,
+    deadlineMillis: Long,
+    count: Int,
+    startHour: Int,
+    endHour: Int,
+    slotIndex: Int,
+  ): PendingIntent {
+    val intent = Intent(context, TaskNotificationReceiver::class.java).apply {
+      action = ACTION_RANDOM_DAILY_TASK_REMINDERS_KEY(taskId, slotIndex)
+      putExtra(EXTRA_TASK_ID, taskId)
+      putExtra(EXTRA_TASK_TITLE, title)
+      putExtra(EXTRA_TASK_CATEGORY, category)
+      putExtra(EXTRA_TASK_PRIORITY, priorityLabel)
+      putExtra(EXTRA_DEADLINE_MILLIS, deadlineMillis)
+      putExtra(EXTRA_IS_RANDOM_DAILY_REMINDER, true)
+      putExtra(EXTRA_RANDOM_COUNT, count)
+      putExtra(EXTRA_RANDOM_START_HOUR, startHour)
+      putExtra(EXTRA_RANDOM_END_HOUR, endHour)
+      putExtra(EXTRA_RANDOM_SLOT_INDEX, slotIndex)
+    }
+    return PendingIntent.getBroadcast(
+      context,
+      randomDailyTaskRequestCode(taskId, slotIndex),
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+  }
+
   fun taskRequestCode(taskId: String): Int =
     (taskId.hashCode() and 0x0FFFFFFF) + 10_000
 
   fun dailyTaskRequestCode(taskId: String): Int =
     0x40000000 or (taskId.hashCode() and 0x0FFFFFFF)
+
+  fun randomDailyTaskRequestCode(taskId: String, slotIndex: Int): Int =
+    0x60000000 or (("$taskId::rand::$slotIndex").hashCode() and 0x0FFFFFFF)
 
   fun subtaskRequestCode(taskId: String, subtaskId: String): Int =
     0x20000000 or (("$taskId::$subtaskId").hashCode() and 0x0FFFFFFF)
@@ -480,6 +693,9 @@ object ReminderScheduler {
 
   private fun ACTION_DAILY_TASK_REMINDERS_KEY(taskId: String): String =
     "$ACTION_DAILY_TASK_REMINDER.$taskId"
+
+  private fun ACTION_RANDOM_DAILY_TASK_REMINDERS_KEY(taskId: String, slotIndex: Int): String =
+    "$ACTION_RANDOM_DAILY_TASK_REMINDER.$taskId.$slotIndex"
 
   private fun ACTION_SUBTASK_REMINDER_KEY(taskId: String, subtaskId: String): String =
     "$ACTION_SUBTASK_REMINDER.$taskId.$subtaskId"
