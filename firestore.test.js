@@ -296,6 +296,92 @@ test("Tasks subtasks: owner can create and partially update subtasks; rejects in
       validTaskPayload(ALICE_UID, { subtasks: tooManySubtasks })
     )
   );
+
+  // Accepts GENERAL task with priorityBySubtasks, dailyLogs, expanded subtask fields, and nested children
+  await assertSucceeds(
+    tasksCol.doc("task_general_1").set(
+      validTaskPayload(ALICE_UID, {
+        taskType: "GENERAL",
+        priorityBySubtasks: true,
+        dailyLogs: [
+          {
+            dayKey: "2026-12-20",
+            note: "Completed morning routine",
+            completed: true,
+            completedSubtaskIds: ["sub_1"],
+            completedChildKeys: ["sub_1:ch_1"],
+            updatedAtMillis: Date.now() - 1000,
+          },
+        ],
+        subtasks: [
+          {
+            id: "sub_1",
+            title: "Hydrate",
+            completed: false,
+            notes: "500ml water",
+            priority: "HIGH",
+            category: "General",
+            dailyReminderEnabled: true,
+            dailyReminderHour: 8,
+            dailyReminderMinute: 0,
+            children: [
+              {
+                id: "ch_1",
+                title: "Fill bottle",
+                completed: false,
+                notes: "Cold water",
+                priority: "LOW",
+                category: "Health",
+              },
+            ],
+          },
+        ],
+      })
+    )
+  );
+
+  // Partial dailyLogs update succeeds
+  await assertSucceeds(
+    tasksCol.doc("task_general_1").update({
+      dailyLogs: [
+        {
+          dayKey: "2026-12-21",
+          note: "Great consistency",
+          completed: true,
+          completedSubtaskIds: ["sub_1"],
+          completedChildKeys: ["sub_1:ch_1"],
+          updatedAtMillis: Date.now() - 200,
+        },
+      ],
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Rejects invalid taskType, bad dailyLogs dayKey, or >20 nested children
+  await assertFails(
+    tasksCol.doc("task_bad_type").set(
+      validTaskPayload(ALICE_UID, { taskType: "RECURRING" })
+    )
+  );
+  await assertFails(
+    tasksCol.doc("task_bad_log_day").set(
+      validTaskPayload(ALICE_UID, {
+        dailyLogs: [{ dayKey: "12-21-2026", note: "Bad format", completed: false }],
+      })
+    )
+  );
+  const tooManyChildren = Array.from({ length: 21 }, (_, i) => ({
+    id: `ch_${i}`,
+    title: `Step ${i + 1}`,
+    completed: false,
+  }));
+  await assertFails(
+    tasksCol.doc("task_too_many_children").set(
+      validTaskPayload(ALICE_UID, {
+        subtasks: [{ id: "sub_1", title: "Parent", completed: false, children: tooManyChildren }],
+      })
+    )
+  );
 });
 
 function validTimeBlockPayload(uid, overrides = {}) {

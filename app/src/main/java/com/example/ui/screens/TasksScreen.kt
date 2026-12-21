@@ -135,10 +135,14 @@ fun TasksScreen(
   onEditTask: (TaskItem) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onToggleSubtaskChild: ((TaskItem, String, String) -> Unit)? = null,
+  onSaveDailyLogNote: ((TaskItem, String, String) -> Unit)? = null,
   onAddSubtask: ((TaskItem, String) -> Unit)? = null,
   onDeleteSubtask: ((TaskItem, String) -> Unit)? = null,
   onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
   onUpdateSubtaskReminder: ((TaskItem, String, Long?, Boolean) -> Unit)? = null,
+  onEditSubtaskDetail: ((TaskItem, SubtaskItem) -> Unit)? = null,
+  onScheduleSubtaskAsBlock: ((TaskItem, SubtaskItem) -> Unit)? = null,
   onRequestNotificationPermission: (() -> Unit)? = null,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onMoveToActive: ((TaskItem, Long) -> Unit)? = null,
@@ -157,6 +161,7 @@ fun TasksScreen(
     val showSearchBar = searchExpanded || searchQuery.isNotBlank()
     val showSecondaryFilters = filtersExpanded || hasSecondaryFilter
     val activeAimFilter = selectedAimId?.let { aimsById[it] }
+    val todayKey = remember { com.example.data.model.TimeBlockFormatters.dayKeyForMillis() }
 
     if (isExpandedListDetail && selectedTask != null) {
       BackHandler(onBack = onClearSelectedTask)
@@ -483,6 +488,7 @@ fun TasksScreen(
                   ) {
                     EditorialTaskCard(
                       task = task,
+                      dayKey = todayKey,
                       isSelected = isExpandedListDetail && selectedTask?.id == task.id,
                       isScheduledInBlock = task.id in scheduledBlockTaskIds,
                       aimTitle = task.aimId?.let { aimsById[it]?.title },
@@ -491,11 +497,15 @@ fun TasksScreen(
                       },
                       onToggleComplete = { onToggleTaskComplete(task) },
                       onToggleSubtask = onToggleSubtask?.let { cb -> { subtaskId -> cb(task, subtaskId) } },
+                      onToggleSubtaskChild = onToggleSubtaskChild?.let { cb -> { subId, childId -> cb(task, subId, childId) } },
+                      onSaveDailyLogNote = onSaveDailyLogNote?.let { cb -> { note -> cb(task, todayKey, note) } },
                       onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(task, title) } },
                       onMoveSubtask = onMoveSubtask?.let { cb -> { from, to -> cb(task, from, to) } },
                       onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
                         { sub -> reminderDialogTarget = task to sub }
                       },
+                      onEditSubtaskDetail = onEditSubtaskDetail?.let { cb -> { sub -> cb(task, sub) } },
+                      onScheduleSubtaskAsBlock = onScheduleSubtaskAsBlock?.let { cb -> { sub -> cb(task, sub) } },
                       onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(task) } },
                       onSingleTap = if (isExpandedListDetail) { { onSelectTask(task) } } else null,
                       onClick = { onEditTask(task) },
@@ -563,16 +573,19 @@ fun TasksScreen(
           } else {
             TaskDetailPane(
               task = selectedTask,
+              dayKey = todayKey,
               isScheduledInBlock = selectedTask.id in scheduledBlockTaskIds,
               aimTitle = selectedTask.aimId?.let { aimsById[it]?.title },
               onToggleComplete = { onToggleTaskComplete(selectedTask) },
               onToggleSubtask = onToggleSubtask?.let { cb -> { subId -> cb(selectedTask, subId) } },
+              onToggleSubtaskChild = onToggleSubtaskChild?.let { cb -> { subId, childId -> cb(selectedTask, subId, childId) } },
               onAddSubtask = onAddSubtask?.let { cb -> { title -> cb(selectedTask, title) } },
               onDeleteSubtask = onDeleteSubtask?.let { cb -> { subId -> cb(selectedTask, subId) } },
               onMoveSubtask = onMoveSubtask?.let { cb -> { from, to -> cb(selectedTask, from, to) } },
               onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
                 { sub -> reminderDialogTarget = selectedTask to sub }
               },
+              onEditSubtaskDetail = onEditSubtaskDetail?.let { cb -> { sub -> cb(selectedTask, sub) } },
               onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(selectedTask) } },
               onMoveToActive = onMoveToActive?.let { { rescheduleTarget = selectedTask } },
               onEdit = { onEditTask(selectedTask) },
@@ -612,22 +625,41 @@ fun TasksScreen(
 @Composable
 private fun TaskDetailPane(
   task: TaskItem,
+  dayKey: String = com.example.data.model.TimeBlockFormatters.dayKeyForMillis(),
   isScheduledInBlock: Boolean = false,
   aimTitle: String? = null,
   onToggleComplete: () -> Unit,
   onToggleSubtask: ((String) -> Unit)? = null,
+  onToggleSubtaskChild: ((String, String) -> Unit)? = null,
   onAddSubtask: ((String) -> Unit)? = null,
   onDeleteSubtask: ((String) -> Unit)? = null,
   onMoveSubtask: ((Int, Int) -> Unit)? = null,
   onEditSubtaskReminder: ((SubtaskItem) -> Unit)? = null,
+  onEditSubtaskDetail: ((SubtaskItem) -> Unit)? = null,
   onAddToTimeBlock: (() -> Unit)? = null,
   onMoveToActive: (() -> Unit)? = null,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
   onClose: () -> Unit,
 ) {
-  val dueLabel = remember(task.dueAtMillis) { TaskMetricsCalculator.formatDueLabel(task.dueAtMillis) }
-  val isOverdue = remember(task.completed, task.dueAtMillis) { TaskMetricsCalculator.isOverdue(task) }
+  val isGeneral = task.isGeneral
+  val isCompletedToday = remember(task, dayKey) {
+    TaskMetricsCalculator.isTaskCompletedForDay(task, dayKey)
+  }
+  val effectivePriority = remember(task) {
+    TaskMetricsCalculator.resolveEffectiveTaskPriority(task)
+  }
+  val (doneSubtasks, totalSubtasks) = remember(task, dayKey) {
+    TaskMetricsCalculator.getSubtaskProgressForDay(task, dayKey)
+  }
+  val detailSubtaskProgress = if (totalSubtasks == 0) 0f else (doneSubtasks.toFloat() / totalSubtasks.toFloat()).coerceIn(0f, 1f)
+  val detailSubtaskPercent = if (totalSubtasks == 0) 0 else kotlin.math.round(detailSubtaskProgress * 100f).toInt().coerceIn(0, 100)
+  val dueLabel = remember(task.dueAtMillis, isGeneral) {
+    if (isGeneral) null else TaskMetricsCalculator.formatDueLabel(task.dueAtMillis)
+  }
+  val isOverdue = remember(task.completed, task.dueAtMillis, task.taskType) {
+    TaskMetricsCalculator.isOverdue(task)
+  }
   var detailSubtaskDraft by remember(task.id) { mutableStateOf("") }
   var detailReorderMode by rememberSaveable(task.id) { mutableStateOf(false) }
   val haptic = LocalHapticFeedback.current
@@ -670,8 +702,12 @@ private fun TaskDetailPane(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       modifier = Modifier.horizontalScroll(rememberScrollState()),
     ) {
-      PriorityBadge(priority = task.priorityTier)
+      PriorityBadge(priority = effectivePriority)
       CategoryBadge(category = task.category)
+      if (isGeneral) {
+        val streak = TaskMetricsCalculator.computeGeneralTaskStreak(task, dayKey)
+        CategoryBadge(category = if (streak > 0) "Daily · ${streak}d streak" else "Daily routine")
+      }
       if (!aimTitle.isNullOrBlank()) {
         AimBadge(aimTitle = aimTitle)
       }
@@ -858,10 +894,10 @@ private fun TaskDetailPane(
     if (task.hasSubtasks) {
       Spacer(modifier = Modifier.height(8.dp))
       TaskSubtaskProgressRow(
-        completedCount = task.completedSubtaskCount,
-        totalCount = task.subtasks.size,
-        progress = task.subtaskProgress,
-        percent = task.subtaskProgressPercent,
+        completedCount = doneSubtasks,
+        totalCount = totalSubtasks,
+        progress = detailSubtaskProgress,
+        percent = detailSubtaskPercent,
         taskId = "detail_${task.id}",
       )
     }
@@ -876,14 +912,17 @@ private fun TaskDetailPane(
     ) {
       Column(modifier = Modifier.padding(12.dp)) {
         task.subtasks.forEachIndexed { idx, sub ->
-          val subDueLabel = remember(sub.dueAtMillis) {
-            TaskMetricsCalculator.formatDueLabel(sub.dueAtMillis)
+          val subCompleted = remember(task, sub, dayKey) {
+            TaskMetricsCalculator.isSubtaskCompletedForDay(task, sub, dayKey)
           }
-          val subHasReminder = sub.reminderEnabled && sub.dueAtMillis != null && !sub.completed
-          val subOverdue = sub.dueAtMillis != null &&
+          val subDueLabel = remember(sub.dueAtMillis, isGeneral) {
+            if (isGeneral) null else TaskMetricsCalculator.formatDueLabel(sub.dueAtMillis)
+          }
+          val subHasReminder = !isGeneral && sub.reminderEnabled && sub.dueAtMillis != null && !subCompleted
+          val subOverdue = !isGeneral && sub.dueAtMillis != null &&
             sub.dueAtMillis < System.currentTimeMillis() &&
-            !sub.completed &&
-            !task.completed
+            !subCompleted &&
+            !isCompletedToday
 
           Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -903,14 +942,14 @@ private fun TaskDetailPane(
                 modifier = Modifier
                   .size(20.dp)
                   .clip(CircleShape)
-                  .background(if (sub.completed) MaterialTheme.colorScheme.primary else Color.Transparent)
+                  .background(if (subCompleted) MaterialTheme.colorScheme.primary else Color.Transparent)
                   .border(
                     1.75.dp,
-                    if (sub.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    if (subCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                     CircleShape,
                   ),
               ) {
-                if (sub.completed) {
+                if (subCompleted) {
                   Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = "Subtask completed",
@@ -920,13 +959,17 @@ private fun TaskDetailPane(
                 }
               }
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .clickable(enabled = onEditSubtaskDetail != null) { onEditSubtaskDetail?.invoke(sub) },
+            ) {
               Text(
                 text = sub.title,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                  textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
+                  textDecoration = if (subCompleted) TextDecoration.LineThrough else TextDecoration.None,
                 ),
-                color = if (sub.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                color = if (subCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
               )
@@ -1110,7 +1153,7 @@ private fun TaskDetailPane(
     ) {
       Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
       Spacer(modifier = Modifier.width(8.dp))
-      Text(if (task.completed) "Mark as active" else "Mark as completed", maxLines = 1)
+      Text(if (isCompletedToday) "Mark as active" else "Mark as completed", maxLines = 1)
     }
 
     if (isOverdue && onMoveToActive != null) {
@@ -1198,10 +1241,10 @@ private fun QuickAddTaskBar(
     }
   }
 
-  val hint = if (targetScope == TaskFilterScope.UPCOMING) {
-    "Add a to-do for tomorrow..."
-  } else {
-    "Add a to-do..."
+  val hint = when (targetScope) {
+    TaskFilterScope.GENERAL -> "Add a daily routine task..."
+    TaskFilterScope.UPCOMING -> "Add a to-do for tomorrow..."
+    else -> "Add a to-do..."
   }
 
   Row(

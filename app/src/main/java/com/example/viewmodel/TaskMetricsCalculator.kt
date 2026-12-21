@@ -1,10 +1,17 @@
 package com.example.viewmodel
 
 import com.example.data.model.DailyCompletionPoint
+import com.example.data.model.DailyTaskLogEntry
 import com.example.data.model.DashboardMetrics
+import com.example.data.model.ProjectedSubtaskEntry
+import com.example.data.model.SubtaskChildItem
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
+import com.example.data.model.TaskOrSubtaskEntry
 import com.example.data.model.TaskPriority
+import com.example.data.model.TimeBlockFormatters
+import com.example.data.model.TimeBlockItem
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -78,13 +85,153 @@ object TaskMetricsCalculator {
     return millis in start..end
   }
 
+  // ---- General tasks, daily logs, derived priority & nested subtasks ----
+
+  fun isGeneralTask(task: TaskItem): Boolean = task.isGeneral
+
+  fun usesPriorityBySubtasks(task: TaskItem): Boolean = task.priorityBySubtasks
+
+  fun countTaskSubtaskSteps(subtasks: List<SubtaskItem>): Triple<Int, Int, Int> {
+    val top = subtasks.size
+    val nested = subtasks.sumOf { it.children.size }
+    return Triple(top, nested, top + nested)
+  }
+
+  fun derivePriorityFromSubtaskCount(totalSteps: Int): TaskPriority = when {
+    totalSteps >= 5 -> TaskPriority.HIGH
+    totalSteps >= 2 -> TaskPriority.MEDIUM
+    else -> TaskPriority.LOW
+  }
+
+  fun resolveEffectiveTaskPriority(task: TaskItem): TaskPriority =
+    if (task.priorityBySubtasks) {
+      derivePriorityFromSubtaskCount(countTaskSubtaskSteps(task.subtasks).third)
+    } else {
+      TaskPriority.fromRaw(task.priority)
+    }
+
+  fun getDailyLogForDay(
+    task: TaskItem,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): DailyTaskLogEntry? = task.dailyLogs.firstOrNull { it.dayKey == dayKey }
+
+  fun upsertDailyLogEntry(
+    logs: List<DailyTaskLogEntry>,
+    nextEntry: DailyTaskLogEntry,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): List<DailyTaskLogEntry> {
+    val normalized = nextEntry.copy(
+      note = nextEntry.note.take(DailyTaskLogEntry.MAX_NOTE_LENGTH),
+      completedSubtaskIds = nextEntry.completedSubtaskIds.distinct().take(DailyTaskLogEntry.MAX_COMPLETED_SUBTASK_IDS),
+      completedChildKeys = nextEntry.completedChildKeys.distinct().take(DailyTaskLogEntry.MAX_COMPLETED_CHILD_KEYS),
+      updatedAtMillis = nextEntry.updatedAtMillis ?: nowMillis,
+    )
+    return (listOf(normalized) + logs.filterNot { it.dayKey == nextEntry.dayKey })
+      .sortedByDescending { it.dayKey }
+      .take(DailyTaskLogEntry.MAX_LOGS)
+  }
+
+  fun makeSubtaskChildKey(subtaskId: String, childId: String): String = "$subtaskId:$childId"
+
+  fun isTaskCompletedForDay(
+    task: TaskItem,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): Boolean {
+    return if (isGeneralTask(task)) {
+      getDailyLogForDay(task, dayKey)?.completed == true
+    } else {
+      task.completed
+    }
+  }
+
+  fun isSubtaskCompletedForDay(
+    task: TaskItem,
+    subtask: SubtaskItem,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): Boolean {
+    return if (isGeneralTask(task)) {
+      getDailyLogForDay(task, dayKey)?.completedSubtaskIds?.contains(subtask.id) == true
+    } else {
+      subtask.completed
+    }
+  }
+
+  fun isChildCompletedForDay(
+    task: TaskItem,
+    subtaskId: String,
+    child: SubtaskChildItem,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): Boolean {
+    return if (isGeneralTask(task)) {
+      getDailyLogForDay(task, dayKey)?.completedChildKeys?.contains(makeSubtaskChildKey(subtaskId, child.id)) == true
+    } else {
+      child.completed
+    }
+  }
+
+  fun getSubtaskProgressForDay(
+    task: TaskItem,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): Pair<Int, Int> {
+    val total = task.subtasks.size
+    val done = task.subtasks.count { isSubtaskCompletedForDay(task, it, dayKey) }
+    return done to total
+  }
+
+  fun hasIncompleteSubtasksForDay(
+    task: TaskItem,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): Boolean = task.subtasks.any { !isSubtaskCompletedForDay(task, it, dayKey) }
+
+  fun getSubtaskChildProgress(
+    subtask: SubtaskItem,
+    parentTask: TaskItem? = null,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): Pair<Int, Int> {
+    val total = subtask.children.size
+    if (total == 0) return 0 to 0
+    val done = if (parentTask != null) {
+      subtask.children.count { isChildCompletedForDay(parentTask, subtask.id, it, dayKey) }
+    } else {
+      subtask.children.count { it.completed }
+    }
+    return done to total
+  }
+
+  fun computeGeneralTaskStreak(
+    task: TaskItem,
+    todayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): Int {
+    val completedDays = task.dailyLogs.asSequence()
+      .filter { it.completed }
+      .map { it.dayKey }
+      .toSet()
+    if (completedDays.isEmpty()) return 0
+    var streak = 0
+    var cursor = if (completedDays.contains(todayKey)) {
+      todayKey
+    } else {
+      TimeBlockFormatters.shiftDayKey(todayKey, -1)
+    }
+    var guard = 0
+    while (guard < 400 && completedDays.contains(cursor)) {
+      streak += 1
+      cursor = TimeBlockFormatters.shiftDayKey(cursor, -1)
+      guard += 1
+    }
+    return streak
+  }
+
   fun isOverdue(task: TaskItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (isGeneralTask(task)) return false
     if (task.completed) return false
     val due = task.dueAtMillis ?: return false
     return due < nowMillis
   }
 
   fun isTaskToday(task: TaskItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val todayKey = TimeBlockFormatters.dayKeyForMillis(nowMillis)
+    if (isGeneralTask(task)) return !isTaskCompletedForDay(task, todayKey)
     if (task.completed) return false
     if (isOverdue(task, nowMillis)) return false
     if (task.dailyReminderEnabled || task.dailyReminderRandomEnabled) return true
@@ -93,10 +240,152 @@ object TaskMetricsCalculator {
   }
 
   fun isUpcoming(task: TaskItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (isGeneralTask(task)) return false
     if (task.completed) return false
     if (isOverdue(task, nowMillis)) return false
     val due = task.dueAtMillis ?: return false
     return due > endOfDayMillis(nowMillis)
+  }
+
+  // ---- Subtask projection helpers ----
+
+  fun resolveSubtaskPriority(subtask: SubtaskItem, parentTask: TaskItem): TaskPriority =
+    subtask.priority?.let { TaskPriority.fromRaw(it) } ?: resolveEffectiveTaskPriority(parentTask)
+
+  fun resolveSubtaskCategory(subtask: SubtaskItem, parentTask: TaskItem): String {
+    val clean = subtask.category?.trim().orEmpty()
+    return clean.ifBlank { parentTask.category.ifBlank { "Personal" } }
+  }
+
+  fun hasSubtaskScheduling(subtask: SubtaskItem): Boolean =
+    subtask.dueAtMillis != null ||
+      subtask.reminderEnabled ||
+      subtask.dailyReminderEnabled ||
+      subtask.dailyReminderRandomEnabled
+
+  fun formatNotesForSubtaskBlock(
+    parentTask: TaskItem,
+    subtask: SubtaskItem,
+    maxLength: Int = TimeBlockItem.MAX_NOTES_LENGTH,
+  ): String {
+    val subNotes = subtask.notes.trim()
+    val header = "Subtask of: ${parentTask.title.trim()}"
+    val combined = if (subNotes.isNotEmpty()) "$subNotes\n\n$header" else header
+    return combined.take(maxLength)
+  }
+
+  fun projectSubtaskEntries(
+    tasks: List<TaskItem>,
+    includeRecurringWithoutDue: Boolean = true,
+    includeUnscheduled: Boolean = false,
+  ): List<ProjectedSubtaskEntry> {
+    val out = mutableListOf<ProjectedSubtaskEntry>()
+    for (parent in tasks) {
+      for (sub in parent.subtasks) {
+        val hasDue = sub.dueAtMillis != null
+        val hasRecurring = sub.dailyReminderEnabled || sub.dailyReminderRandomEnabled
+        if (!includeUnscheduled && !hasDue && !(includeRecurringWithoutDue && hasRecurring)) {
+          continue
+        }
+        val startHr = sub.dailyReminderRandomStartHour.coerceIn(0, 23)
+        val endHr = sub.dailyReminderRandomEndHour.coerceIn(startHr, 23)
+        out.add(
+          ProjectedSubtaskEntry(
+            key = "sub_${parent.id}_${sub.id}",
+            parentTask = parent,
+            subtask = sub,
+            title = sub.title,
+            notes = sub.notes,
+            priority = resolveSubtaskPriority(sub, parent),
+            category = resolveSubtaskCategory(sub, parent),
+            aimId = parent.aimId,
+            dueAtMillis = sub.dueAtMillis,
+            reminderEnabled = sub.reminderEnabled,
+            dailyReminderEnabled = sub.dailyReminderEnabled,
+            dailyReminderHour = sub.dailyReminderHour.coerceIn(0, 23),
+            dailyReminderMinute = sub.dailyReminderMinute.coerceIn(0, 59),
+            dailyReminderRandomEnabled = sub.dailyReminderRandomEnabled,
+            dailyReminderRandomCount = sub.dailyReminderRandomCount.coerceIn(
+              TaskItem.MIN_RANDOM_DAILY_COUNT,
+              TaskItem.MAX_RANDOM_DAILY_COUNT,
+            ),
+            dailyReminderRandomStartHour = startHr,
+            dailyReminderRandomEndHour = endHr,
+            completed = sub.completed,
+            completedAtMillis = sub.completedAtMillis,
+          )
+        )
+      }
+    }
+    return out
+  }
+
+  fun isProjectedSubtaskOverdue(
+    entry: ProjectedSubtaskEntry,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Boolean = !entry.completed &&
+    !entry.parentTask.completed &&
+    entry.dueAtMillis != null &&
+    entry.dueAtMillis < nowMillis
+
+  fun isProjectedSubtaskToday(
+    entry: ProjectedSubtaskEntry,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Boolean {
+    if (entry.completed || entry.parentTask.completed) return false
+    if (isProjectedSubtaskOverdue(entry, nowMillis)) return false
+    if (entry.dailyReminderEnabled || entry.dailyReminderRandomEnabled) return true
+    val due = entry.dueAtMillis ?: return false
+    return due <= endOfDayMillis(nowMillis)
+  }
+
+  fun isProjectedSubtaskUpcoming(
+    entry: ProjectedSubtaskEntry,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Boolean {
+    if (entry.completed || entry.parentTask.completed) return false
+    if (isProjectedSubtaskOverdue(entry, nowMillis)) return false
+    val due = entry.dueAtMillis ?: return false
+    return due > endOfDayMillis(nowMillis)
+  }
+
+  fun buildCalendarSubtasksByDay(
+    tasks: List<TaskItem>,
+    todayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ): Map<String, List<ProjectedSubtaskEntry>> {
+    val grouped = linkedMapOf<String, MutableList<ProjectedSubtaskEntry>>()
+    val horizonKey = TimeBlockFormatters.shiftDayKey(todayKey, 60)
+    val projected = projectSubtaskEntries(tasks, includeRecurringWithoutDue = true)
+    for (entry in projected) {
+      val deadlineKey = entry.dueAtMillis?.let { TimeBlockFormatters.dayKeyForMillis(it) }
+      if (deadlineKey != null) {
+        val list = grouped.getOrPut(deadlineKey) { mutableListOf() }
+        if (list.none { it.key == entry.key }) list.add(entry)
+      }
+      if (
+        (entry.dailyReminderEnabled || entry.dailyReminderRandomEnabled) &&
+        !entry.completed &&
+        !entry.parentTask.completed
+      ) {
+        val endKey = when {
+          deadlineKey != null && deadlineKey < todayKey -> null
+          deadlineKey != null && deadlineKey < horizonKey -> deadlineKey
+          else -> horizonKey
+        }
+        if (endKey != null) {
+          var cursor = todayKey
+          var guard = 0
+          while (guard <= 60) {
+            val list = grouped.getOrPut(cursor) { mutableListOf() }
+            if (list.none { it.key == entry.key }) list.add(entry)
+            if (cursor == endKey) break
+            cursor = TimeBlockFormatters.shiftDayKey(cursor, 1)
+            guard += 1
+          }
+        }
+      }
+    }
+    return grouped
   }
 
   fun computeDashboardMetrics(
@@ -105,36 +394,27 @@ object TaskMetricsCalculator {
   ): DashboardMetrics {
     val todayStart = startOfDayMillis(nowMillis)
     val todayEnd = endOfDayMillis(nowMillis)
+    val todayKey = TimeBlockFormatters.dayKeyForMillis(nowMillis)
 
-    val activeTasks = tasks.filter { !it.completed }
-    val completedTasks = tasks.filter { it.completed }
+    var activeTotal = 0
+    var activeTodayCount = 0
+    var upcomingCount = 0
+    var completedTotal = 0
+    var todayCompleted = 0
+    var overdueCount = 0
+    var highActive = 0
+    var medActive = 0
+    var lowActive = 0
+    var highToday = 0
+    var medToday = 0
+    var lowToday = 0
+    val todayPoolIds = HashSet<String>()
 
-    // Today pool separates overdue from active today (matches web commit 6094706)
-    val overdueTasks = activeTasks.filter { isOverdue(it, nowMillis) }
-    val activeTodayTasks = activeTasks.filter { isTaskToday(it, nowMillis) }
-    val upcomingTasks = activeTasks.filter { !isOverdue(it, nowMillis) && !isTaskToday(it, nowMillis) && isUpcoming(it, nowMillis) }
-    val completedToday = completedTasks.filter { task ->
-      val doneAt = task.completedAtMillis ?: task.updatedAt?.seconds?.times(1000L)
-      val wasDueToday = task.dueAtMillis != null && task.dueAtMillis in todayStart..todayEnd
-      wasDueToday || (doneAt != null && doneAt in todayStart..todayEnd)
-    }
-
-    val todayPool = (activeTodayTasks + completedToday).distinctBy { it.id }
-    val todayCompleted = completedToday.distinctBy { it.id }.size
-
-    val overdueCount = overdueTasks.size
-    val highActive = activeTasks.count { it.priorityTier == TaskPriority.HIGH }
-    val medActive = activeTasks.count { it.priorityTier == TaskPriority.MEDIUM }
-    val lowActive = activeTasks.count { it.priorityTier == TaskPriority.LOW }
-    val highToday = activeTodayTasks.count { it.priorityTier == TaskPriority.HIGH }
-    val medToday = activeTodayTasks.count { it.priorityTier == TaskPriority.MEDIUM }
-    val lowToday = activeTodayTasks.count { it.priorityTier == TaskPriority.LOW }
-
-    // Build 7-day completion trend ending today using reused ThreadLocal Calendar instances
     val dayFormat = dayShortFormat.get() ?: SimpleDateFormat("EEE", Locale.getDefault())
     val dayCal = reusableCalendar.get() ?: Calendar.getInstance()
     val endCal = secondaryCalendar.get() ?: Calendar.getInstance()
-    val weeklySeries = (6 downTo 0).map { daysAgo ->
+
+    val weekDays = (6 downTo 0).map { daysAgo ->
       dayCal.timeInMillis = todayStart
       dayCal.add(Calendar.DAY_OF_YEAR, -daysAgo)
       val dayStart = dayCal.timeInMillis
@@ -143,37 +423,106 @@ object TaskMetricsCalculator {
       endCal.set(Calendar.MINUTE, 59)
       endCal.set(Calendar.SECOND, 59)
       endCal.set(Calendar.MILLISECOND, 999)
-      val dayEnd = endCal.timeInMillis
-      val count = completedTasks.count { task ->
-        val completedAt = task.completedAtMillis ?: task.updatedAt?.seconds?.times(1000L)
-        completedAt != null && completedAt in dayStart..dayEnd
+      Triple(dayStart, endCal.timeInMillis, TimeBlockFormatters.dayKeyForMillis(dayStart))
+    }
+    val countsByDay = LinkedHashMap<String, Int>()
+    weekDays.forEach { countsByDay[it.third] = 0 }
+
+    for (task in tasks) {
+      val effPrio = resolveEffectiveTaskPriority(task)
+      if (isGeneralTask(task)) {
+        for (lg in task.dailyLogs) {
+          if (lg.completed && countsByDay.containsKey(lg.dayKey)) {
+            countsByDay[lg.dayKey] = (countsByDay[lg.dayKey] ?: 0) + 1
+          }
+        }
+        todayPoolIds.add(task.id)
+        if (isTaskCompletedForDay(task, todayKey)) {
+          completedTotal += 1
+          todayCompleted += 1
+        } else {
+          activeTotal += 1
+          activeTodayCount += 1
+          when (effPrio) {
+            TaskPriority.HIGH -> { highToday += 1; highActive += 1 }
+            TaskPriority.MEDIUM -> { medToday += 1; medActive += 1 }
+            TaskPriority.LOW -> { lowToday += 1; lowActive += 1 }
+          }
+        }
+        continue
       }
+
+      if (task.completed) {
+        completedTotal += 1
+        val doneAt = task.completedAtMillis ?: task.updatedAt?.seconds?.times(1000L)
+        val wasDueToday = task.dueAtMillis != null && task.dueAtMillis in todayStart..todayEnd
+        if (wasDueToday || (doneAt != null && doneAt in todayStart..todayEnd)) {
+          todayPoolIds.add(task.id)
+          todayCompleted += 1
+        }
+        if (doneAt != null) {
+          val doneKey = TimeBlockFormatters.dayKeyForMillis(doneAt)
+          if (countsByDay.containsKey(doneKey)) {
+            countsByDay[doneKey] = (countsByDay[doneKey] ?: 0) + 1
+          }
+        }
+      } else {
+        activeTotal += 1
+        if (isOverdue(task, nowMillis)) {
+          overdueCount += 1
+        } else if (isTaskToday(task, nowMillis)) {
+          activeTodayCount += 1
+          todayPoolIds.add(task.id)
+          when (effPrio) {
+            TaskPriority.HIGH -> highToday += 1
+            TaskPriority.MEDIUM -> medToday += 1
+            TaskPriority.LOW -> lowToday += 1
+          }
+        } else if (isUpcoming(task, nowMillis)) {
+          upcomingCount += 1
+        }
+        when (effPrio) {
+          TaskPriority.HIGH -> highActive += 1
+          TaskPriority.MEDIUM -> medActive += 1
+          TaskPriority.LOW -> lowActive += 1
+        }
+      }
+    }
+
+    val weeklySeries = weekDays.mapIndexed { idx, (dayStart, _, key) ->
       DailyCompletionPoint(
         dayLabel = dayFormat.format(Date(dayStart)).take(2),
-        completedCount = count,
-        isToday = daysAgo == 0,
+        completedCount = countsByDay[key] ?: 0,
+        isToday = idx == weekDays.lastIndex,
       )
     }
 
-    // Top Focus tasks: overdue or due today or high priority, sorted in a single pass
-    val focusTasks = activeTasks
+    val focusTasks = tasks
+      .filter { !isTaskCompletedForDay(it, todayKey) }
       .sortedWith(
         compareBy<TaskItem>(
-          { if (it.dueAtMillis != null && (it.dueAtMillis < nowMillis || it.dueAtMillis in todayStart..todayEnd)) 0 else 1 },
-          { it.priorityTier.sortRank },
+          {
+            when {
+              isOverdue(it, nowMillis) -> 0
+              isGeneralTask(it) -> 1
+              it.dueAtMillis != null && it.dueAtMillis in todayStart..todayEnd -> 0
+              else -> 1
+            }
+          },
+          { resolveEffectiveTaskPriority(it).sortRank },
           { it.dueAtMillis ?: Long.MAX_VALUE },
           { -(it.createdAt?.seconds ?: 0L) },
         )
       )
-      .take(4)
+      .take(5)
 
     return DashboardMetrics(
-      todayTotal = todayPool.size,
+      todayTotal = todayPoolIds.size,
       todayCompleted = todayCompleted,
-      activeTotal = activeTasks.size,
-      activeTodayCount = activeTodayTasks.size,
-      upcomingCount = upcomingTasks.size,
-      completedTotal = completedTasks.size,
+      activeTotal = activeTotal,
+      activeTodayCount = activeTodayCount,
+      upcomingCount = upcomingCount,
+      completedTotal = completedTotal,
       overdueCount = overdueCount,
       highPriorityActive = highActive,
       mediumPriorityActive = medActive,
@@ -196,19 +545,21 @@ object TaskMetricsCalculator {
     selectedAimId: String? = null,
   ): List<TaskItem> {
     val trimmedQuery = searchQuery.trim()
-    val todayEnd = endOfDayMillis(nowMillis)
-    val todayStart = startOfDayMillis(nowMillis)
+    val todayKey = TimeBlockFormatters.dayKeyForMillis(nowMillis)
 
     val scoped = tasks.filter { task ->
+      val doneForToday = isTaskCompletedForDay(task, todayKey)
       val matchesScope = when (scope) {
         TaskFilterScope.TODAY -> isTaskToday(task, nowMillis)
+        TaskFilterScope.GENERAL -> isGeneralTask(task)
         TaskFilterScope.UPCOMING -> isUpcoming(task, nowMillis)
         TaskFilterScope.OVERDUE -> isOverdue(task, nowMillis)
-        TaskFilterScope.COMPLETED -> task.completed
+        TaskFilterScope.COMPLETED -> doneForToday
         TaskFilterScope.ALL -> true
       }
 
-      val matchesPriority = selectedPriority == null || task.priorityTier == selectedPriority
+      val effPrio = resolveEffectiveTaskPriority(task)
+      val matchesPriority = selectedPriority == null || effPrio == selectedPriority
       val matchesCategory = selectedCategory.isNullOrBlank() ||
         task.category.equals(selectedCategory, ignoreCase = true)
       val matchesAim = selectedAimId.isNullOrBlank() || task.aimId == selectedAimId
@@ -216,12 +567,97 @@ object TaskMetricsCalculator {
         task.title.contains(trimmedQuery, ignoreCase = true) ||
         task.notes.contains(trimmedQuery, ignoreCase = true) ||
         task.category.contains(trimmedQuery, ignoreCase = true) ||
-        task.subtasks.any { it.title.contains(trimmedQuery, ignoreCase = true) }
+        task.dailyLogs.any { it.note.contains(trimmedQuery, ignoreCase = true) } ||
+        task.subtasks.any { sub ->
+          sub.title.contains(trimmedQuery, ignoreCase = true) ||
+            sub.notes.contains(trimmedQuery, ignoreCase = true) ||
+            sub.children.any { ch ->
+              ch.title.contains(trimmedQuery, ignoreCase = true) ||
+                ch.notes.contains(trimmedQuery, ignoreCase = true)
+            }
+        }
 
       matchesScope && matchesPriority && matchesCategory && matchesAim && matchesSearch
     }
 
-    return sortTasks(scoped)
+    return sortTasks(scoped, todayKey, nowMillis)
+  }
+
+  fun filterAndSortTaskEntries(
+    tasks: List<TaskItem>,
+    scope: TaskFilterScope,
+    selectedPriority: TaskPriority?,
+    selectedCategory: String?,
+    searchQuery: String,
+    nowMillis: Long = System.currentTimeMillis(),
+    selectedAimId: String? = null,
+  ): List<TaskOrSubtaskEntry> {
+    val taskEntries = filterAndSortTasks(
+      tasks = tasks,
+      scope = scope,
+      selectedPriority = selectedPriority,
+      selectedCategory = selectedCategory,
+      searchQuery = searchQuery,
+      nowMillis = nowMillis,
+      selectedAimId = selectedAimId,
+    ).map { TaskOrSubtaskEntry.TaskEntry(it) }
+
+    if (scope == TaskFilterScope.GENERAL) {
+      return taskEntries
+    }
+
+    val q = searchQuery.trim()
+    val projectedEntries = projectSubtaskEntries(tasks, includeRecurringWithoutDue = true)
+      .filter { entry ->
+        val matchesScope = when (scope) {
+          TaskFilterScope.TODAY -> isProjectedSubtaskToday(entry, nowMillis)
+          TaskFilterScope.UPCOMING -> isProjectedSubtaskUpcoming(entry, nowMillis)
+          TaskFilterScope.OVERDUE -> isProjectedSubtaskOverdue(entry, nowMillis)
+          TaskFilterScope.COMPLETED -> entry.completed
+          TaskFilterScope.ALL -> true
+          TaskFilterScope.GENERAL -> false
+        }
+        val matchesPriority = selectedPriority == null || entry.priority == selectedPriority
+        val matchesCategory = selectedCategory.isNullOrBlank() ||
+          entry.category.equals(selectedCategory, ignoreCase = true)
+        val matchesAim = selectedAimId.isNullOrBlank() || entry.aimId == selectedAimId
+        val matchesSearch = q.isEmpty() ||
+          entry.title.contains(q, ignoreCase = true) ||
+          entry.notes.contains(q, ignoreCase = true) ||
+          entry.category.contains(q, ignoreCase = true) ||
+          entry.parentTask.title.contains(q, ignoreCase = true)
+        matchesScope && matchesPriority && matchesCategory && matchesAim && matchesSearch
+      }
+      .map { TaskOrSubtaskEntry.SubtaskEntry(it) }
+
+    return (taskEntries + projectedEntries).sortedWith(
+      compareBy<TaskOrSubtaskEntry>(
+        { entry ->
+          when (entry) {
+            is TaskOrSubtaskEntry.TaskEntry -> if (isTaskCompletedForDay(entry.task, TimeBlockFormatters.dayKeyForMillis(nowMillis))) 1 else 0
+            is TaskOrSubtaskEntry.SubtaskEntry -> if (entry.entry.completed) 1 else 0
+          }
+        },
+        { entry ->
+          when (entry) {
+            is TaskOrSubtaskEntry.TaskEntry -> if (isOverdue(entry.task, nowMillis)) 0 else 1
+            is TaskOrSubtaskEntry.SubtaskEntry -> if (isProjectedSubtaskOverdue(entry.entry, nowMillis)) 0 else 1
+          }
+        },
+        { entry ->
+          when (entry) {
+            is TaskOrSubtaskEntry.TaskEntry -> resolveEffectiveTaskPriority(entry.task).sortRank
+            is TaskOrSubtaskEntry.SubtaskEntry -> entry.entry.priority.sortRank
+          }
+        },
+        { entry ->
+          when (entry) {
+            is TaskOrSubtaskEntry.TaskEntry -> entry.task.dueAtMillis ?: Long.MAX_VALUE
+            is TaskOrSubtaskEntry.SubtaskEntry -> entry.entry.dueAtMillis ?: Long.MAX_VALUE
+          }
+        },
+      )
+    )
   }
 
   fun computeScopeCounts(
@@ -229,16 +665,23 @@ object TaskMetricsCalculator {
     nowMillis: Long = System.currentTimeMillis(),
   ): Map<TaskFilterScope, Int> {
     if (tasks.isEmpty()) return emptyMap()
-    val todayEnd = endOfDayMillis(nowMillis)
-    val todayStart = startOfDayMillis(nowMillis)
+    val todayKey = TimeBlockFormatters.dayKeyForMillis(nowMillis)
 
     var todayCount = 0
+    var generalCount = 0
     var upcomingCount = 0
     var overdueCount = 0
     var completedCount = 0
 
     tasks.forEach { task ->
-      if (task.completed) {
+      if (isGeneralTask(task)) {
+        generalCount++
+        if (isTaskCompletedForDay(task, todayKey)) {
+          completedCount++
+        } else {
+          todayCount++
+        }
+      } else if (task.completed) {
         completedCount++
       } else {
         if (isOverdue(task, nowMillis)) {
@@ -253,6 +696,7 @@ object TaskMetricsCalculator {
 
     return mapOf(
       TaskFilterScope.TODAY to todayCount,
+      TaskFilterScope.GENERAL to generalCount,
       TaskFilterScope.UPCOMING to upcomingCount,
       TaskFilterScope.OVERDUE to overdueCount,
       TaskFilterScope.ALL to tasks.size,
@@ -260,12 +704,50 @@ object TaskMetricsCalculator {
     )
   }
 
-  fun sortTasks(tasks: List<TaskItem>): List<TaskItem> {
+  fun computeScopeCountsWithSubtasks(
+    tasks: List<TaskItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Map<TaskFilterScope, Int> {
+    val base = computeScopeCounts(tasks, nowMillis)
+    val projected = projectSubtaskEntries(tasks, includeRecurringWithoutDue = true)
+    if (projected.isEmpty()) return base
+    var today = base[TaskFilterScope.TODAY] ?: 0
+    var upcoming = base[TaskFilterScope.UPCOMING] ?: 0
+    var overdue = base[TaskFilterScope.OVERDUE] ?: 0
+    var completed = base[TaskFilterScope.COMPLETED] ?: 0
+    for (entry in projected) {
+      if (entry.completed) {
+        completed += 1
+      } else if (isProjectedSubtaskOverdue(entry, nowMillis)) {
+        overdue += 1
+      } else if (isProjectedSubtaskToday(entry, nowMillis)) {
+        today += 1
+      } else if (isProjectedSubtaskUpcoming(entry, nowMillis)) {
+        upcoming += 1
+      }
+    }
+    return mapOf(
+      TaskFilterScope.TODAY to today,
+      TaskFilterScope.GENERAL to (base[TaskFilterScope.GENERAL] ?: 0),
+      TaskFilterScope.UPCOMING to upcoming,
+      TaskFilterScope.OVERDUE to overdue,
+      TaskFilterScope.ALL to (base[TaskFilterScope.ALL] ?: 0) + projected.size,
+      TaskFilterScope.COMPLETED to completed,
+    )
+  }
+
+  fun sortTasks(
+    tasks: List<TaskItem>,
+    todayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+    nowMillis: Long = System.currentTimeMillis(),
+  ): List<TaskItem> {
     if (tasks.size <= 1) return tasks
     return tasks.sortedWith(
       compareBy<TaskItem>(
-        { if (it.completed) 1 else 0 },
-        { it.priorityTier.sortRank },
+        { if (isTaskCompletedForDay(it, todayKey)) 1 else 0 },
+        { if (isOverdue(it, nowMillis)) 0 else 1 },
+        { resolveEffectiveTaskPriority(it).sortRank },
+        { if (it.priorityBySubtasks) -countTaskSubtaskSteps(it.subtasks).third else 0 },
         { it.dueAtMillis ?: Long.MAX_VALUE },
         { -(it.createdAt?.seconds ?: 0L) },
       )

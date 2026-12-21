@@ -182,7 +182,7 @@ object SyncMergeEngine {
       },
     )
 
-    val blockPlan = mergeDomain(
+    val rawBlockPlan = mergeDomain(
       localItems = localBlocks,
       remoteItems = remotePayload.timeBlocks,
       localTombstones = localTombstones.deletedBlocks,
@@ -194,6 +194,20 @@ object SyncMergeEngine {
           ?: localTimestampFallbacks[item.id]
           ?: 0L
       },
+    )
+    val localBlocksById = localBlocks.associateBy { it.id }
+    val preservedBlockUpserts = rawBlockPlan.upsertsFromRemote.map { target ->
+      val localMatch = localBlocksById[target.item.id]
+      if (localMatch != null && target.item.linkedSubtaskId.isNullOrBlank() && !localMatch.linkedSubtaskId.isNullOrBlank()) {
+        target.copy(item = target.item.copy(linkedSubtaskId = localMatch.linkedSubtaskId))
+      } else {
+        target
+      }
+    }
+    val preservedBlockMap = preservedBlockUpserts.associateBy { it.item.id }
+    val blockPlan = rawBlockPlan.copy(
+      upsertsFromRemote = preservedBlockUpserts,
+      mergedItems = rawBlockPlan.mergedItems.map { preservedBlockMap[it.id]?.item ?: it },
     )
 
     val journalPlan = mergeDomain(

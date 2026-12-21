@@ -89,6 +89,7 @@ class TimeBlockRepository(
     category: String,
     linkedTaskId: String?,
     aimId: String? = null,
+    linkedSubtaskId: String? = null,
   ): Result<String> {
     var docPath = "users/$userId/timeBlocks"
     return try {
@@ -105,6 +106,7 @@ class TimeBlockRepository(
         TimeBlockItem.MAX_DURATION_MINUTES,
       )
       val cleanLinkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanLinkedSubtaskId = linkedSubtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
       val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
 
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
@@ -130,6 +132,7 @@ class TimeBlockRepository(
         "priority" to priority.name,
         "category" to cleanCategory,
         "linkedTaskId" to cleanLinkedTaskId,
+        "linkedSubtaskId" to cleanLinkedSubtaskId,
         "aimId" to cleanAimId,
         "completed" to false,
         "createdAt" to FieldValue.serverTimestamp(),
@@ -164,6 +167,7 @@ class TimeBlockRepository(
     linkedTaskId: String?,
     completed: Boolean,
     aimId: String? = null,
+    linkedSubtaskId: String? = null,
   ): Result<Unit> {
     var docPath = "users/$userId/timeBlocks/$blockId"
     return try {
@@ -181,6 +185,7 @@ class TimeBlockRepository(
         TimeBlockItem.MAX_DURATION_MINUTES,
       )
       val cleanLinkedTaskId = linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanLinkedSubtaskId = linkedSubtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
       val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
 
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TimeBlockItem.MAX_TITLE_LENGTH) {
@@ -206,6 +211,7 @@ class TimeBlockRepository(
         "priority" to priority.name,
         "category" to cleanCategory,
         "linkedTaskId" to (cleanLinkedTaskId ?: FieldValue.delete()),
+        "linkedSubtaskId" to (cleanLinkedSubtaskId ?: FieldValue.delete()),
         "aimId" to (cleanAimId ?: FieldValue.delete()),
         "completed" to completed,
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -276,6 +282,7 @@ class TimeBlockRepository(
       val primaryRef = blocksCol.document(primaryBlock.id)
       val secondaryRef = blocksCol.document(secondaryBlock.id)
       val linkedId = primaryBlock.linkedTaskId ?: secondaryBlock.linkedTaskId
+      val linkedSubId = primaryBlock.linkedSubtaskId ?: secondaryBlock.linkedSubtaskId
       val linkedAimId = primaryBlock.aimId ?: secondaryBlock.aimId
 
       val batch = db.batch()
@@ -291,6 +298,7 @@ class TimeBlockRepository(
         "priority" to mergedPriority.name,
         "category" to mergedCategory.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
         "linkedTaskId" to (linkedId ?: FieldValue.delete()),
+        "linkedSubtaskId" to (linkedSubId ?: FieldValue.delete()),
         "aimId" to (linkedAimId ?: FieldValue.delete()),
         "completed" to mergedCompleted,
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -348,6 +356,7 @@ class TimeBlockRepository(
     val cleanCategory = block.category.trim().take(TimeBlockItem.MAX_CATEGORY_LENGTH)
       .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
     val cleanLinkedId = block.linkedTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanLinkedSubId = block.linkedSubtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
     val cleanAimId = block.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
     val cleanStart = block.startMinuteOfDay.coerceIn(0, 1439)
     val cleanDuration = block.durationMinutes.coerceIn(
@@ -370,6 +379,7 @@ class TimeBlockRepository(
         linkedTaskId = cleanLinkedId,
         completed = block.completed,
         aimId = cleanAimId,
+        linkedSubtaskId = cleanLinkedSubId,
       )
       if (updateResult.isSuccess) return updateResult
       val err = updateResult.exceptionOrNull() as? FirebaseFirestoreException
@@ -394,6 +404,7 @@ class TimeBlockRepository(
         "priority" to block.priorityTier.name,
         "category" to cleanCategory,
         "linkedTaskId" to cleanLinkedId,
+        "linkedSubtaskId" to cleanLinkedSubId,
         "aimId" to cleanAimId,
         "completed" to block.completed,
         "createdAt" to FieldValue.serverTimestamp(),

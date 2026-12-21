@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Repeat
@@ -100,9 +101,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.data.model.AimItem
 import com.example.data.model.AimStatus
+import com.example.data.model.DailyTaskLogEntry
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
+import com.example.data.model.TaskType
 import com.example.data.model.TimeBlockFormatters
 import com.example.ui.components.SubtaskReminderPickerDialog
 import com.example.ui.components.TaskSubtaskProgressRow
@@ -138,17 +141,25 @@ fun TaskEditorSheet(
     dailyReminderRandomEndHour: Int,
     subtasks: List<SubtaskItem>,
     aimId: String?,
+    taskType: TaskType,
+    priorityBySubtasks: Boolean,
+    dailyLogs: List<DailyTaskLogEntry>?,
     scheduleInSeparateBlock: Boolean,
   ) -> Unit,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onRequestNotificationPermission: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val todayKey = remember { TimeBlockFormatters.dayKeyForMillis() }
 
   var title by remember(editingTask) { mutableStateOf(editingTask?.title.orEmpty()) }
   var notes by remember(editingTask) { mutableStateOf(editingTask?.notes.orEmpty()) }
-  var priority by remember(editingTask) { mutableStateOf(editingTask?.priorityTier ?: TaskPriority.MEDIUM) }
-  var category by remember(editingTask) { mutableStateOf(editingTask?.category ?: TaskItem.DEFAULT_CATEGORIES.first()) }
+  var taskType by remember(editingTask) { mutableStateOf(editingTask?.taskTypeEnum ?: TaskType.STANDARD) }
+  var priorityBySubtasks by remember(editingTask) { mutableStateOf(editingTask?.priorityBySubtasks ?: false) }
+  var priority by remember(editingTask) { mutableStateOf(TaskPriority.fromRaw(editingTask?.priority)) }
+  var category by remember(editingTask) {
+    mutableStateOf(editingTask?.category ?: TaskItem.DEFAULT_CATEGORIES.first())
+  }
   var aimId by remember(editingTask, initialAimId) { mutableStateOf(editingTask?.aimId ?: initialAimId) }
   var customCategoryDraft by remember { mutableStateOf("") }
   var showCustomCategoryField by remember { mutableStateOf(false) }
@@ -156,6 +167,16 @@ fun TaskEditorSheet(
   var subtasks by remember(editingTask) { mutableStateOf(editingTask?.subtasks.orEmpty()) }
   var subtaskDraft by remember(editingTask) { mutableStateOf("") }
   var alsoScheduleAsBlock by remember(editingTask) { mutableStateOf(false) }
+  var dailyLogs by remember(editingTask) { mutableStateOf(editingTask?.dailyLogs.orEmpty()) }
+  var todayLogNote by remember(editingTask, todayKey) {
+    mutableStateOf(editingTask?.dailyLogs?.firstOrNull { it.dayKey == todayKey }?.note.orEmpty())
+  }
+  var editingDetailSubtaskId by remember { mutableStateOf<String?>(null) }
+  val isGeneral = taskType == TaskType.GENERAL
+  val totalSubtaskSteps = remember(subtasks) { TaskMetricsCalculator.countTaskSubtaskSteps(subtasks).third }
+  val effectivePriority = remember(priorityBySubtasks, totalSubtaskSteps, priority) {
+    if (priorityBySubtasks) TaskMetricsCalculator.derivePriorityFromSubtaskCount(totalSubtaskSteps) else priority
+  }
 
   var dueAtMillis by remember(editingTask, initialDueAtMillis) {
     mutableStateOf(editingTask?.dueAtMillis ?: initialDueAtMillis)
@@ -237,7 +258,33 @@ fun TaskEditorSheet(
         color = MaterialTheme.colorScheme.onBackground,
       )
 
-      Spacer(modifier = Modifier.height(16.dp))
+      Spacer(modifier = Modifier.height(14.dp))
+
+      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        TaskType.entries.forEachIndexed { index, typeOption ->
+          SegmentedButton(
+            selected = taskType == typeOption,
+            onClick = {
+              taskType = typeOption
+              if (typeOption == TaskType.GENERAL && editingTask == null) {
+                priorityBySubtasks = true
+                if (category == TaskItem.DEFAULT_CATEGORIES.firstOrNull()) {
+                  category = "General"
+                }
+              }
+            },
+            shape = SegmentedButtonDefaults.itemShape(index = index, count = TaskType.entries.size),
+            modifier = Modifier.testTag("editor_task_type_${typeOption.name.lowercase()}"),
+          ) {
+            Text(
+              text = if (typeOption == TaskType.GENERAL) "General (Daily)" else "Standard",
+              maxLines = 1,
+            )
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(14.dp))
 
       OutlinedTextField(
         value = title,
@@ -504,48 +551,94 @@ fun TaskEditorSheet(
                       .fillMaxWidth()
                       .padding(start = if (subtasks.size > 1) 42.dp else 10.dp, end = 4.dp),
                   ) {
-                    Surface(
-                      onClick = { editingReminderSubtaskId = sub.id },
-                      color = if (hasSubReminder) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
-                      } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                      },
-                      contentColor = if (hasSubReminder) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                      } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                      },
-                      shape = RoundedCornerShape(8.dp),
-                      modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .testTag("editor_subtask_reminder_${sub.id}"),
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                      Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                      Surface(
+                        onClick = { editingDetailSubtaskId = sub.id },
+                        color = if (sub.hasDetails) {
+                          MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        } else {
+                          MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        },
+                        contentColor = if (sub.hasDetails) {
+                          MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                          MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                          .heightIn(min = 36.dp)
+                          .testTag("editor_subtask_details_${sub.id}"),
                       ) {
-                        Icon(
-                          imageVector = if (hasSubReminder) {
-                            Icons.Outlined.NotificationsActive
+                        Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                          )
+                          Spacer(modifier = Modifier.width(5.dp))
+                          Text(
+                            text = if (sub.hasChildren) {
+                              "Details · ${sub.children.size} nested"
+                            } else {
+                              "Details"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                          )
+                        }
+                      }
+
+                      if (!isGeneral) {
+                        Surface(
+                          onClick = { editingReminderSubtaskId = sub.id },
+                          color = if (hasSubReminder) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
                           } else {
-                            Icons.Outlined.NotificationsNone
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                           },
-                          contentDescription = null,
-                          modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                          text = if (hasSubReminder && subDueLabel != null) {
-                            subDueLabel
-                          } else if (subDueLabel != null) {
-                            "Off · $subDueLabel"
+                          contentColor = if (hasSubReminder) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
                           } else {
-                            "Add reminder"
+                            MaterialTheme.colorScheme.onSurfaceVariant
                           },
-                          style = MaterialTheme.typography.labelSmall,
-                          maxLines = 1,
-                        )
+                          shape = RoundedCornerShape(8.dp),
+                          modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("editor_subtask_reminder_${sub.id}"),
+                        ) {
+                          Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                          ) {
+                            Icon(
+                              imageVector = if (hasSubReminder) {
+                                Icons.Outlined.NotificationsActive
+                              } else {
+                                Icons.Outlined.NotificationsNone
+                              },
+                              contentDescription = null,
+                              modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                              text = if (hasSubReminder && subDueLabel != null) {
+                                subDueLabel
+                              } else if (subDueLabel != null) {
+                                "Off · $subDueLabel"
+                              } else {
+                                "Reminder"
+                              },
+                              style = MaterialTheme.typography.labelSmall,
+                              maxLines = 1,
+                            )
+                          }
+                        }
                       }
                     }
 
@@ -638,17 +731,48 @@ fun TaskEditorSheet(
 
       Spacer(modifier = Modifier.height(18.dp))
 
-      Text(
-        text = "Priority tier",
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onBackground,
-      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Priority tier",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+          Text(
+            text = if (priorityBySubtasks) {
+              "Auto from $totalSubtaskSteps step(s) → ${effectivePriority.label}"
+            } else {
+              "Manual priority tier"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = "Auto",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Switch(
+            checked = priorityBySubtasks,
+            onCheckedChange = { priorityBySubtasks = it },
+            modifier = Modifier.testTag("editor_priority_by_subtasks_switch"),
+          )
+        }
+      }
       Spacer(modifier = Modifier.height(8.dp))
 
       SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
         TaskPriority.entries.forEachIndexed { index, tier ->
           SegmentedButton(
-            selected = priority == tier,
+            selected = effectivePriority == tier,
+            enabled = !priorityBySubtasks,
             onClick = { priority = tier },
             shape = SegmentedButtonDefaults.itemShape(
               index = index,
@@ -772,13 +896,73 @@ fun TaskEditorSheet(
 
       Spacer(modifier = Modifier.height(18.dp))
 
-      Text(
-        text = "Deadline & daily reminders",
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onBackground,
-      )
-      Spacer(modifier = Modifier.height(8.dp))
+      if (isGeneral) {
+        Text(
+          text = "Daily progress log ($todayKey)",
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+          value = todayLogNote,
+          onValueChange = { if (it.length <= DailyTaskLogEntry.MAX_NOTE_LENGTH) todayLogNote = it },
+          label = { Text("Today's note (optional)") },
+          placeholder = { Text("Log progress, habits, or reflections for today...") },
+          minLines = 2,
+          maxLines = 4,
+          supportingText = { Text("${todayLogNote.length}/${DailyTaskLogEntry.MAX_NOTE_LENGTH}") },
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("editor_daily_log_note_input"),
+        )
+        val recentLogs = remember(dailyLogs, todayKey) {
+          dailyLogs.filter { it.dayKey != todayKey && (it.note.isNotBlank() || it.completed) }.take(5)
+        }
+        if (recentLogs.isNotEmpty()) {
+          Spacer(modifier = Modifier.height(8.dp))
+          Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.padding(12.dp),
+            ) {
+              Text(
+                text = "Recent logs",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              recentLogs.forEach { log ->
+                Text(
+                  text = buildString {
+                    append(log.dayKey)
+                    if (log.completed) append(" · Completed")
+                    if (log.note.isNotBlank()) append(" — ${log.note}")
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onBackground,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+      } else {
+        Text(
+          text = "Deadline & daily reminders",
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+      }
 
+      if (!isGeneral) {
       Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = MaterialTheme.shapes.medium,
@@ -1203,6 +1387,7 @@ fun TaskEditorSheet(
           }
         }
       }
+      }
 
       Spacer(modifier = Modifier.height(16.dp))
 
@@ -1331,22 +1516,40 @@ fun TaskEditorSheet(
             } else {
               subtasks
             }
+            val nextLogs = if (isGeneral) {
+              val existing = dailyLogs.firstOrNull { it.dayKey == todayKey }
+              TaskMetricsCalculator.upsertDailyLogEntry(
+                dailyLogs,
+                DailyTaskLogEntry(
+                  dayKey = todayKey,
+                  note = todayLogNote.trim().take(DailyTaskLogEntry.MAX_NOTE_LENGTH),
+                  completed = existing?.completed ?: false,
+                  completedSubtaskIds = existing?.completedSubtaskIds.orEmpty(),
+                  completedChildKeys = existing?.completedChildKeys.orEmpty(),
+                ),
+              )
+            } else {
+              dailyLogs
+            }
             onSave(
               title,
               notes,
-              priority,
+              effectivePriority,
               category,
-              dueAtMillis,
-              reminderEnabled,
-              dailyReminderEnabled,
+              if (isGeneral) null else dueAtMillis,
+              if (isGeneral) false else reminderEnabled,
+              if (isGeneral) false else dailyReminderEnabled,
               dailyReminderHour,
               dailyReminderMinute,
-              dailyReminderRandomEnabled,
+              if (isGeneral) false else dailyReminderRandomEnabled,
               dailyReminderRandomCount,
               dailyReminderRandomStartHour,
               dailyReminderRandomEndHour,
               finalSubtasks,
               aimId,
+              taskType,
+              priorityBySubtasks,
+              if (isGeneral) nextLogs else editingTask?.dailyLogs,
               alsoScheduleAsBlock,
             )
           },
@@ -1507,6 +1710,51 @@ fun TaskEditorSheet(
       },
       onRequestNotificationPermission = onRequestNotificationPermission,
       onDismiss = { editingReminderSubtaskId = null },
+    )
+  }
+
+  val detailSubtask = editingDetailSubtaskId?.let { id -> subtasks.firstOrNull { it.id == id } }
+  if (detailSubtask != null) {
+    val draftParentTask = (editingTask ?: TaskItem(id = "draft")).copy(
+      title = title.ifBlank { editingTask?.title ?: "Task" },
+      category = category,
+      priority = effectivePriority.name,
+      taskType = taskType.name,
+      priorityBySubtasks = priorityBySubtasks,
+      subtasks = subtasks,
+      dailyLogs = dailyLogs,
+    )
+    SubtaskEditorSheet(
+      parentTask = draftParentTask,
+      subtask = detailSubtask,
+      availableCategories = categoryOptions,
+      dayKey = todayKey,
+      onDismiss = { editingDetailSubtaskId = null },
+      onSave = { updated ->
+        subtasks = subtasks.map { if (it.id == updated.id) updated else it }
+        editingDetailSubtaskId = null
+      },
+      onToggleChildForGeneral = if (isGeneral) {
+        { childId ->
+          val childKey = TaskMetricsCalculator.makeSubtaskChildKey(detailSubtask.id, childId)
+          val existing = dailyLogs.firstOrNull { it.dayKey == todayKey }
+          val cur = existing?.completedChildKeys.orEmpty()
+          val nextKeys = if (cur.contains(childKey)) cur - childKey else cur + childKey
+          dailyLogs = TaskMetricsCalculator.upsertDailyLogEntry(
+            dailyLogs,
+            DailyTaskLogEntry(
+              dayKey = todayKey,
+              note = todayLogNote,
+              completed = existing?.completed ?: false,
+              completedSubtaskIds = existing?.completedSubtaskIds.orEmpty(),
+              completedChildKeys = nextKeys,
+            ),
+          )
+        }
+      } else {
+        null
+      },
+      onRequestNotificationPermission = onRequestNotificationPermission,
     )
   }
 }

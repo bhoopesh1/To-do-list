@@ -93,6 +93,7 @@ import com.example.data.model.AimItem
 import com.example.data.model.AppDestination
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.LedgerEntryItem
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.ThemeMode
@@ -135,6 +136,7 @@ import com.example.ui.screens.JournalEditorSheet
 import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.LedgerEntrySheet
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SubtaskEditorSheet
 import com.example.ui.screens.TaskEditorSheet
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TimeBlockEditorSheet
@@ -667,9 +669,12 @@ private fun AuthenticatedCadenceShell(
   var showBlockEditorSheet by remember { mutableStateOf(false) }
   var editingBlock by remember { mutableStateOf<TimeBlockItem?>(null) }
   var blockEditorPrefillTask by remember { mutableStateOf<TaskItem?>(null) }
+  var blockEditorPrefillSubtask by remember { mutableStateOf<SubtaskItem?>(null) }
   var blockEditorInitialStartMinute by remember { mutableStateOf(540) }
   var blockEditorInitialDuration by remember { mutableStateOf(60) }
   var pendingOpenBlocksAfterSave by remember { mutableStateOf(false) }
+
+  var editingSubtaskTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
 
   var showJournalEditorSheet by remember { mutableStateOf(false) }
   var editingJournalEntry by remember { mutableStateOf<JournalEntryItem?>(null) }
@@ -958,6 +963,7 @@ private fun AuthenticatedCadenceShell(
     { startMinuteOfDay: Int, durationMinutes: Int ->
       editingBlock = null
       blockEditorPrefillTask = null
+      blockEditorPrefillSubtask = null
       blockEditorInitialStartMinute = startMinuteOfDay
       blockEditorInitialDuration = durationMinutes
       showBlockEditorSheet = true
@@ -968,6 +974,7 @@ private fun AuthenticatedCadenceShell(
     { block: TimeBlockItem ->
       editingBlock = block
       blockEditorPrefillTask = null
+      blockEditorPrefillSubtask = null
       blockEditorInitialStartMinute = block.startMinuteOfDay
       blockEditorInitialDuration = block.durationMinutes
       showBlockEditorSheet = true
@@ -1000,6 +1007,41 @@ private fun AuthenticatedCadenceShell(
 
       editingBlock = null
       blockEditorPrefillTask = task
+      blockEditorPrefillSubtask = null
+      blockEditorInitialStartMinute = freeStart
+      blockEditorInitialDuration = tbPrefs.slotMinutes
+      showBlockEditorSheet = true
+    }
+  }
+
+  val openBlockEditorFromSubtask = remember(timeBlockViewModel, preferencesViewModel) {
+    { task: TaskItem, subtask: SubtaskItem ->
+      val tbPrefs = preferencesViewModel.timeBlockPrefs.value
+      val targetDayKey = (subtask.dueAtMillis ?: task.dueAtMillis)?.let { TimeBlockFormatters.dayKeyForMillis(it) }
+        ?: timeBlockViewModel.selectedDayKey.value
+      timeBlockViewModel.setDayKey(targetDayKey)
+
+      val preferredDue = subtask.dueAtMillis ?: task.dueAtMillis
+      val preferredStart = preferredDue?.let { dueMillis ->
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = dueMillis }
+        val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        if (minuteOfDay == 23 * 60 + 59) {
+          tbPrefs.defaultStartMinute
+        } else {
+          ((minuteOfDay + 2) / 5 * 5).coerceIn(0, 1435)
+        }
+      } ?: tbPrefs.defaultStartMinute
+
+      val dayBlocks = timeBlockViewModel.allBlocksList.value.filter { it.dayKey == targetDayKey }
+      val freeStart = TimeBlockTimelineLayout.nextAvailableStartMinute(
+        dayBlocks = dayBlocks,
+        preferredStartMinute = preferredStart,
+        durationMinutes = tbPrefs.slotMinutes,
+      ) ?: preferredStart
+
+      editingBlock = null
+      blockEditorPrefillTask = task
+      blockEditorPrefillSubtask = subtask
       blockEditorInitialStartMinute = freeStart
       blockEditorInitialDuration = tbPrefs.slotMinutes
       showBlockEditorSheet = true
@@ -1041,6 +1083,8 @@ private fun AuthenticatedCadenceShell(
       onNewTaskAt = openNewTaskEditor,
       onEditTask = openEditTaskEditor,
       onAddToTimeBlock = openBlockEditorFromTask,
+      onScheduleSubtaskAsBlock = openBlockEditorFromSubtask,
+      onEditSubtaskDetail = { task, subtask -> editingSubtaskTarget = task to subtask },
       onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() },
       onSendTestNotification = {
         requestNotificationPermissionIfNeeded(onTestPending = PendingNotificationTest.DIGEST)
@@ -1412,7 +1456,7 @@ private fun AuthenticatedCadenceShell(
         editorInitialDueAtMillis = null
         editorInitialAimId = null
       },
-      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, randomDailyEnabled, randomDailyCount, randomStartHour, randomEndHour, subtasks, aimId, scheduleInSeparateBlock ->
+      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, randomDailyEnabled, randomDailyCount, randomStartHour, randomEndHour, subtasks, aimId, taskType, priorityBySubtasks, dailyLogs, scheduleInSeparateBlock ->
         val wasNew = editingTask == null
         plannerViewModel.saveTask(
           editingTask = editingTask,
@@ -1431,6 +1475,9 @@ private fun AuthenticatedCadenceShell(
           dailyReminderRandomEndHour = randomEndHour,
           subtasks = subtasks,
           aimId = aimId,
+          taskType = taskType,
+          priorityBySubtasks = priorityBySubtasks,
+          dailyLogs = dailyLogs,
           onTaskCreated = if (wasNew && scheduleInSeparateBlock) {
             { created -> openBlockEditorFromTask(created) }
           } else {
@@ -1469,6 +1516,7 @@ private fun AuthenticatedCadenceShell(
     TimeBlockEditorSheet(
       editingBlock = editingBlock,
       prefillTask = blockEditorPrefillTask,
+      prefillSubtask = blockEditorPrefillSubtask,
       dayKey = selectedDayKey,
       initialStartMinuteOfDay = blockEditorInitialStartMinute,
       initialDurationMinutes = blockEditorInitialDuration,
@@ -1482,8 +1530,9 @@ private fun AuthenticatedCadenceShell(
         showBlockEditorSheet = false
         editingBlock = null
         blockEditorPrefillTask = null
+        blockEditorPrefillSubtask = null
       },
-      onSave = { title, notes, dayKey, startMinute, durationMinutes, priority, category, linkedTaskId, aimId ->
+      onSave = { title, notes, dayKey, startMinute, durationMinutes, priority, category, linkedTaskId, aimId, linkedSubtaskId ->
         pendingOpenBlocksAfterSave =
           blockEditorPrefillTask != null && currentDestination != AppDestination.TIME_BLOCKS
         timeBlockViewModel.saveTimeBlock(
@@ -1497,12 +1546,45 @@ private fun AuthenticatedCadenceShell(
           category = category,
           linkedTaskId = linkedTaskId,
           aimId = aimId,
+          linkedSubtaskId = linkedSubtaskId,
         )
         showBlockEditorSheet = false
         editingBlock = null
         blockEditorPrefillTask = null
+        blockEditorPrefillSubtask = null
       },
       onDelete = timeBlockViewModel::deleteTimeBlock,
+    )
+  }
+
+  editingSubtaskTarget?.let { (initialParent, initialSubtask) ->
+    val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
+    val availableCategories by plannerViewModel.availableCategories.collectAsStateWithLifecycle()
+    val aimCategories by aimViewModel.availableCategories.collectAsStateWithLifecycle()
+    val mergedCategories = remember(availableCategories, aimCategories) {
+      (availableCategories + aimCategories).distinct()
+    }
+    val latestParent = allTasks.firstOrNull { it.id == initialParent.id } ?: initialParent
+    val latestSubtask = latestParent.subtasks.firstOrNull { it.id == initialSubtask.id } ?: initialSubtask
+    val todayKey = remember { TimeBlockFormatters.dayKeyForMillis() }
+    SubtaskEditorSheet(
+      parentTask = latestParent,
+      subtask = latestSubtask,
+      availableCategories = mergedCategories,
+      dayKey = todayKey,
+      onDismiss = { editingSubtaskTarget = null },
+      onSave = { updated ->
+        plannerViewModel.updateSubtaskDetail(latestParent, updated)
+        editingSubtaskTarget = null
+      },
+      onToggleChildForGeneral = { childId ->
+        plannerViewModel.toggleSubtaskChildCompleted(latestParent, latestSubtask.id, childId, todayKey)
+      },
+      onScheduleAsBlock = { t, sub ->
+        editingSubtaskTarget = null
+        openBlockEditorFromSubtask(t, sub)
+      },
+      onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() },
     )
   }
 
@@ -1672,6 +1754,8 @@ private fun DestinationContent(
   onNewTaskAt: (Long?) -> Unit,
   onEditTask: (TaskItem) -> Unit,
   onAddToTimeBlock: (TaskItem) -> Unit,
+  onScheduleSubtaskAsBlock: (TaskItem, SubtaskItem) -> Unit,
+  onEditSubtaskDetail: (TaskItem, SubtaskItem) -> Unit,
   onRequestNotificationPermission: () -> Unit,
   onSendTestNotification: () -> Unit,
   onSendTestIntervalNotification: () -> Unit,
@@ -1732,9 +1816,15 @@ private fun DestinationContent(
           onCycleTheme = onCycleTheme,
           onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
           onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
+          onToggleSubtaskChild = { task, subId, childId ->
+            plannerViewModel.toggleSubtaskChildCompleted(task, subId, childId)
+          },
+          onSaveDailyLogNote = plannerViewModel::saveDailyLogNote,
           onAddSubtask = plannerViewModel::addSubtask,
           onMoveSubtask = plannerViewModel::reorderSubtasks,
           onUpdateSubtaskReminder = plannerViewModel::updateSubtaskReminder,
+          onEditSubtaskDetail = onEditSubtaskDetail,
+          onScheduleSubtaskAsBlock = onScheduleSubtaskAsBlock,
           onRequestNotificationPermission = onRequestNotificationPermission,
           onAddToTimeBlock = onAddToTimeBlock,
           onTaskClick = onEditTask,
@@ -1873,10 +1963,16 @@ private fun DestinationContent(
           onEditTask = onEditTask,
           onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
           onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
+          onToggleSubtaskChild = { task, subId, childId ->
+            plannerViewModel.toggleSubtaskChildCompleted(task, subId, childId)
+          },
+          onSaveDailyLogNote = plannerViewModel::saveDailyLogNote,
           onAddSubtask = plannerViewModel::addSubtask,
           onDeleteSubtask = plannerViewModel::deleteSubtask,
           onMoveSubtask = plannerViewModel::reorderSubtasks,
           onUpdateSubtaskReminder = plannerViewModel::updateSubtaskReminder,
+          onEditSubtaskDetail = onEditSubtaskDetail,
+          onScheduleSubtaskAsBlock = onScheduleSubtaskAsBlock,
           onRequestNotificationPermission = onRequestNotificationPermission,
           onAddToTimeBlock = onAddToTimeBlock,
           onMoveToActive = onMoveTaskToActive,
@@ -1949,6 +2045,9 @@ private fun DestinationContent(
           onEditBlock = onEditBlock,
           onOpenLinkedTask = onEditTask,
           onToggleLinkedSubtask = plannerViewModel::toggleSubtaskCompleted,
+          onToggleLinkedSubtaskForDay = plannerViewModel::toggleSubtaskCompleted,
+          onToggleLinkedSubtaskChild = plannerViewModel::toggleSubtaskChildCompleted,
+          onOpenSubtaskEditor = onEditSubtaskDetail,
           onDeleteBlock = timeBlockViewModel::deleteTimeBlock,
           onNewBlockAt = onNewBlockAt,
         )

@@ -60,12 +60,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AimItem
 import com.example.data.model.AimStatus
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
 import com.example.data.model.TimeBlockTimelineLayout
+import com.example.viewmodel.TaskMetricsCalculator
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -73,6 +75,7 @@ import java.util.Calendar
 fun TimeBlockEditorSheet(
   editingBlock: TimeBlockItem?,
   prefillTask: TaskItem? = null,
+  prefillSubtask: SubtaskItem? = null,
   dayKey: String,
   initialStartMinuteOfDay: Int,
   initialDurationMinutes: Int,
@@ -93,19 +96,27 @@ fun TimeBlockEditorSheet(
     category: String,
     linkedTaskId: String?,
     aimId: String?,
+    linkedSubtaskId: String?,
   ) -> Unit,
   onDelete: ((TimeBlockItem) -> Unit)? = null,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-  var title by remember(editingBlock, prefillTask) {
+  var title by remember(editingBlock, prefillTask, prefillSubtask) {
     mutableStateOf(
-      editingBlock?.title ?: prefillTask?.title?.take(TimeBlockItem.MAX_TITLE_LENGTH).orEmpty(),
+      editingBlock?.title
+        ?: prefillSubtask?.title?.take(TimeBlockItem.MAX_TITLE_LENGTH)
+        ?: prefillTask?.title?.take(TimeBlockItem.MAX_TITLE_LENGTH).orEmpty(),
     )
   }
-  var notes by remember(editingBlock, prefillTask) {
+  var notes by remember(editingBlock, prefillTask, prefillSubtask) {
     mutableStateOf(
-      editingBlock?.notes ?: prefillTask?.formatNotesForTimeBlock().orEmpty(),
+      editingBlock?.notes
+        ?: if (prefillTask != null && prefillSubtask != null) {
+          TaskMetricsCalculator.formatNotesForSubtaskBlock(prefillTask, prefillSubtask)
+        } else {
+          prefillTask?.formatNotesForTimeBlock().orEmpty()
+        },
     )
   }
   var startMinuteOfDay by remember(editingBlock, initialStartMinuteOfDay) {
@@ -119,16 +130,31 @@ fun TimeBlockEditorSheet(
       ),
     )
   }
-  var priority by remember(editingBlock, prefillTask) {
-    mutableStateOf(editingBlock?.priorityTier ?: prefillTask?.priorityTier ?: TaskPriority.MEDIUM)
-  }
-  var category by remember(editingBlock, prefillTask) {
+  var priority by remember(editingBlock, prefillTask, prefillSubtask) {
     mutableStateOf(
-      editingBlock?.category ?: prefillTask?.category ?: TaskItem.DEFAULT_CATEGORIES.first(),
+      editingBlock?.priorityTier
+        ?: if (prefillTask != null && prefillSubtask != null) {
+          TaskMetricsCalculator.resolveSubtaskPriority(prefillSubtask, prefillTask)
+        } else {
+          prefillTask?.priorityTier ?: TaskPriority.MEDIUM
+        },
+    )
+  }
+  var category by remember(editingBlock, prefillTask, prefillSubtask) {
+    mutableStateOf(
+      editingBlock?.category
+        ?: if (prefillTask != null && prefillSubtask != null) {
+          TaskMetricsCalculator.resolveSubtaskCategory(prefillSubtask, prefillTask)
+        } else {
+          prefillTask?.category ?: TaskItem.DEFAULT_CATEGORIES.first()
+        },
     )
   }
   var linkedTaskId by remember(editingBlock, prefillTask) {
     mutableStateOf(editingBlock?.linkedTaskId ?: prefillTask?.id)
+  }
+  var linkedSubtaskId by remember(editingBlock, prefillSubtask) {
+    mutableStateOf(editingBlock?.linkedSubtaskId ?: prefillSubtask?.id)
   }
   var aimId by remember(editingBlock, prefillTask) {
     mutableStateOf(editingBlock?.aimId ?: prefillTask?.aimId)
@@ -239,10 +265,10 @@ fun TimeBlockEditorSheet(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = if (prefillTask.hasSubtasks) {
-                "Linked to task · ${prefillTask.subtasks.size} subtask${if (prefillTask.subtasks.size == 1) "" else "s"} added to block notes"
-              } else {
-                "Linked to task \"${prefillTask.title}\""
+              text = when {
+                prefillSubtask != null -> "Linked to subtask \"${prefillSubtask.title}\" of \"${prefillTask.title}\""
+                prefillTask.hasSubtasks -> "Linked to task · ${prefillTask.subtasks.size} subtask${if (prefillTask.subtasks.size == 1) "" else "s"} added to block notes"
+                else -> "Linked to task \"${prefillTask.title}\""
               },
               style = MaterialTheme.typography.bodySmall,
               maxLines = 2,
@@ -273,8 +299,10 @@ fun TimeBlockEditorSheet(
               onClick = {
                 if (selected) {
                   linkedTaskId = null
+                  linkedSubtaskId = null
                 } else {
                   linkedTaskId = task.id
+                  linkedSubtaskId = null
                   title = task.title.take(TimeBlockItem.MAX_TITLE_LENGTH)
                   val taskFormattedNotes = task.formatNotesForTimeBlock()
                   if (taskFormattedNotes.isNotBlank()) {
@@ -703,6 +731,7 @@ fun TimeBlockEditorSheet(
               category,
               linkedTaskId,
               aimId,
+              linkedSubtaskId,
             )
           },
           enabled = conflictingBlock == null,

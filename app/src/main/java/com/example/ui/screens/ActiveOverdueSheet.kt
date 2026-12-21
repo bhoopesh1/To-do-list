@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.TaskItem
+import com.example.data.model.TimeBlockFormatters
 import com.example.viewmodel.TaskMetricsCalculator
 import java.util.Calendar
 import java.util.TimeZone
@@ -82,6 +83,7 @@ fun ActiveOverdueSheet(
   var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
   var rescheduleTarget by remember { mutableStateOf<TaskItem?>(null) }
   val now = System.currentTimeMillis()
+  val todayKey = remember { TimeBlockFormatters.dayKeyForMillis(now) }
 
   val activeTodayTasks = remember(allTasks, now) {
     TaskMetricsCalculator.sortTasks(allTasks.filter { TaskMetricsCalculator.isTaskToday(it, now) })
@@ -181,9 +183,11 @@ fun ActiveOverdueSheet(
                   verticalAlignment = Alignment.CenterVertically,
                   modifier = Modifier.fillMaxWidth(),
                 ) {
+                  val isCompletedToday = TaskMetricsCalculator.isTaskCompletedForDay(task, todayKey)
+                  val canCompleteToday = !task.hasSubtasks || !TaskMetricsCalculator.hasIncompleteSubtasksForDay(task, todayKey)
                   Checkbox(
-                    checked = task.completed,
-                    enabled = task.canCompleteTask,
+                    checked = isCompletedToday,
+                    enabled = canCompleteToday,
                     onCheckedChange = { onToggleComplete(task) },
                   )
                   Column(modifier = Modifier.weight(1f)) {
@@ -193,12 +197,21 @@ fun ActiveOverdueSheet(
                       maxLines = 2,
                       overflow = TextOverflow.Ellipsis,
                     )
-                    val dueLabel = TaskMetricsCalculator.formatDueLabel(task.dueAtMillis)
+                    val dueLabel = if (task.isGeneral) {
+                      val streak = TaskMetricsCalculator.computeGeneralTaskStreak(task, todayKey)
+                      if (streak > 0) "Daily routine · ${streak}d streak" else "Daily routine"
+                    } else {
+                      TaskMetricsCalculator.formatDueLabel(task.dueAtMillis)
+                    }
                     if (dueLabel != null) {
                       Text(
                         text = dueLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = when {
+                          isOverdue -> MaterialTheme.colorScheme.error
+                          task.isGeneral -> MaterialTheme.colorScheme.primary
+                          else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                       )
                     }
                   }
@@ -218,6 +231,7 @@ fun ActiveOverdueSheet(
                 if (task.hasSubtasks) {
                   HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                   task.subtasks.forEach { sub ->
+                    val subDone = TaskMetricsCalculator.isSubtaskCompletedForDay(task, sub, todayKey)
                     Row(
                       verticalAlignment = Alignment.CenterVertically,
                       modifier = Modifier
@@ -225,14 +239,14 @@ fun ActiveOverdueSheet(
                         .padding(start = 12.dp),
                     ) {
                       Checkbox(
-                        checked = sub.completed,
+                        checked = subDone,
                         onCheckedChange = { onToggleSubtask(task, sub.id) },
                       )
                       Text(
                         text = sub.title,
                         style = MaterialTheme.typography.bodySmall,
-                        textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
-                        color = if (sub.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        textDecoration = if (subDone) TextDecoration.LineThrough else TextDecoration.None,
+                        color = if (subDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                       )

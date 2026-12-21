@@ -166,14 +166,61 @@ object SyncProtocolCodec {
       put("dailyReminderRandomEndHour", task.dailyReminderRandomEndHour)
       put("completed", task.completed)
       if (task.completedAtMillis != null) put("completedAtMillis", task.completedAtMillis)
+      put("taskType", task.taskTypeEnum.name)
+      put("priorityBySubtasks", task.priorityBySubtasks)
+      if (task.dailyLogs.isNotEmpty()) {
+        put("dailyLogs", JSONArray().apply {
+          task.dailyLogs.forEach { lg ->
+            put(JSONObject().apply {
+              put("dayKey", lg.dayKey)
+              put("note", lg.note)
+              put("completed", lg.completed)
+              if (lg.completedSubtaskIds.isNotEmpty()) put("completedSubtaskIds", JSONArray(lg.completedSubtaskIds))
+              if (lg.completedChildKeys.isNotEmpty()) put("completedChildKeys", JSONArray(lg.completedChildKeys))
+              if (lg.updatedAtMillis != null) put("updatedAtMillis", lg.updatedAtMillis)
+            })
+          }
+        })
+      }
       put("subtasks", JSONArray().apply {
         task.subtasks.forEach { sub ->
           put(JSONObject().apply {
             put("id", sub.id)
             put("title", sub.title)
             put("completed", sub.completed)
+            if (sub.notes.isNotEmpty()) put("notes", sub.notes)
+            if (sub.priority != null) put("priority", sub.priority)
+            if (!sub.category.isNullOrBlank()) put("category", sub.category)
             if (sub.dueAtMillis != null) put("dueAtMillis", sub.dueAtMillis)
-            put("reminderEnabled", sub.reminderEnabled)
+            if (sub.reminderEnabled) put("reminderEnabled", true)
+            if (sub.dailyReminderEnabled) {
+              put("dailyReminderEnabled", true)
+              put("dailyReminderHour", sub.dailyReminderHour)
+              put("dailyReminderMinute", sub.dailyReminderMinute)
+            }
+            if (sub.dailyReminderRandomEnabled) {
+              put("dailyReminderRandomEnabled", true)
+              put("dailyReminderRandomCount", sub.dailyReminderRandomCount)
+              put("dailyReminderRandomStartHour", sub.dailyReminderRandomStartHour)
+              put("dailyReminderRandomEndHour", sub.dailyReminderRandomEndHour)
+            }
+            if (sub.completedAtMillis != null) put("completedAtMillis", sub.completedAtMillis)
+            if (sub.children.isNotEmpty()) {
+              put("children", JSONArray().apply {
+                sub.children.forEach { ch ->
+                  put(JSONObject().apply {
+                    put("id", ch.id)
+                    put("title", ch.title)
+                    put("completed", ch.completed)
+                    if (ch.notes.isNotEmpty()) put("notes", ch.notes)
+                    if (ch.priority != null) put("priority", ch.priority)
+                    if (!ch.category.isNullOrBlank()) put("category", ch.category)
+                    if (ch.dueAtMillis != null) put("dueAtMillis", ch.dueAtMillis)
+                    if (ch.completedAtMillis != null) put("completedAtMillis", ch.completedAtMillis)
+                  })
+                }
+              })
+            }
           })
         }
       })
@@ -201,17 +248,121 @@ object SyncProtocolCodec {
           val sDue = if (s.has("dueAtMillis") && !s.isNull("dueAtMillis")) {
             s.optLong("dueAtMillis", -1L).takeIf { it >= 0L }
           } else null
+          val sPrio = if (s.has("priority") && !s.isNull("priority")) {
+            s.optString("priority").trim().takeIf { it.isNotEmpty() }?.let { TaskPriority.fromRaw(it).name }
+          } else null
+          val sCat = if (s.has("category") && !s.isNull("category")) {
+            s.optString("category").trim().take(TaskItem.MAX_CATEGORY_LENGTH).takeIf { it.isNotEmpty() }
+          } else null
+          val sCompleted = s.optBoolean("completed", false)
+          val sCompletedAt = if (sCompleted && s.has("completedAtMillis") && !s.isNull("completedAtMillis")) {
+            s.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
+          } else null
+          val sRandStart = s.optInt("dailyReminderRandomStartHour", 9).coerceIn(0, 23)
+          val sRandEnd = s.optInt("dailyReminderRandomEndHour", 21).coerceIn(sRandStart, 23)
+          val childrenArr = s.optJSONArray("children")
+          val children = if (childrenArr != null) {
+            buildList {
+              for (j in 0 until childrenArr.length()) {
+                val c = childrenArr.optJSONObject(j) ?: continue
+                val cTitle = c.optString("title").trim().take(com.example.data.model.SubtaskChildItem.MAX_TITLE_LENGTH)
+                if (cTitle.isEmpty()) continue
+                val cId = sanitizeId(c.optString("id"))?.take(com.example.data.model.SubtaskChildItem.MAX_ID_LENGTH)
+                  ?: "ch_${j + 1}"
+                val cDue = if (c.has("dueAtMillis") && !c.isNull("dueAtMillis")) {
+                  c.optLong("dueAtMillis", -1L).takeIf { it >= 0L }
+                } else null
+                val cPrio = if (c.has("priority") && !c.isNull("priority")) {
+                  c.optString("priority").trim().takeIf { it.isNotEmpty() }?.let { TaskPriority.fromRaw(it).name }
+                } else null
+                val cCat = if (c.has("category") && !c.isNull("category")) {
+                  c.optString("category").trim().take(TaskItem.MAX_CATEGORY_LENGTH).takeIf { it.isNotEmpty() }
+                } else null
+                val cCompleted = c.optBoolean("completed", false)
+                val cCompletedAt = if (cCompleted && c.has("completedAtMillis") && !c.isNull("completedAtMillis")) {
+                  c.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
+                } else null
+                add(
+                  com.example.data.model.SubtaskChildItem(
+                    id = cId,
+                    title = cTitle,
+                    completed = cCompleted,
+                    notes = c.optString("notes", "").trim().take(com.example.data.model.SubtaskChildItem.MAX_NOTES_LENGTH),
+                    priority = cPrio,
+                    category = cCat,
+                    dueAtMillis = cDue,
+                    completedAtMillis = cCompletedAt,
+                  )
+                )
+              }
+            }.take(com.example.data.model.SubtaskChildItem.MAX_CHILDREN)
+          } else emptyList()
+
           add(
             SubtaskItem(
               id = sId,
               title = sTitle,
-              completed = s.optBoolean("completed", false),
+              completed = sCompleted,
+              notes = s.optString("notes", "").trim().take(SubtaskItem.MAX_NOTES_LENGTH),
+              priority = sPrio,
+              category = sCat,
               dueAtMillis = sDue,
               reminderEnabled = s.optBoolean("reminderEnabled", false) && sDue != null,
+              dailyReminderEnabled = s.optBoolean("dailyReminderEnabled", false),
+              dailyReminderHour = s.optInt("dailyReminderHour", 9).coerceIn(0, 23),
+              dailyReminderMinute = s.optInt("dailyReminderMinute", 0).coerceIn(0, 59),
+              dailyReminderRandomEnabled = s.optBoolean("dailyReminderRandomEnabled", false),
+              dailyReminderRandomCount = s.optInt("dailyReminderRandomCount", 2).coerceIn(
+                TaskItem.MIN_RANDOM_DAILY_COUNT,
+                TaskItem.MAX_RANDOM_DAILY_COUNT,
+              ),
+              dailyReminderRandomStartHour = sRandStart,
+              dailyReminderRandomEndHour = sRandEnd,
+              completedAtMillis = sCompletedAt,
+              children = children,
             )
           )
         }
       }.take(TaskItem.MAX_SUBTASKS)
+    } else emptyList()
+
+    val logsArr = obj.optJSONArray("dailyLogs")
+    val dailyLogs = if (logsArr != null) {
+      val byDay = LinkedHashMap<String, com.example.data.model.DailyTaskLogEntry>()
+      for (i in 0 until logsArr.length()) {
+        val l = logsArr.optJSONObject(i) ?: continue
+        val dk = l.optString("dayKey").trim()
+        if (!DAY_KEY_REGEX.matches(dk)) continue
+        val subIdsArr = l.optJSONArray("completedSubtaskIds")
+        val subIds = if (subIdsArr != null) {
+          buildList {
+            for (j in 0 until subIdsArr.length()) {
+              val v = subIdsArr.optString(j).trim().take(SubtaskItem.MAX_ID_LENGTH)
+              if (v.isNotEmpty() && !contains(v)) add(v)
+            }
+          }.take(com.example.data.model.DailyTaskLogEntry.MAX_COMPLETED_SUBTASK_IDS)
+        } else emptyList()
+        val chKeysArr = l.optJSONArray("completedChildKeys")
+        val chKeys = if (chKeysArr != null) {
+          buildList {
+            for (j in 0 until chKeysArr.length()) {
+              val v = chKeysArr.optString(j).trim().take(140)
+              if (v.isNotEmpty() && !contains(v)) add(v)
+            }
+          }.take(com.example.data.model.DailyTaskLogEntry.MAX_COMPLETED_CHILD_KEYS)
+        } else emptyList()
+        byDay[dk] = com.example.data.model.DailyTaskLogEntry(
+          dayKey = dk,
+          note = l.optString("note", "").trim().take(com.example.data.model.DailyTaskLogEntry.MAX_NOTE_LENGTH),
+          completed = l.optBoolean("completed", false),
+          completedSubtaskIds = subIds,
+          completedChildKeys = chKeys,
+          updatedAtMillis = if (l.has("updatedAtMillis") && !l.isNull("updatedAtMillis")) {
+            l.optLong("updatedAtMillis", -1L).takeIf { it >= 0L }
+          } else null,
+        )
+      }
+      byDay.values.sortedByDescending { it.dayKey }.take(com.example.data.model.DailyTaskLogEntry.MAX_LOGS)
     } else emptyList()
 
     val dueAt = if (obj.has("dueAtMillis") && !obj.isNull("dueAtMillis")) {
@@ -252,6 +403,9 @@ object SyncProtocolCodec {
       dailyReminderRandomEndHour = randomEndHr,
       completed = completed,
       completedAtMillis = completedAt,
+      taskType = com.example.data.model.TaskType.fromRaw(obj.optString("taskType")).name,
+      priorityBySubtasks = obj.optBoolean("priorityBySubtasks", false),
+      dailyLogs = dailyLogs,
       subtasks = subtasks,
       createdAt = createdMillis?.let { Timestamp(Date(it)) },
       updatedAt = Timestamp(Date(updatedMillis)),
@@ -271,6 +425,7 @@ object SyncProtocolCodec {
       put("priority", block.priorityTier.name)
       put("category", block.category)
       if (!block.linkedTaskId.isNullOrBlank()) put("linkedTaskId", block.linkedTaskId)
+      if (!block.linkedSubtaskId.isNullOrBlank()) put("linkedSubtaskId", block.linkedSubtaskId)
       if (!block.aimId.isNullOrBlank()) put("aimId", block.aimId)
       put("completed", block.completed)
       put("createdAtMillis", created)
@@ -291,6 +446,9 @@ object SyncProtocolCodec {
     val linked = if (obj.has("linkedTaskId") && !obj.isNull("linkedTaskId")) {
       sanitizeId(obj.optString("linkedTaskId"))
     } else null
+    val linkedSub = if (obj.has("linkedSubtaskId") && !obj.isNull("linkedSubtaskId")) {
+      sanitizeId(obj.optString("linkedSubtaskId"))?.take(SubtaskItem.MAX_ID_LENGTH)
+    } else null
     val aimId = if (obj.has("aimId") && !obj.isNull("aimId")) {
       sanitizeId(obj.optString("aimId"))
     } else null
@@ -309,6 +467,7 @@ object SyncProtocolCodec {
       category = obj.optString("category", "").trim().take(TimeBlockItem.MAX_CATEGORY_LENGTH)
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
       linkedTaskId = linked,
+      linkedSubtaskId = linkedSub,
       aimId = aimId,
       completed = obj.optBoolean("completed", false),
       createdAt = createdMillis?.let { Timestamp(Date(it)) },

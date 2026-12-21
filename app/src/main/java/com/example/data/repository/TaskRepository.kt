@@ -79,20 +79,99 @@ class TaskRepository(
     )
   }
 
+  private fun sanitizeChildren(children: List<com.example.data.model.SubtaskChildItem>): List<com.example.data.model.SubtaskChildItem> {
+    val seen = HashSet<String>()
+    return children.mapNotNull { item ->
+      val cleanTitle = item.title.trim().take(com.example.data.model.SubtaskChildItem.MAX_TITLE_LENGTH)
+      if (cleanTitle.isEmpty()) return@mapNotNull null
+      val cleanId = item.id.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        .take(com.example.data.model.SubtaskChildItem.MAX_ID_LENGTH)
+        .ifEmpty { "ch_${UUID.randomUUID().toString().take(12)}" }
+      if (!seen.add(cleanId)) return@mapNotNull null
+      val cleanNotes = item.notes.trim().take(com.example.data.model.SubtaskChildItem.MAX_NOTES_LENGTH)
+      val cleanPrio = item.priority?.let { TaskPriority.fromRaw(it).name }
+      val cleanCat = item.category?.trim()?.take(TaskItem.MAX_CATEGORY_LENGTH)?.takeIf { it.isNotEmpty() }
+      val safeDue = item.dueAtMillis?.takeIf { it >= 0L }
+      val safeCompletedAt = if (item.completed) item.completedAtMillis?.takeIf { it >= 0L } else null
+      com.example.data.model.SubtaskChildItem(
+        id = cleanId,
+        title = cleanTitle,
+        completed = item.completed,
+        notes = cleanNotes,
+        priority = cleanPrio,
+        category = cleanCat,
+        dueAtMillis = safeDue,
+        completedAtMillis = safeCompletedAt,
+      )
+    }.take(com.example.data.model.SubtaskChildItem.MAX_CHILDREN)
+  }
+
+  private fun sanitizeDailyLogs(logs: List<com.example.data.model.DailyTaskLogEntry>): List<com.example.data.model.DailyTaskLogEntry> {
+    val byDay = LinkedHashMap<String, com.example.data.model.DailyTaskLogEntry>()
+    val regex = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    for (raw in logs) {
+      val dk = raw.dayKey.trim()
+      if (!regex.matches(dk)) continue
+      byDay[dk] = com.example.data.model.DailyTaskLogEntry(
+        dayKey = dk,
+        note = raw.note.trim().take(com.example.data.model.DailyTaskLogEntry.MAX_NOTE_LENGTH),
+        completed = raw.completed,
+        completedSubtaskIds = raw.completedSubtaskIds.map { it.trim().take(SubtaskItem.MAX_ID_LENGTH) }
+          .filter { it.isNotEmpty() }.distinct().take(com.example.data.model.DailyTaskLogEntry.MAX_COMPLETED_SUBTASK_IDS),
+        completedChildKeys = raw.completedChildKeys.map { it.trim().take(140) }
+          .filter { it.isNotEmpty() }.distinct().take(com.example.data.model.DailyTaskLogEntry.MAX_COMPLETED_CHILD_KEYS),
+        updatedAtMillis = raw.updatedAtMillis?.takeIf { it >= 0L },
+      )
+    }
+    return byDay.values.sortedByDescending { it.dayKey }.take(com.example.data.model.DailyTaskLogEntry.MAX_LOGS)
+  }
+
+  private fun serializeDailyLogs(logs: List<com.example.data.model.DailyTaskLogEntry>): List<Map<String, Any>> {
+    return sanitizeDailyLogs(logs).map { lg ->
+      buildMap {
+        put("dayKey", lg.dayKey)
+        put("note", lg.note)
+        put("completed", lg.completed)
+        if (lg.completedSubtaskIds.isNotEmpty()) put("completedSubtaskIds", lg.completedSubtaskIds)
+        if (lg.completedChildKeys.isNotEmpty()) put("completedChildKeys", lg.completedChildKeys)
+        lg.updatedAtMillis?.let { put("updatedAtMillis", it) }
+      }
+    }
+  }
+
   private fun sanitizeSubtasks(subtasks: List<SubtaskItem>): List<SubtaskItem> {
+    val seen = HashSet<String>()
     return subtasks.mapNotNull { item ->
       val cleanTitle = item.title.trim().take(TaskItem.MAX_SUBTASK_TITLE_LENGTH)
       if (cleanTitle.isEmpty()) return@mapNotNull null
       val cleanId = item.id.trim().take(SubtaskItem.MAX_ID_LENGTH).ifEmpty {
         UUID.randomUUID().toString().take(24)
       }
+      if (!seen.add(cleanId)) return@mapNotNull null
       val safeDue = item.dueAtMillis?.takeIf { it >= 0L }
+      val startHr = item.dailyReminderRandomStartHour.coerceIn(0, 23)
+      val endHr = item.dailyReminderRandomEndHour.coerceIn(startHr, 23)
       SubtaskItem(
         id = cleanId,
         title = cleanTitle,
         completed = item.completed,
+        notes = item.notes.trim().take(SubtaskItem.MAX_NOTES_LENGTH),
+        priority = item.priority?.let { TaskPriority.fromRaw(it).name },
+        category = item.category?.trim()?.take(TaskItem.MAX_CATEGORY_LENGTH)?.takeIf { it.isNotEmpty() },
         dueAtMillis = safeDue,
         reminderEnabled = item.reminderEnabled && safeDue != null,
+        dailyReminderEnabled = item.dailyReminderEnabled,
+        dailyReminderHour = item.dailyReminderHour.coerceIn(0, 23),
+        dailyReminderMinute = item.dailyReminderMinute.coerceIn(0, 59),
+        dailyReminderRandomEnabled = item.dailyReminderRandomEnabled,
+        dailyReminderRandomCount = item.dailyReminderRandomCount.coerceIn(
+          TaskItem.MIN_RANDOM_DAILY_COUNT,
+          TaskItem.MAX_RANDOM_DAILY_COUNT,
+        ),
+        dailyReminderRandomStartHour = startHr,
+        dailyReminderRandomEndHour = endHr,
+        completedAtMillis = if (item.completed) item.completedAtMillis?.takeIf { it >= 0L } else null,
+        children = sanitizeChildren(item.children),
       )
     }.take(TaskItem.MAX_SUBTASKS)
   }
@@ -103,8 +182,40 @@ class TaskRepository(
         put("id", sub.id)
         put("title", sub.title)
         put("completed", sub.completed)
+        if (sub.notes.isNotEmpty()) put("notes", sub.notes)
+        sub.priority?.let { put("priority", it) }
+        sub.category?.let { put("category", it) }
         sub.dueAtMillis?.let { put("dueAtMillis", it) }
-        put("reminderEnabled", sub.reminderEnabled)
+        if (sub.reminderEnabled) put("reminderEnabled", true)
+        if (sub.dailyReminderEnabled) {
+          put("dailyReminderEnabled", true)
+          put("dailyReminderHour", sub.dailyReminderHour)
+          put("dailyReminderMinute", sub.dailyReminderMinute)
+        }
+        if (sub.dailyReminderRandomEnabled) {
+          put("dailyReminderRandomEnabled", true)
+          put("dailyReminderRandomCount", sub.dailyReminderRandomCount)
+          put("dailyReminderRandomStartHour", sub.dailyReminderRandomStartHour)
+          put("dailyReminderRandomEndHour", sub.dailyReminderRandomEndHour)
+        }
+        sub.completedAtMillis?.let { put("completedAtMillis", it) }
+        if (sub.children.isNotEmpty()) {
+          put(
+            "children",
+            sub.children.map { ch ->
+              buildMap {
+                put("id", ch.id)
+                put("title", ch.title)
+                put("completed", ch.completed)
+                if (ch.notes.isNotEmpty()) put("notes", ch.notes)
+                ch.priority?.let { put("priority", it) }
+                ch.category?.let { put("category", it) }
+                ch.dueAtMillis?.let { put("dueAtMillis", it) }
+                ch.completedAtMillis?.let { put("completedAtMillis", it) }
+              }
+            }
+          )
+        }
       }
     }
   }
@@ -126,6 +237,9 @@ class TaskRepository(
     dailyReminderRandomEndHour: Int = 21,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
+    taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
+    priorityBySubtasks: Boolean = false,
+    dailyLogs: List<com.example.data.model.DailyTaskLogEntry> = emptyList(),
   ): Result<String> {
     var docPath = "users/$userId/tasks"
     return try {
@@ -145,6 +259,7 @@ class TaskRepository(
       val safeRandomStartHour = dailyReminderRandomStartHour.coerceIn(0, 23)
       val safeRandomEndHour = dailyReminderRandomEndHour.coerceIn(safeRandomStartHour, 23)
       val serializedSubtasks = serializeSubtasks(subtasks)
+      val serializedLogs = serializeDailyLogs(dailyLogs)
       require(cleanTitle.isNotEmpty() && cleanTitle.length <= TaskItem.MAX_TITLE_LENGTH) {
         "Title must be between 1 and ${TaskItem.MAX_TITLE_LENGTH} characters."
       }
@@ -178,6 +293,9 @@ class TaskRepository(
         "dailyReminderRandomStartHour" to safeRandomStartHour,
         "dailyReminderRandomEndHour" to safeRandomEndHour,
         "completed" to false,
+        "taskType" to taskType.name,
+        "priorityBySubtasks" to priorityBySubtasks,
+        "dailyLogs" to serializedLogs,
         "subtasks" to serializedSubtasks,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
@@ -188,7 +306,6 @@ class TaskRepository(
       val writeTask = docRef.set(payload).addOnFailureListener { e ->
         handleFirestoreError(e, OperationType.CREATE, docPath)
       }
-      // Await briefly if online to surface rule errors immediately; return smoothly if offline-queued
       withTimeoutOrNull(1200L) { writeTask.await() }
       Result.success(docRef.id)
     } catch (e: CancellationException) {
@@ -219,6 +336,9 @@ class TaskRepository(
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
+    taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
+    priorityBySubtasks: Boolean = false,
+    dailyLogs: List<com.example.data.model.DailyTaskLogEntry>? = null,
   ): Result<Unit> {
     var docPath = "users/$userId/tasks/$taskId"
     return try {
@@ -261,26 +381,29 @@ class TaskRepository(
         FieldValue.delete()
       }
 
-      val updates = mapOf<String, Any>(
-        "title" to cleanTitle,
-        "notes" to cleanNotes,
-        "priority" to priority.name,
-        "category" to cleanCategory,
-        "aimId" to (cleanAimId ?: FieldValue.delete()),
-        "dueAtMillis" to (dueAtMillis ?: FieldValue.delete()),
-        "reminderEnabled" to (reminderEnabled && dueAtMillis != null && !completed),
-        "dailyReminderEnabled" to dailyReminderEnabled,
-        "dailyReminderHour" to safeDailyHour,
-        "dailyReminderMinute" to safeDailyMinute,
-        "dailyReminderRandomEnabled" to dailyReminderRandomEnabled,
-        "dailyReminderRandomCount" to safeRandomCount,
-        "dailyReminderRandomStartHour" to safeRandomStartHour,
-        "dailyReminderRandomEndHour" to safeRandomEndHour,
-        "completed" to completed,
-        "completedAtMillis" to nextCompletedAt,
-        "subtasks" to serializedSubtasks,
-        "updatedAt" to FieldValue.serverTimestamp(),
-      )
+      val updates = buildMap<String, Any> {
+        put("title", cleanTitle)
+        put("notes", cleanNotes)
+        put("priority", priority.name)
+        put("category", cleanCategory)
+        put("aimId", cleanAimId ?: FieldValue.delete())
+        put("dueAtMillis", dueAtMillis ?: FieldValue.delete())
+        put("reminderEnabled", reminderEnabled && dueAtMillis != null && !completed)
+        put("dailyReminderEnabled", dailyReminderEnabled)
+        put("dailyReminderHour", safeDailyHour)
+        put("dailyReminderMinute", safeDailyMinute)
+        put("dailyReminderRandomEnabled", dailyReminderRandomEnabled)
+        put("dailyReminderRandomCount", safeRandomCount)
+        put("dailyReminderRandomStartHour", safeRandomStartHour)
+        put("dailyReminderRandomEndHour", safeRandomEndHour)
+        put("completed", completed)
+        put("completedAtMillis", nextCompletedAt)
+        put("taskType", taskType.name)
+        put("priorityBySubtasks", priorityBySubtasks)
+        if (dailyLogs != null) put("dailyLogs", serializeDailyLogs(dailyLogs))
+        put("subtasks", serializedSubtasks)
+        put("updatedAt", FieldValue.serverTimestamp())
+      }
 
       val writeTask = docRef.update(updates).addOnFailureListener { e ->
         handleFirestoreError(e, OperationType.UPDATE, docPath)
@@ -299,6 +422,7 @@ class TaskRepository(
     userId: String,
     taskId: String,
     subtasks: List<SubtaskItem>,
+    dailyLogs: List<com.example.data.model.DailyTaskLogEntry>? = null,
   ): Result<Unit> {
     var docPath = "users/$userId/tasks/$taskId"
     return try {
@@ -309,8 +433,41 @@ class TaskRepository(
       val docRef = db.collection("users").document(userId).collection("tasks").document(taskId)
       docPath = docRef.path
 
+      val updates = buildMap<String, Any> {
+        put("subtasks", serializeSubtasks(subtasks))
+        if (dailyLogs != null) put("dailyLogs", serializeDailyLogs(dailyLogs))
+        put("updatedAt", FieldValue.serverTimestamp())
+      }
+
+      val writeTask = docRef.update(updates).addOnFailureListener { e ->
+        handleFirestoreError(e, OperationType.UPDATE, docPath)
+      }
+      withTimeoutOrNull(1200L) { writeTask.await() }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateTaskDailyLogs(
+    userId: String,
+    taskId: String,
+    dailyLogs: List<com.example.data.model.DailyTaskLogEntry>,
+  ): Result<Unit> {
+    var docPath = "users/$userId/tasks/$taskId"
+    return try {
+      val activeUid = requireUserId()
+      check(activeUid == userId) { "Signed-in user changed; refusing cross-user write." }
+      require(taskId.isNotBlank()) { "Task ID must not be blank for daily log update." }
+
+      val docRef = db.collection("users").document(userId).collection("tasks").document(taskId)
+      docPath = docRef.path
+
       val updates = mapOf<String, Any>(
-        "subtasks" to serializeSubtasks(subtasks),
+        "dailyLogs" to serializeDailyLogs(dailyLogs),
         "updatedAt" to FieldValue.serverTimestamp(),
       )
 
@@ -411,6 +568,9 @@ class TaskRepository(
         existingCompletedAtMillis = task.completedAtMillis?.takeIf { it >= 0L },
         subtasks = task.subtasks,
         aimId = task.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        taskType = task.taskTypeEnum,
+        priorityBySubtasks = task.priorityBySubtasks,
+        dailyLogs = task.dailyLogs,
       )
       if (updateResult.isSuccess) return updateResult
       val err = updateResult.exceptionOrNull() as? FirebaseFirestoreException
@@ -460,6 +620,9 @@ class TaskRepository(
         "dailyReminderRandomEndHour" to safeRandomEndHour,
         "completed" to task.completed,
         "completedAtMillis" to safeCompletedAt,
+        "taskType" to task.taskTypeEnum.name,
+        "priorityBySubtasks" to task.priorityBySubtasks,
+        "dailyLogs" to serializeDailyLogs(task.dailyLogs),
         "subtasks" to serializeSubtasks(task.subtasks),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),

@@ -1508,4 +1508,179 @@ class CadenceLogicTest {
     val checkpoints = com.example.data.model.LedgerMathCalculator.computeReminderCheckpoints(entry, dueNow - 24L * 3600_000L)
     assertTrue(checkpoints.isNotEmpty())
   }
+
+  @Test
+  fun generalTask_dailyLogsStreakAndDerivedPriorityWorkCorrectly() {
+    val cal = Calendar.getInstance().apply {
+      set(2026, Calendar.DECEMBER, 15, 10, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val now = cal.timeInMillis
+    val todayKey = com.example.data.model.TimeBlockFormatters.dayKeyForMillis(now)
+    val yesterdayKey = com.example.data.model.TimeBlockFormatters.shiftDayKey(todayKey, -1)
+    val twoDaysAgoKey = com.example.data.model.TimeBlockFormatters.shiftDayKey(todayKey, -2)
+    val fourDaysAgoKey = com.example.data.model.TimeBlockFormatters.shiftDayKey(todayKey, -4)
+
+    val child1 = com.example.data.model.SubtaskChildItem(id = "c1", title = "Warm-up 5m")
+    val child2 = com.example.data.model.SubtaskChildItem(id = "c2", title = "Intervals 15m")
+    val sub1 = com.example.data.model.SubtaskItem(
+      id = "s1",
+      title = "Cardio",
+      children = listOf(child1, child2),
+    )
+    val sub2 = com.example.data.model.SubtaskItem(
+      id = "s2",
+      title = "Stretch",
+    )
+    val sub3 = com.example.data.model.SubtaskItem(
+      id = "s3",
+      title = "Hydrate",
+    )
+
+    // 3 top-level + 2 nested = 5 steps -> HIGH priority automatically
+    assertEquals(Triple(3, 2, 5), TaskMetricsCalculator.countTaskSubtaskSteps(listOf(sub1, sub2, sub3)))
+    assertEquals(TaskPriority.LOW, TaskMetricsCalculator.derivePriorityFromSubtaskCount(0))
+    assertEquals(TaskPriority.LOW, TaskMetricsCalculator.derivePriorityFromSubtaskCount(1))
+    assertEquals(TaskPriority.MEDIUM, TaskMetricsCalculator.derivePriorityFromSubtaskCount(2))
+    assertEquals(TaskPriority.MEDIUM, TaskMetricsCalculator.derivePriorityFromSubtaskCount(4))
+    assertEquals(TaskPriority.HIGH, TaskMetricsCalculator.derivePriorityFromSubtaskCount(5))
+
+    val baseLogs = listOf(
+      com.example.data.model.DailyTaskLogEntry(dayKey = fourDaysAgoKey, completed = true, note = "Older"),
+      com.example.data.model.DailyTaskLogEntry(dayKey = twoDaysAgoKey, completed = true, note = "Solid"),
+      com.example.data.model.DailyTaskLogEntry(dayKey = yesterdayKey, completed = true, note = "Consistent"),
+    )
+    val updatedLogs = TaskMetricsCalculator.upsertDailyLogEntry(
+      baseLogs,
+      com.example.data.model.DailyTaskLogEntry(
+        dayKey = todayKey,
+        note = "Felt great",
+        completed = false,
+        completedSubtaskIds = listOf("s1"),
+        completedChildKeys = listOf(TaskMetricsCalculator.makeSubtaskChildKey("s1", "c1")),
+      ),
+    )
+    assertEquals(todayKey, updatedLogs.first().dayKey)
+    assertEquals(4, updatedLogs.size)
+
+    val generalTask = TaskItem(
+      id = "gen-1",
+      title = "Morning Routine",
+      taskType = com.example.data.model.TaskType.GENERAL.name,
+      priority = TaskPriority.LOW.name,
+      priorityBySubtasks = true,
+      dailyLogs = updatedLogs,
+      subtasks = listOf(sub1, sub2, sub3),
+    )
+
+    assertTrue(generalTask.isGeneral)
+    assertEquals(TaskPriority.HIGH, TaskMetricsCalculator.resolveEffectiveTaskPriority(generalTask))
+    assertEquals(false, TaskMetricsCalculator.isOverdue(generalTask, now))
+    assertEquals(false, TaskMetricsCalculator.isUpcoming(generalTask, now))
+    assertEquals(true, TaskMetricsCalculator.isTaskToday(generalTask, now))
+    assertEquals(false, TaskMetricsCalculator.isTaskCompletedForDay(generalTask, todayKey))
+    assertEquals(true, TaskMetricsCalculator.isTaskCompletedForDay(generalTask, yesterdayKey))
+    assertEquals(true, TaskMetricsCalculator.isSubtaskCompletedForDay(generalTask, sub1, todayKey))
+    assertEquals(false, TaskMetricsCalculator.isSubtaskCompletedForDay(generalTask, sub1, yesterdayKey))
+    assertEquals(true, TaskMetricsCalculator.isChildCompletedForDay(generalTask, "s1", child1, todayKey))
+    assertEquals(false, TaskMetricsCalculator.isChildCompletedForDay(generalTask, "s1", child2, todayKey))
+    assertEquals(1 to 3, TaskMetricsCalculator.getSubtaskProgressForDay(generalTask, todayKey))
+    assertEquals(true, TaskMetricsCalculator.hasIncompleteSubtasksForDay(generalTask, todayKey))
+    assertEquals(2, TaskMetricsCalculator.computeGeneralTaskStreak(generalTask, todayKey))
+
+    // Mark today completed -> streak becomes 3 and isTaskToday becomes false
+    val completedTodayTask = generalTask.copy(
+      dailyLogs = TaskMetricsCalculator.upsertDailyLogEntry(
+        generalTask.dailyLogs,
+        updatedLogs.first().copy(completed = true, completedSubtaskIds = listOf("s1", "s2", "s3")),
+      ),
+    )
+    assertEquals(3, TaskMetricsCalculator.computeGeneralTaskStreak(completedTodayTask, todayKey))
+    assertEquals(false, TaskMetricsCalculator.isTaskToday(completedTodayTask, now))
+    assertEquals(false, TaskMetricsCalculator.hasIncompleteSubtasksForDay(completedTodayTask, todayKey))
+
+    // Scope filtering & counts
+    val standardTask = TaskItem(
+      id = "std-1",
+      title = "Send invoice",
+      priority = TaskPriority.MEDIUM.name,
+      dueAtMillis = now + 3_600_000L,
+      completed = false,
+    )
+    val generalOnly = TaskMetricsCalculator.filterAndSortTasks(
+      tasks = listOf(generalTask, standardTask),
+      scope = TaskFilterScope.GENERAL,
+      selectedPriority = null,
+      selectedCategory = null,
+      searchQuery = "",
+      nowMillis = now,
+    )
+    assertEquals(listOf("gen-1"), generalOnly.map { it.id })
+
+    val counts = TaskMetricsCalculator.computeScopeCounts(listOf(generalTask, standardTask), now)
+    assertEquals(1, counts[TaskFilterScope.GENERAL])
+    assertEquals(2, counts[TaskFilterScope.TODAY])
+    assertEquals(0, counts[TaskFilterScope.OVERDUE])
+
+    val metrics = TaskMetricsCalculator.computeDashboardMetrics(listOf(generalTask, standardTask), now)
+    assertEquals(2, metrics.activeTodayCount)
+    assertEquals(0, metrics.overdueCount)
+    assertEquals(1, metrics.highPriorityToday)
+  }
+
+  @Test
+  fun subtaskProjection_projectsScheduledAndRecurringSubtasksForCalendarAndBlocks() {
+    val cal = Calendar.getInstance().apply {
+      set(2026, Calendar.DECEMBER, 15, 9, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val now = cal.timeInMillis
+    val todayKey = com.example.data.model.TimeBlockFormatters.dayKeyForMillis(now)
+    val tomorrowMillis = now + 24L * 3_600_000L
+    val tomorrowKey = com.example.data.model.TimeBlockFormatters.dayKeyForMillis(tomorrowMillis)
+
+    val scheduledSub = com.example.data.model.SubtaskItem(
+      id = "sub-due",
+      title = "Submit draft",
+      notes = "Export PDF first",
+      priority = TaskPriority.HIGH.name,
+      category = "Work",
+      dueAtMillis = tomorrowMillis,
+      reminderEnabled = true,
+    )
+    val recurringSub = com.example.data.model.SubtaskItem(
+      id = "sub-rec",
+      title = "Daily check-in",
+      dailyReminderEnabled = true,
+      dailyReminderHour = 18,
+      dailyReminderMinute = 0,
+    )
+    val unscheduledSub = com.example.data.model.SubtaskItem(
+      id = "sub-plain",
+      title = "Buy paper",
+    )
+    val parent = TaskItem(
+      id = "parent-1",
+      title = "Proposal",
+      category = "Personal",
+      priority = TaskPriority.LOW.name,
+      subtasks = listOf(scheduledSub, recurringSub, unscheduledSub),
+    )
+
+    val projected = TaskMetricsCalculator.projectSubtaskEntries(listOf(parent))
+    assertEquals(listOf("sub-due", "sub-rec"), projected.map { it.subtask.id })
+    assertEquals(TaskPriority.HIGH, projected[0].priority)
+    assertEquals("Work", projected[0].category)
+    assertEquals(TaskPriority.LOW, projected[1].priority)
+    assertEquals("Personal", projected[1].category)
+
+    val blockNotes = TaskMetricsCalculator.formatNotesForSubtaskBlock(parent, scheduledSub)
+    assertTrue(blockNotes.contains("Export PDF first"))
+    assertTrue(blockNotes.contains("Subtask of: Proposal"))
+
+    val byDay = TaskMetricsCalculator.buildCalendarSubtasksByDay(listOf(parent), todayKey)
+    assertTrue(byDay[tomorrowKey]?.any { it.subtask.id == "sub-due" } == true)
+    assertTrue(byDay[todayKey]?.any { it.subtask.id == "sub-rec" } == true)
+    assertTrue(byDay[tomorrowKey]?.any { it.subtask.id == "sub-rec" } == true)
+  }
 }

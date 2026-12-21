@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.data.model.AimItem
 import com.example.data.model.JumpTargetResolution
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockDuration
 import com.example.data.model.TimeBlockFormatters
@@ -104,6 +105,7 @@ import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.TaskSubtaskProgressRow
 import com.example.ui.components.priorityAccentColor
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.viewmodel.TaskMetricsCalculator
 import java.util.Calendar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -134,6 +136,9 @@ fun TimeBlockingScreen(
   onEditBlock: (TimeBlockItem) -> Unit,
   onOpenLinkedTask: (TaskItem) -> Unit = {},
   onToggleLinkedSubtask: (TaskItem, String) -> Unit = { _, _ -> },
+  onToggleLinkedSubtaskForDay: ((TaskItem, String, String) -> Unit)? = null,
+  onToggleLinkedSubtaskChild: (TaskItem, String, String, String) -> Unit = { _, _, _, _ -> },
+  onOpenSubtaskEditor: (TaskItem, SubtaskItem) -> Unit = { _, _ -> },
   onDeleteBlock: (TimeBlockItem) -> Unit,
   onNewBlockAt: (startMinuteOfDay: Int, durationMinutes: Int) -> Unit,
   modifier: Modifier = Modifier,
@@ -511,6 +516,9 @@ fun TimeBlockingScreen(
         onEditBlock = onEditBlock,
         onOpenLinkedTask = onOpenLinkedTask,
         onToggleLinkedSubtask = onToggleLinkedSubtask,
+        onToggleLinkedSubtaskForDay = onToggleLinkedSubtaskForDay,
+        onToggleLinkedSubtaskChild = onToggleLinkedSubtaskChild,
+        onOpenSubtaskEditor = onOpenSubtaskEditor,
         onDeleteBlock = onDeleteBlock,
       )
     }
@@ -710,6 +718,9 @@ private fun TimeBlockSlotsList(
   onEditBlock: (TimeBlockItem) -> Unit,
   onOpenLinkedTask: (TaskItem) -> Unit,
   onToggleLinkedSubtask: (TaskItem, String) -> Unit,
+  onToggleLinkedSubtaskForDay: ((TaskItem, String, String) -> Unit)?,
+  onToggleLinkedSubtaskChild: (TaskItem, String, String, String) -> Unit,
+  onOpenSubtaskEditor: (TaskItem, SubtaskItem) -> Unit,
   onDeleteBlock: (TimeBlockItem) -> Unit,
 ) {
   val slotShape = MaterialTheme.shapes.medium
@@ -755,6 +766,9 @@ private fun TimeBlockSlotsList(
           onEditBlock = onEditBlock,
           onOpenLinkedTask = onOpenLinkedTask,
           onToggleLinkedSubtask = onToggleLinkedSubtask,
+          onToggleLinkedSubtaskForDay = onToggleLinkedSubtaskForDay,
+          onToggleLinkedSubtaskChild = onToggleLinkedSubtaskChild,
+          onOpenSubtaskEditor = onOpenSubtaskEditor,
           onDeleteBlock = onDeleteBlock,
           modifier = Modifier.animateItem(),
         )
@@ -891,6 +905,9 @@ private fun TimeBlockSlotsList(
                   onEditBlock = onEditBlock,
                   onOpenLinkedTask = onOpenLinkedTask,
                   onToggleLinkedSubtask = onToggleLinkedSubtask,
+                  onToggleLinkedSubtaskForDay = onToggleLinkedSubtaskForDay,
+                  onToggleLinkedSubtaskChild = onToggleLinkedSubtaskChild,
+                  onOpenSubtaskEditor = onOpenSubtaskEditor,
                   onDeleteBlock = onDeleteBlock,
                 )
               }
@@ -1174,6 +1191,9 @@ private fun TimeBlockCard(
   onEditBlock: (TimeBlockItem) -> Unit,
   onOpenLinkedTask: (TaskItem) -> Unit,
   onToggleLinkedSubtask: (TaskItem, String) -> Unit,
+  onToggleLinkedSubtaskForDay: ((TaskItem, String, String) -> Unit)? = null,
+  onToggleLinkedSubtaskChild: (TaskItem, String, String, String) -> Unit = { _, _, _, _ -> },
+  onOpenSubtaskEditor: (TaskItem, SubtaskItem) -> Unit = { _, _ -> },
   onDeleteBlock: (TimeBlockItem) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -1193,6 +1213,11 @@ private fun TimeBlockCard(
     "${TimeBlockDuration.formatMinutes(block.durationMinutes)} · ${TimeBlockFormatters.formatSlotRange(block.startMinuteOfDay, block.endMinuteOfDay)}"
   }
   val hasLinkedSubtasks = linkedTask?.hasSubtasks == true
+  val linkedSubtask = remember(linkedTask, block.linkedSubtaskId) {
+    block.linkedSubtaskId?.takeIf { it.isNotBlank() }?.let { subId ->
+      linkedTask?.subtasks?.firstOrNull { it.id == subId }
+    }
+  }
   var subtasksExpanded by rememberSaveable(block.id) { mutableStateOf(true) }
 
   val displayNotes = remember(block.notes, hasLinkedSubtasks) {
@@ -1232,7 +1257,9 @@ private fun TimeBlockCard(
         },
         onDoubleClick = {
           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          if (linkedTask != null) {
+          if (linkedTask != null && linkedSubtask != null) {
+            onOpenSubtaskEditor(linkedTask, linkedSubtask)
+          } else if (linkedTask != null) {
             onOpenLinkedTask(linkedTask)
           } else {
             onEditBlock(block)
@@ -1408,9 +1435,14 @@ private fun TimeBlockCard(
                   Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(12.dp))
                   Spacer(modifier = Modifier.width(3.dp))
                   Text(
-                    text = "Double-tap task",
+                    text = if (linkedSubtask != null) {
+                      "Subtask: ${linkedSubtask.title}"
+                    } else {
+                      "Double-tap task"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
                 }
               }
@@ -1452,12 +1484,17 @@ private fun TimeBlockCard(
       }
 
       if (linkedTask != null && linkedTask.hasSubtasks) {
+        val (doneSubtasks, totalSubtasks) = remember(linkedTask, block.dayKey) {
+          TaskMetricsCalculator.getSubtaskProgressForDay(linkedTask, block.dayKey)
+        }
+        val dayProgress = if (totalSubtasks > 0) doneSubtasks.toFloat() / totalSubtasks.toFloat() else 0f
+        val dayPercent = (dayProgress * 100f).toInt().coerceIn(0, 100)
         Spacer(modifier = Modifier.height(8.dp))
         TaskSubtaskProgressRow(
-          completedCount = linkedTask.completedSubtaskCount,
-          totalCount = linkedTask.subtasks.size,
-          progress = linkedTask.subtaskProgress,
-          percent = linkedTask.subtaskProgressPercent,
+          completedCount = doneSubtasks,
+          totalCount = totalSubtasks,
+          progress = dayProgress,
+          percent = dayPercent,
           taskId = "block_${block.id}",
           modifier = Modifier.padding(start = 10.dp),
         )
@@ -1481,20 +1518,33 @@ private fun TimeBlockCard(
               )
               Spacer(modifier = Modifier.width(4.dp))
               Text(
-                text = "Subtasks",
+                text = if (linkedTask.isGeneral) "Daily subtasks" else "Subtasks",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
               )
             }
             linkedTask.subtasks.forEach { sub ->
+              val isSubDone = TaskMetricsCalculator.isSubtaskCompletedForDay(linkedTask, sub, block.dayKey)
+              val isFocusedSubtask = linkedSubtask?.id == sub.id
               Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(8.dp))
+                  .background(
+                    if (isFocusedSubtask) {
+                      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    } else {
+                      Color.Transparent
+                    },
+                  )
                   .clickable(role = Role.Checkbox) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleLinkedSubtask(linkedTask, sub.id)
+                    if (onToggleLinkedSubtaskForDay != null) {
+                      onToggleLinkedSubtaskForDay(linkedTask, sub.id, block.dayKey)
+                    } else {
+                      onToggleLinkedSubtask(linkedTask, sub.id)
+                    }
                   }
                   .padding(vertical = 4.dp, horizontal = 2.dp)
                   .testTag("block_subtask_checkbox_${block.id}_${sub.id}"),
@@ -1504,14 +1554,14 @@ private fun TimeBlockCard(
                   modifier = Modifier
                     .size(18.dp)
                     .clip(CircleShape)
-                    .background(if (sub.completed) primaryColor else Color.Transparent)
+                    .background(if (isSubDone) primaryColor else Color.Transparent)
                     .border(
                       width = 1.6.dp,
-                      color = if (sub.completed) primaryColor else MaterialTheme.colorScheme.outline,
+                      color = if (isSubDone) primaryColor else MaterialTheme.colorScheme.outline,
                       shape = CircleShape,
                     ),
                 ) {
-                  if (sub.completed) {
+                  if (isSubDone) {
                     Icon(
                       imageVector = Icons.Rounded.Check,
                       contentDescription = "Subtask completed",
@@ -1524,9 +1574,10 @@ private fun TimeBlockCard(
                 Text(
                   text = sub.title,
                   style = MaterialTheme.typography.bodySmall.copy(
-                    textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
+                    textDecoration = if (isSubDone) TextDecoration.LineThrough else TextDecoration.None,
+                    fontWeight = if (isFocusedSubtask) FontWeight.SemiBold else FontWeight.Normal,
                   ),
-                  color = if (sub.completed) {
+                  color = if (isSubDone) {
                     MaterialTheme.colorScheme.onSurfaceVariant
                   } else {
                     MaterialTheme.colorScheme.onBackground
@@ -1535,6 +1586,84 @@ private fun TimeBlockCard(
                   overflow = TextOverflow.Ellipsis,
                   modifier = Modifier.weight(1f),
                 )
+                IconButton(
+                  onClick = { onOpenSubtaskEditor(linkedTask, sub) },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("block_subtask_edit_${block.id}_${sub.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Edit subtask ${sub.title}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+              if (sub.children.isNotEmpty()) {
+                Column(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 26.dp, bottom = 4.dp),
+                ) {
+                  sub.children.forEach { child ->
+                    val isChildDone = TaskMetricsCalculator.isChildCompletedForDay(
+                      linkedTask,
+                      sub.id,
+                      child,
+                      block.dayKey,
+                    )
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Checkbox) {
+                          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                          onToggleLinkedSubtaskChild(linkedTask, sub.id, child.id, block.dayKey)
+                        }
+                        .padding(vertical = 3.dp, horizontal = 4.dp)
+                        .testTag("block_subtask_child_checkbox_${block.id}_${sub.id}_${child.id}"),
+                    ) {
+                      Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                          .size(14.dp)
+                          .clip(RoundedCornerShape(4.dp))
+                          .background(if (isChildDone) primaryColor else Color.Transparent)
+                          .border(
+                            width = 1.4.dp,
+                            color = if (isChildDone) primaryColor else MaterialTheme.colorScheme.outline,
+                            shape = RoundedCornerShape(4.dp),
+                          ),
+                      ) {
+                        if (isChildDone) {
+                          Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Step completed",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(10.dp),
+                          )
+                        }
+                      }
+                      Spacer(modifier = Modifier.width(8.dp))
+                      Text(
+                        text = child.title,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                          textDecoration = if (isChildDone) TextDecoration.LineThrough else TextDecoration.None,
+                        ),
+                        color = if (isChildDone) {
+                          MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                          MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                }
               }
             }
           }

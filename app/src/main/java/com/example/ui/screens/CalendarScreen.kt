@@ -1804,7 +1804,17 @@ internal fun buildCalendarTasksIndex(
       if (list.none { it.id == task.id }) list.add(task)
     }
 
-    if ((task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed) {
+    if (task.isGeneral) {
+      var cursor = todayKey
+      var guard = 0
+      while (guard <= 60) {
+        val list = grouped.getOrPut(cursor) { mutableListOf() }
+        if (list.none { it.id == task.id }) list.add(task)
+        if (cursor == horizonKey) break
+        cursor = cursor.shiftDays(1)
+        guard++
+      }
+    } else if ((task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed) {
       val endKey = when {
         deadlineKey != null && deadlineKey < todayKey -> null
         deadlineKey != null && deadlineKey < horizonKey -> deadlineKey
@@ -1828,14 +1838,16 @@ internal fun buildCalendarTasksIndex(
   val summaries = HashMap<CalendarDayKey, CalendarDaySummary>(grouped.size)
   grouped.forEach { (key, list) ->
     val sorted = TaskMetricsCalculator.sortTasks(list)
+    val dayKeyStr = com.example.data.model.TimeBlockFormatters.dayKeyFor(key.year, key.month, key.dayOfMonth)
     var activeCount = 0
     var highestPriority: TaskPriority? = null
     sorted.forEach { item ->
-      if (!item.completed) {
+      if (!TaskMetricsCalculator.isTaskCompletedForDay(item, dayKeyStr)) {
         activeCount++
+        val itemPriority = TaskMetricsCalculator.resolveEffectiveTaskPriority(item)
         val currentHighest = highestPriority
-        if (currentHighest == null || item.priorityTier.sortRank < currentHighest.sortRank) {
-          highestPriority = item.priorityTier
+        if (currentHighest == null || itemPriority.sortRank < currentHighest.sortRank) {
+          highestPriority = itemPriority
         }
       }
     }

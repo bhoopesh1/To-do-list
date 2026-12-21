@@ -73,6 +73,7 @@ import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.ThemeMode
+import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.UiState
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
@@ -102,9 +103,13 @@ fun DashboardScreen(
   onCycleTheme: () -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onToggleSubtaskChild: ((TaskItem, String, String) -> Unit)? = null,
+  onSaveDailyLogNote: ((TaskItem, String, String) -> Unit)? = null,
   onAddSubtask: ((TaskItem, String) -> Unit)? = null,
   onMoveSubtask: ((TaskItem, Int, Int) -> Unit)? = null,
   onUpdateSubtaskReminder: ((TaskItem, String, Long?, Boolean) -> Unit)? = null,
+  onEditSubtaskDetail: ((TaskItem, SubtaskItem) -> Unit)? = null,
+  onScheduleSubtaskAsBlock: ((TaskItem, SubtaskItem) -> Unit)? = null,
   onRequestNotificationPermission: (() -> Unit)? = null,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onTaskClick: (TaskItem) -> Unit,
@@ -124,11 +129,13 @@ fun DashboardScreen(
   val haptic = LocalHapticFeedback.current
   var dateLabel by remember { mutableStateOf(formatDashboardDateLabel()) }
   var greeting by remember { mutableStateOf(computeGreeting()) }
+  var todayKey by remember { mutableStateOf(TimeBlockFormatters.dayKeyForMillis()) }
   var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
 
   LifecycleResumeEffect(Unit) {
     dateLabel = formatDashboardDateLabel()
     greeting = computeGreeting()
+    todayKey = TimeBlockFormatters.dayKeyForMillis()
     onPauseOrDispose {}
   }
 
@@ -467,6 +474,7 @@ fun DashboardScreen(
             ) { task ->
               EditorialTaskCard(
                 task = task,
+                dayKey = todayKey,
                 isScheduledInBlock = task.id in scheduledBlockTaskIds,
                 aimTitle = task.aimId?.let { aimsById[it]?.title },
                 onAimClick = task.aimId?.takeIf { aimsById.containsKey(it) }?.let { aimId ->
@@ -474,11 +482,15 @@ fun DashboardScreen(
                 },
                 onToggleComplete = { onToggleTaskComplete(task) },
                 onToggleSubtask = onToggleSubtask?.let { handler -> { subId -> handler(task, subId) } },
+                onToggleSubtaskChild = onToggleSubtaskChild?.let { handler -> { subId, childId -> handler(task, subId, childId) } },
+                onSaveDailyLogNote = onSaveDailyLogNote?.let { handler -> { note -> handler(task, todayKey, note) } },
                 onAddSubtask = onAddSubtask?.let { handler -> { title -> handler(task, title) } },
                 onMoveSubtask = onMoveSubtask?.let { handler -> { from, to -> handler(task, from, to) } },
                 onEditSubtaskReminder = onUpdateSubtaskReminder?.let {
                   { sub -> reminderDialogTarget = task to sub }
                 },
+                onEditSubtaskDetail = onEditSubtaskDetail?.let { handler -> { sub -> handler(task, sub) } },
+                onScheduleSubtaskAsBlock = onScheduleSubtaskAsBlock?.let { handler -> { sub -> handler(task, sub) } },
                 onAddToTimeBlock = onAddToTimeBlock?.let { handler -> { handler(task) } },
                 onClick = { onTaskClick(task) },
                 modifier = Modifier.animateItem(),

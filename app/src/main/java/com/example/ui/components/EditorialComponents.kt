@@ -37,8 +37,10 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,10 +97,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.DailyTaskLogEntry
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.ThemeMode
+import com.example.data.model.TimeBlockFormatters
 import com.example.ui.theme.LocalPriorityPalette
 import com.example.viewmodel.TaskMetricsCalculator
 
@@ -315,34 +320,64 @@ fun AimBadge(
 @Composable
 fun EditorialTaskCard(
   task: TaskItem,
+  dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
   isSelected: Boolean = false,
   isScheduledInBlock: Boolean = false,
   aimTitle: String? = null,
   onAimClick: (() -> Unit)? = null,
   onToggleComplete: () -> Unit,
   onToggleSubtask: ((String) -> Unit)? = null,
+  onToggleSubtaskChild: ((subtaskId: String, childId: String) -> Unit)? = null,
+  onSaveDailyLogNote: ((String) -> Unit)? = null,
   onAddSubtask: ((String) -> Unit)? = null,
   onMoveSubtask: ((Int, Int) -> Unit)? = null,
   onEditSubtaskReminder: ((SubtaskItem) -> Unit)? = null,
+  onEditSubtaskDetail: ((SubtaskItem) -> Unit)? = null,
+  onScheduleSubtaskAsBlock: ((SubtaskItem) -> Unit)? = null,
   onAddToTimeBlock: (() -> Unit)? = null,
   onSingleTap: (() -> Unit)? = null,
   onClick: () -> Unit,
   onDelete: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
-  val accentColor = priorityAccentColor(task.priorityTier)
-  val overdue = remember(task.completed, task.dueAtMillis) { TaskMetricsCalculator.isOverdue(task) }
-  val dueLabel = remember(task.dueAtMillis) { TaskMetricsCalculator.formatDueLabel(task.dueAtMillis) }
-  val dailyTimeLabel = remember(task.dailyReminderEnabled, task.dailyReminderHour, task.dailyReminderMinute) {
-    if (task.dailyReminderEnabled) {
+  val isGeneral = task.isGeneral
+  val isCompletedToday = remember(task, dayKey) {
+    TaskMetricsCalculator.isTaskCompletedForDay(task, dayKey)
+  }
+  val effectivePriority = remember(task) {
+    TaskMetricsCalculator.resolveEffectiveTaskPriority(task)
+  }
+  val accentColor = priorityAccentColor(effectivePriority)
+  val overdue = remember(task.completed, task.dueAtMillis, task.taskType) {
+    TaskMetricsCalculator.isOverdue(task)
+  }
+  val dueLabel = remember(task.dueAtMillis, isGeneral) {
+    if (isGeneral) null else TaskMetricsCalculator.formatDueLabel(task.dueAtMillis)
+  }
+  val dailyTimeLabel = remember(task.dailyReminderEnabled, task.dailyReminderHour, task.dailyReminderMinute, isGeneral) {
+    if (!isGeneral && task.dailyReminderEnabled) {
       TaskMetricsCalculator.formatTimeOfDay(task.dailyReminderHour, task.dailyReminderMinute)
     } else null
   }
+  val generalStreak = remember(task, dayKey) {
+    if (isGeneral) TaskMetricsCalculator.computeGeneralTaskStreak(task, dayKey) else 0
+  }
+  val todayLogNote = remember(task, dayKey) {
+    if (isGeneral) TaskMetricsCalculator.getDailyLogForDay(task, dayKey)?.note.orEmpty() else ""
+  }
+  val (doneSubtasks, totalSubtasks) = remember(task, dayKey) {
+    TaskMetricsCalculator.getSubtaskProgressForDay(task, dayKey)
+  }
+  val subtaskProgress = if (totalSubtasks == 0) 0f else (doneSubtasks.toFloat() / totalSubtasks.toFloat()).coerceIn(0f, 1f)
+  val subtaskPercent = if (totalSubtasks == 0) 0 else kotlin.math.round(subtaskProgress * 100f).toInt().coerceIn(0, 100)
+
   var subtasksExpanded by rememberSaveable(task.id) {
-    mutableStateOf(task.hasSubtasks && !task.completed)
+    mutableStateOf(task.hasSubtasks && !isCompletedToday)
   }
   var reorderMode by rememberSaveable(task.id) { mutableStateOf(false) }
   var inlineSubtaskDraft by remember(task.id) { mutableStateOf("") }
+  var showDailyNoteEditor by rememberSaveable(task.id, dayKey) { mutableStateOf(false) }
+  var dailyNoteDraft by remember(task.id, dayKey, todayLogNote) { mutableStateOf(todayLogNote) }
 
   val haptic = LocalHapticFeedback.current
   val targetBorderColor = if (isSelected) {
@@ -355,7 +390,7 @@ fun EditorialTaskCard(
     animationSpec = tween(durationMillis = 150),
     label = "taskBorderColor",
   )
-  val targetContainerColor = if (task.completed) {
+  val targetContainerColor = if (isCompletedToday) {
     MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
   } else {
     MaterialTheme.colorScheme.surfaceContainerLowest
@@ -400,12 +435,12 @@ fun EditorialTaskCard(
       ) {
         // Classic Todoist / TickTick circular priority checkbox (48dp accessible hit target)
         val checkProgress by animateFloatAsState(
-          targetValue = if (task.completed) 1f else 0f,
+          targetValue = if (isCompletedToday) 1f else 0f,
           animationSpec = tween(durationMillis = 130),
           label = "checkProgress",
         )
         val checkScale by animateFloatAsState(
-          targetValue = if (task.completed) 1f else 0.94f,
+          targetValue = if (isCompletedToday) 1f else 0.94f,
           animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium,
@@ -413,7 +448,7 @@ fun EditorialTaskCard(
           label = "checkScale",
         )
         val primaryColor = MaterialTheme.colorScheme.primary
-        val ringTint = if (task.completed) primaryColor else accentColor
+        val ringTint = if (isCompletedToday) primaryColor else accentColor
 
         Box(
           contentAlignment = Alignment.Center,
@@ -428,7 +463,7 @@ fun EditorialTaskCard(
               },
             )
             .semantics {
-              contentDescription = if (task.completed) {
+              contentDescription = if (isCompletedToday) {
                 "Mark ${task.title} incomplete"
               } else {
                 "Mark ${task.title} complete"
@@ -457,7 +492,7 @@ fun EditorialTaskCard(
                 )
               },
           ) {
-            if (task.completed) {
+            if (isCompletedToday) {
               Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
@@ -476,9 +511,9 @@ fun EditorialTaskCard(
           Text(
             text = task.title,
             style = MaterialTheme.typography.titleMedium.copy(
-              textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
+              textDecoration = if (isCompletedToday) TextDecoration.LineThrough else TextDecoration.None,
             ),
-            color = if (task.completed) {
+            color = if (isCompletedToday) {
               MaterialTheme.colorScheme.onSurfaceVariant
             } else {
               MaterialTheme.colorScheme.onBackground
@@ -501,10 +536,10 @@ fun EditorialTaskCard(
           if (task.hasSubtasks) {
             Spacer(modifier = Modifier.height(6.dp))
             TaskSubtaskProgressRow(
-              completedCount = task.completedSubtaskCount,
-              totalCount = task.subtasks.size,
-              progress = task.subtaskProgress,
-              percent = task.subtaskProgressPercent,
+              completedCount = doneSubtasks,
+              totalCount = totalSubtasks,
+              progress = subtaskProgress,
+              percent = subtaskPercent,
               taskId = task.id,
             )
           }
@@ -516,13 +551,76 @@ fun EditorialTaskCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
+            if (isGeneral) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f), BADGE_SHAPE)
+                  .padding(horizontal = 7.dp, vertical = 2.dp)
+                  .testTag("task_general_badge_${task.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Repeat,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                  modifier = Modifier.size(11.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                  text = "Daily routine",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                  maxLines = 1,
+                )
+              }
+              if (generalStreak > 0) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier
+                    .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.8f), BADGE_SHAPE)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                    .testTag("task_streak_badge_${task.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.LocalFireDepartment,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(11.dp),
+                  )
+                  Spacer(modifier = Modifier.width(2.dp))
+                  Text(
+                    text = "${generalStreak}d streak",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 1,
+                  )
+                }
+              }
+            }
+
+            if (task.priorityBySubtasks) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .background(priorityContainerColor(effectivePriority), BADGE_SHAPE)
+                  .padding(horizontal = 7.dp, vertical = 2.dp),
+              ) {
+                Text(
+                  text = "${effectivePriority.label} · Auto (${task.totalSubtaskSteps})",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = priorityOnContainerColor(effectivePriority),
+                  maxLines = 1,
+                )
+              }
+            }
+
             if (dueLabel != null) {
               Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(vertical = 2.dp),
               ) {
                 Icon(
-                  imageVector = if (task.reminderEnabled && !task.completed) {
+                  imageVector = if (task.reminderEnabled && !isCompletedToday) {
                     Icons.Outlined.NotificationsActive
                   } else {
                     Icons.Outlined.Schedule
@@ -538,6 +636,41 @@ fun EditorialTaskCard(
                   color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+
+            if (isGeneral && onSaveDailyLogNote != null) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .clip(BADGE_SHAPE)
+                  .background(
+                    if (showDailyNoteEditor || todayLogNote.isNotBlank()) {
+                      MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                    } else {
+                      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    },
+                  )
+                  .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showDailyNoteEditor = !showDailyNoteEditor
+                  }
+                  .padding(horizontal = 7.dp, vertical = 2.dp)
+                  .testTag("task_daily_note_toggle_${task.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Edit,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                  modifier = Modifier.size(11.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                  text = if (todayLogNote.isNotBlank()) "Today's note" else "Log note",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                  maxLines = 1,
                 )
               }
             }
@@ -574,7 +707,7 @@ fun EditorialTaskCard(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                   text = if (task.hasSubtasks) {
-                    "${task.completedSubtaskCount}/${task.subtasks.size}"
+                    "$doneSubtasks/$totalSubtasks"
                   } else {
                     "Subtasks"
                   },
@@ -733,6 +866,45 @@ fun EditorialTaskCard(
         }
       }
 
+      // Inline Daily Log Note Editor for General tasks
+      AnimatedVisibility(visible = isGeneral && showDailyNoteEditor && onSaveDailyLogNote != null) {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 52.dp, end = 14.dp, bottom = 8.dp),
+        ) {
+          OutlinedTextField(
+            value = dailyNoteDraft,
+            onValueChange = { if (it.length <= DailyTaskLogEntry.MAX_NOTE_LENGTH) dailyNoteDraft = it },
+            label = { Text("Today's progress note ($dayKey)") },
+            placeholder = { Text("Write a quick check-in for today...") },
+            minLines = 1,
+            maxLines = 3,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("task_daily_note_input_${task.id}"),
+          )
+          Row(
+            horizontalArrangement = Arrangement.End,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Button(
+              onClick = {
+                onSaveDailyLogNote?.invoke(dailyNoteDraft)
+                showDailyNoteEditor = false
+              },
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("task_daily_note_save_${task.id}"),
+            ) {
+              Text("Save note", maxLines = 1)
+            }
+          }
+        }
+      }
+
       // Inline Expandable Subtask Checklist (TickTick / Todoist / Microsoft To Do style)
       AnimatedVisibility(visible = subtasksExpanded && (task.hasSubtasks || onAddSubtask != null)) {
         Column(
@@ -789,157 +961,281 @@ fun EditorialTaskCard(
           }
 
           task.subtasks.forEachIndexed { index, subtask ->
-            val subDueLabel = remember(subtask.dueAtMillis) {
-              TaskMetricsCalculator.formatDueLabel(subtask.dueAtMillis)
+            val subCompleted = remember(task, subtask, dayKey) {
+              TaskMetricsCalculator.isSubtaskCompletedForDay(task, subtask, dayKey)
             }
-            val subHasActiveReminder = subtask.reminderEnabled && subtask.dueAtMillis != null && !subtask.completed
-            val subOverdue = subtask.dueAtMillis != null &&
+            val subDueLabel = remember(subtask.dueAtMillis, isGeneral) {
+              if (isGeneral) null else TaskMetricsCalculator.formatDueLabel(subtask.dueAtMillis)
+            }
+            val subHasActiveReminder = !isGeneral && subtask.reminderEnabled && subtask.dueAtMillis != null && !subCompleted
+            val subOverdue = !isGeneral && subtask.dueAtMillis != null &&
               subtask.dueAtMillis < System.currentTimeMillis() &&
-              !subtask.completed &&
-              !task.completed
+              !subCompleted &&
+              !isCompletedToday
+            val (childDone, childTotal) = remember(task, subtask, dayKey) {
+              TaskMetricsCalculator.getSubtaskChildProgress(subtask, task, dayKey)
+            }
 
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(
-                  enabled = onToggleSubtask != null && !reorderMode,
-                  role = Role.Checkbox,
-                ) {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  onToggleSubtask?.invoke(subtask.id)
-                }
-                .padding(vertical = 4.dp, horizontal = 2.dp)
-                .testTag("task_subtask_checkbox_${subtask.id}"),
-            ) {
-              Box(
-                contentAlignment = Alignment.Center,
+            Column(modifier = Modifier.fillMaxWidth()) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                  .size(18.dp)
-                  .clip(CircleShape)
-                  .background(
-                    if (subtask.completed) MaterialTheme.colorScheme.primary else Color.Transparent,
-                  )
-                  .border(
-                    width = 1.6.dp,
-                    color = if (subtask.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                    shape = CircleShape,
-                  ),
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(8.dp))
+                  .clickable(
+                    enabled = onToggleSubtask != null && !reorderMode,
+                    role = Role.Checkbox,
+                  ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleSubtask?.invoke(subtask.id)
+                  }
+                  .padding(vertical = 4.dp, horizontal = 2.dp)
+                  .testTag("task_subtask_checkbox_${subtask.id}"),
               ) {
-                if (subtask.completed) {
-                  Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Subtask completed",
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(11.dp),
-                  )
-                }
-              }
-              Spacer(modifier = Modifier.width(10.dp))
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = subtask.title,
-                  style = MaterialTheme.typography.bodySmall.copy(
-                    textDecoration = if (subtask.completed) TextDecoration.LineThrough else TextDecoration.None,
-                  ),
-                  color = if (subtask.completed) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                  } else {
-                    MaterialTheme.colorScheme.onBackground
-                  },
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                if (subDueLabel != null) {
-                  Spacer(modifier = Modifier.height(2.dp))
-                  Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(
+                      if (subCompleted) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    )
+                    .border(
+                      width = 1.6.dp,
+                      color = if (subCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                      shape = CircleShape,
+                    ),
+                ) {
+                  if (subCompleted) {
                     Icon(
-                      imageVector = if (subHasActiveReminder) {
-                        Icons.Outlined.NotificationsActive
-                      } else {
-                        Icons.Outlined.Schedule
-                      },
-                      contentDescription = null,
-                      tint = when {
-                        subOverdue -> MaterialTheme.colorScheme.error
-                        subHasActiveReminder -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                      },
+                      imageVector = Icons.Rounded.Check,
+                      contentDescription = "Subtask completed",
+                      tint = MaterialTheme.colorScheme.onPrimary,
                       modifier = Modifier.size(11.dp),
                     )
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text(
-                      text = subDueLabel,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = when {
-                        subOverdue -> MaterialTheme.colorScheme.error
-                        subHasActiveReminder -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                      },
-                      maxLines = 1,
+                  }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = subtask.title,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                      textDecoration = if (subCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                    ),
+                    color = if (subCompleted) {
+                      MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                      MaterialTheme.colorScheme.onBackground
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (subDueLabel != null || childTotal > 0) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                      if (subDueLabel != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                          Icon(
+                            imageVector = if (subHasActiveReminder) {
+                              Icons.Outlined.NotificationsActive
+                            } else {
+                              Icons.Outlined.Schedule
+                            },
+                            contentDescription = null,
+                            tint = when {
+                              subOverdue -> MaterialTheme.colorScheme.error
+                              subHasActiveReminder -> MaterialTheme.colorScheme.primary
+                              else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(11.dp),
+                          )
+                          Spacer(modifier = Modifier.width(3.dp))
+                          Text(
+                            text = subDueLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                              subOverdue -> MaterialTheme.colorScheme.error
+                              subHasActiveReminder -> MaterialTheme.colorScheme.primary
+                              else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                          )
+                        }
+                      }
+                      if (childTotal > 0) {
+                        Text(
+                          text = "$childDone/$childTotal steps",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.primary,
+                          maxLines = 1,
+                        )
+                      }
+                    }
+                  }
+                }
+
+                if (reorderMode && onMoveSubtask != null && task.subtasks.size > 1) {
+                  IconButton(
+                    enabled = index > 0,
+                    onClick = {
+                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                      onMoveSubtask(index, index - 1)
+                    },
+                    modifier = Modifier
+                      .minimumInteractiveComponentSize()
+                      .testTag("task_subtask_up_${subtask.id}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.ArrowUpward,
+                      contentDescription = "Move ${subtask.title} up",
+                      modifier = Modifier.size(16.dp),
                     )
+                  }
+                  IconButton(
+                    enabled = index < task.subtasks.lastIndex,
+                    onClick = {
+                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                      onMoveSubtask(index, index + 1)
+                    },
+                    modifier = Modifier
+                      .minimumInteractiveComponentSize()
+                      .testTag("task_subtask_down_${subtask.id}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.ArrowDownward,
+                      contentDescription = "Move ${subtask.title} down",
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
+                } else {
+                  if (onEditSubtaskDetail != null) {
+                    IconButton(
+                      onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onEditSubtaskDetail(subtask)
+                      },
+                      modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("task_subtask_edit_${subtask.id}"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "Edit subtask ${subtask.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                      )
+                    }
+                  } else if (onEditSubtaskReminder != null && !isGeneral) {
+                    IconButton(
+                      onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onEditSubtaskReminder(subtask)
+                      },
+                      modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("task_subtask_reminder_${subtask.id}"),
+                    ) {
+                      Icon(
+                        imageVector = if (subHasActiveReminder) {
+                          Icons.Outlined.NotificationsActive
+                        } else {
+                          Icons.Outlined.NotificationsNone
+                        },
+                        contentDescription = "Set reminder for ${subtask.title}",
+                        tint = if (subHasActiveReminder) {
+                          MaterialTheme.colorScheme.primary
+                        } else {
+                          MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                        },
+                        modifier = Modifier.size(16.dp),
+                      )
+                    }
+                  }
+                  if (onScheduleSubtaskAsBlock != null) {
+                    IconButton(
+                      onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onScheduleSubtaskAsBlock(subtask)
+                      },
+                      modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("task_subtask_block_${subtask.id}"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.ViewDay,
+                        contentDescription = "Schedule ${subtask.title} as time block",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                      )
+                    }
                   }
                 }
               }
 
-              if (reorderMode && onMoveSubtask != null && task.subtasks.size > 1) {
-                IconButton(
-                  enabled = index > 0,
-                  onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onMoveSubtask(index, index - 1)
-                  },
-                  modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("task_subtask_up_${subtask.id}"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.ArrowUpward,
-                    contentDescription = "Move ${subtask.title} up",
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-                IconButton(
-                  enabled = index < task.subtasks.lastIndex,
-                  onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onMoveSubtask(index, index + 1)
-                  },
-                  modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("task_subtask_down_${subtask.id}"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.ArrowDownward,
-                    contentDescription = "Move ${subtask.title} down",
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-              } else if (onEditSubtaskReminder != null) {
-                IconButton(
-                  onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onEditSubtaskReminder(subtask)
-                  },
-                  modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("task_subtask_reminder_${subtask.id}"),
-                ) {
-                  Icon(
-                    imageVector = if (subHasActiveReminder) {
-                      Icons.Outlined.NotificationsActive
-                    } else {
-                      Icons.Outlined.NotificationsNone
-                    },
-                    contentDescription = "Set reminder for ${subtask.title}",
-                    tint = if (subHasActiveReminder) {
-                      MaterialTheme.colorScheme.primary
-                    } else {
-                      MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                    },
-                    modifier = Modifier.size(16.dp),
-                  )
+              // Nested sub-subtasks
+              if (subtask.hasChildren) {
+                subtask.children.forEach { child ->
+                  val childDoneToday = remember(task, subtask.id, child, dayKey) {
+                    TaskMetricsCalculator.isChildCompletedForDay(task, subtask.id, child, dayKey)
+                  }
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(start = 26.dp)
+                      .clip(RoundedCornerShape(6.dp))
+                      .clickable(
+                        enabled = onToggleSubtaskChild != null,
+                        role = Role.Checkbox,
+                      ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSubtaskChild?.invoke(subtask.id, child.id)
+                      }
+                      .padding(vertical = 3.dp, horizontal = 2.dp)
+                      .testTag("task_subtask_child_${subtask.id}_${child.id}"),
+                  ) {
+                    Box(
+                      contentAlignment = Alignment.Center,
+                      modifier = Modifier
+                        .size(15.dp)
+                        .clip(CircleShape)
+                        .background(
+                          if (childDoneToday) MaterialTheme.colorScheme.secondary else Color.Transparent,
+                        )
+                        .border(
+                          width = 1.4.dp,
+                          color = if (childDoneToday) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
+                          shape = CircleShape,
+                        ),
+                    ) {
+                      if (childDoneToday) {
+                        Icon(
+                          imageVector = Icons.Rounded.Check,
+                          contentDescription = "Nested step completed",
+                          tint = MaterialTheme.colorScheme.onSecondary,
+                          modifier = Modifier.size(9.dp),
+                        )
+                      }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                      text = child.title,
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        textDecoration = if (childDoneToday) TextDecoration.LineThrough else TextDecoration.None,
+                      ),
+                      color = if (childDoneToday) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                      } else {
+                        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f)
+                      },
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
                 }
               }
             }

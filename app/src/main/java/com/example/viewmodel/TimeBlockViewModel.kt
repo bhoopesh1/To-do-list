@@ -117,6 +117,7 @@ class TimeBlockViewModel(
     category: String,
     linkedTaskId: String?,
     aimId: String? = null,
+    linkedSubtaskId: String? = editingBlock?.linkedSubtaskId,
   ) {
     val cleanTitle = title.trim()
     if (cleanTitle.isEmpty()) {
@@ -124,6 +125,7 @@ class TimeBlockViewModel(
       return
     }
     val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanLinkedSubtaskId = linkedSubtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
     val dayBlocks = allBlocksList.value.filter { it.dayKey == dayKey }
     val conflict = TimeBlockTimelineLayout.findConflictingBlock(
       dayBlocks = dayBlocks,
@@ -155,6 +157,7 @@ class TimeBlockViewModel(
           category = category,
           linkedTaskId = linkedTaskId,
           aimId = cleanAimId,
+          linkedSubtaskId = cleanLinkedSubtaskId,
         ).map { Unit }
       } else {
         dataSource.updateTimeBlock(
@@ -169,6 +172,7 @@ class TimeBlockViewModel(
           linkedTaskId = linkedTaskId,
           completed = editingBlock.completed,
           aimId = cleanAimId,
+          linkedSubtaskId = cleanLinkedSubtaskId,
         )
       }
 
@@ -186,10 +190,13 @@ class TimeBlockViewModel(
   }
 
   fun toggleCompleted(block: TimeBlockItem, linkedTask: TaskItem? = null) {
-    if (!block.completed && linkedTask != null && linkedTask.hasSubtasks && linkedTask.subtasks.any { !it.completed }) {
+    if (!block.completed && linkedTask != null && linkedTask.hasSubtasks &&
+      TaskMetricsCalculator.hasIncompleteSubtasksForDay(linkedTask, block.dayKey)
+    ) {
+      val (done, total) = TaskMetricsCalculator.getSubtaskProgressForDay(linkedTask, block.dayKey)
       _events.tryEmit(
         TimeBlockEvent.ShowError(
-          "Complete all subtasks for \"${block.title}\" first (${linkedTask.completedSubtaskCount}/${linkedTask.subtasks.size} done).",
+          "Complete all subtasks for \"${block.title}\" first ($done/$total done).",
         ),
       )
       return

@@ -18,8 +18,19 @@ enum class TaskPriority(val label: String, val sortRank: Int) {
   }
 }
 
+enum class TaskType(val label: String) {
+  STANDARD("Standard"),
+  GENERAL("General");
+
+  companion object {
+    fun fromRaw(raw: String?): TaskType =
+      if (raw.equals("GENERAL", ignoreCase = true)) GENERAL else STANDARD
+  }
+}
+
 enum class TaskFilterScope(val label: String) {
   TODAY("Today"),
+  GENERAL("General"),
   UPCOMING("Upcoming"),
   OVERDUE("Overdue"),
   ALL("All"),
@@ -61,16 +72,121 @@ enum class CalendarRange(val shortLabel: String, val label: String) {
 @Immutable
 @Keep
 @IgnoreExtraProperties
-data class SubtaskItem(
+data class SubtaskChildItem(
   val id: String = "",
   val title: String = "",
   val completed: Boolean = false,
+  val notes: String = "",
+  val priority: String? = null,
+  val category: String? = null,
   val dueAtMillis: Long? = null,
-  val reminderEnabled: Boolean = false,
+  val completedAtMillis: Long? = null,
 ) {
   companion object {
     const val MAX_ID_LENGTH = 64
     const val MAX_TITLE_LENGTH = 120
+    const val MAX_NOTES_LENGTH = 400
+    const val MAX_CHILDREN = 20
+  }
+}
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class DailyTaskLogEntry(
+  val dayKey: String = "",
+  val note: String = "",
+  val completed: Boolean = false,
+  val completedSubtaskIds: List<String> = emptyList(),
+  val completedChildKeys: List<String> = emptyList(),
+  val updatedAtMillis: Long? = null,
+) {
+  companion object {
+    const val MAX_LOGS = 60
+    const val MAX_NOTE_LENGTH = 600
+    const val MAX_COMPLETED_SUBTASK_IDS = 30
+    const val MAX_COMPLETED_CHILD_KEYS = 120
+  }
+}
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class SubtaskItem(
+  val id: String = "",
+  val title: String = "",
+  val completed: Boolean = false,
+  val notes: String = "",
+  val priority: String? = null,
+  val category: String? = null,
+  val dueAtMillis: Long? = null,
+  val reminderEnabled: Boolean = false,
+  val dailyReminderEnabled: Boolean = false,
+  val dailyReminderHour: Int = 9,
+  val dailyReminderMinute: Int = 0,
+  val dailyReminderRandomEnabled: Boolean = false,
+  val dailyReminderRandomCount: Int = 2,
+  val dailyReminderRandomStartHour: Int = 9,
+  val dailyReminderRandomEndHour: Int = 21,
+  val completedAtMillis: Long? = null,
+  val children: List<SubtaskChildItem> = emptyList(),
+) {
+  val hasChildren: Boolean
+    get() = children.isNotEmpty()
+
+  val hasDetails: Boolean
+    get() = notes.isNotBlank() ||
+      priority != null ||
+      !category.isNullOrBlank() ||
+      dueAtMillis != null ||
+      reminderEnabled ||
+      dailyReminderEnabled ||
+      dailyReminderRandomEnabled ||
+      children.isNotEmpty()
+
+  companion object {
+    const val MAX_ID_LENGTH = 64
+    const val MAX_TITLE_LENGTH = 120
+    const val MAX_NOTES_LENGTH = 600
+    const val MAX_CHILDREN = SubtaskChildItem.MAX_CHILDREN
+  }
+}
+
+@Immutable
+data class ProjectedSubtaskEntry(
+  val key: String,
+  val parentTask: TaskItem,
+  val subtask: SubtaskItem,
+  val title: String,
+  val notes: String,
+  val priority: TaskPriority,
+  val category: String,
+  val aimId: String?,
+  val dueAtMillis: Long?,
+  val reminderEnabled: Boolean,
+  val dailyReminderEnabled: Boolean,
+  val dailyReminderHour: Int,
+  val dailyReminderMinute: Int,
+  val dailyReminderRandomEnabled: Boolean,
+  val dailyReminderRandomCount: Int,
+  val dailyReminderRandomStartHour: Int,
+  val dailyReminderRandomEndHour: Int,
+  val completed: Boolean,
+  val completedAtMillis: Long?,
+)
+
+@Immutable
+sealed interface TaskOrSubtaskEntry {
+  val key: String
+
+  @Immutable
+  data class TaskEntry(val task: TaskItem) : TaskOrSubtaskEntry {
+    override val key: String get() = "task_${task.id}"
+  }
+
+  @Immutable
+  data class SubtaskEntry(val entry: ProjectedSubtaskEntry) : TaskOrSubtaskEntry {
+    override val key: String get() = entry.key
   }
 }
 
@@ -96,12 +212,32 @@ data class TaskItem(
   val dailyReminderRandomEndHour: Int = 21,
   val completed: Boolean = false,
   val completedAtMillis: Long? = null,
+  val taskType: String = TaskType.STANDARD.name,
+  val priorityBySubtasks: Boolean = false,
+  val dailyLogs: List<DailyTaskLogEntry> = emptyList(),
   val subtasks: List<SubtaskItem> = emptyList(),
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+  val taskTypeEnum: TaskType
+    get() = TaskType.fromRaw(taskType)
+
+  val isGeneral: Boolean
+    get() = taskTypeEnum == TaskType.GENERAL
+
+  val totalSubtaskSteps: Int
+    get() = subtasks.size + subtasks.sumOf { it.children.size }
+
   val priorityTier: TaskPriority
-    get() = TaskPriority.fromRaw(priority)
+    get() = if (priorityBySubtasks) {
+      when {
+        totalSubtaskSteps >= 5 -> TaskPriority.HIGH
+        totalSubtaskSteps >= 2 -> TaskPriority.MEDIUM
+        else -> TaskPriority.LOW
+      }
+    } else {
+      TaskPriority.fromRaw(priority)
+    }
 
   val hasSubtasks: Boolean
     get() = subtasks.isNotEmpty()
@@ -136,7 +272,7 @@ data class TaskItem(
   }
 
   companion object {
-    val DEFAULT_CATEGORIES = listOf("Work", "Personal", "Health", "Errands", "Focus")
+    val DEFAULT_CATEGORIES = listOf("General", "Work", "Personal", "Health", "Errands", "Focus")
     const val MAX_TITLE_LENGTH = 140
     const val MAX_NOTES_LENGTH = 1000
     const val MAX_CATEGORY_LENGTH = 40

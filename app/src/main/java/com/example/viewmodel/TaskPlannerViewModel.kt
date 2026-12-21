@@ -4,11 +4,14 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.DailyTaskLogEntry
 import com.example.data.model.DashboardMetrics
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
+import com.example.data.model.TaskType
+import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.UiState
 import java.util.UUID
 import com.example.data.preferences.ConnectivityObserver
@@ -349,10 +352,12 @@ class TaskPlannerViewModel(
     val cleanTitle = rawTitle.trim().take(TaskItem.MAX_TITLE_LENGTH)
     if (cleanTitle.isEmpty()) return
 
+    val creatingGeneral = _filterScope.value == TaskFilterScope.GENERAL
     val targetPriority = _selectedPriority.value ?: TaskPriority.MEDIUM
-    val targetCategory = _selectedCategory.value ?: TaskItem.DEFAULT_CATEGORIES.first()
+    val targetCategory = _selectedCategory.value
+      ?: if (creatingGeneral) "General" else TaskItem.DEFAULT_CATEGORIES.first()
     val targetAimId = _selectedAimId.value
-    val dueAtMillis = if (_filterScope.value == TaskFilterScope.UPCOMING) {
+    val dueAtMillis = if (!creatingGeneral && _filterScope.value == TaskFilterScope.UPCOMING) {
       TaskMetricsCalculator.endOfDayMillis() + 9L * 3_600_000L + 1L
     } else {
       null
@@ -375,6 +380,9 @@ class TaskPlannerViewModel(
       reminderEnabled = false,
       dailyReminderEnabled = false,
       aimId = targetAimId,
+      taskType = if (creatingGeneral) TaskType.GENERAL else TaskType.STANDARD,
+      priorityBySubtasks = creatingGeneral,
+      dailyLogs = emptyList(),
     )
   }
 
@@ -395,6 +403,9 @@ class TaskPlannerViewModel(
     dailyReminderRandomEndHour: Int = 21,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
+    taskType: TaskType = editingTask?.taskTypeEnum ?: TaskType.STANDARD,
+    priorityBySubtasks: Boolean = editingTask?.priorityBySubtasks ?: false,
+    dailyLogs: List<DailyTaskLogEntry>? = null,
     onTaskCreated: ((TaskItem) -> Unit)? = null,
   ) {
     val cleanTitle = title.trim()
@@ -409,6 +420,16 @@ class TaskPlannerViewModel(
     )
     val safeRandomStartHour = dailyReminderRandomStartHour.coerceIn(0, 23)
     val safeRandomEndHour = dailyReminderRandomEndHour.coerceIn(safeRandomStartHour, 23)
+    val effectivePriority = if (priorityBySubtasks) {
+      TaskMetricsCalculator.derivePriorityFromSubtaskCount(
+        TaskMetricsCalculator.countTaskSubtaskSteps(subtasks).third,
+      )
+    } else {
+      priority
+    }
+    val resolvedDue = if (taskType == TaskType.GENERAL) null else dueAtMillis
+    val resolvedReminder = if (taskType == TaskType.GENERAL) false else reminderEnabled
+    val resolvedCompleted = if (taskType == TaskType.GENERAL) false else (editingTask?.completed ?: false)
 
     viewModelScope.launch {
       var createdTaskId: String? = null
@@ -416,10 +437,10 @@ class TaskPlannerViewModel(
         dataSource.createTask(
           title = cleanTitle,
           notes = notes,
-          priority = priority,
+          priority = effectivePriority,
           category = category,
-          dueAtMillis = dueAtMillis,
-          reminderEnabled = reminderEnabled,
+          dueAtMillis = resolvedDue,
+          reminderEnabled = resolvedReminder,
           dailyReminderEnabled = dailyReminderEnabled,
           dailyReminderHour = dailyReminderHour,
           dailyReminderMinute = dailyReminderMinute,
@@ -429,6 +450,9 @@ class TaskPlannerViewModel(
           dailyReminderRandomEndHour = safeRandomEndHour,
           subtasks = subtasks,
           aimId = cleanAimId,
+          taskType = taskType,
+          priorityBySubtasks = priorityBySubtasks,
+          dailyLogs = dailyLogs ?: emptyList(),
         ).map { newId ->
           createdTaskId = newId
           Unit
@@ -438,10 +462,10 @@ class TaskPlannerViewModel(
           taskId = editingTask.id,
           title = cleanTitle,
           notes = notes,
-          priority = priority,
+          priority = effectivePriority,
           category = category,
-          dueAtMillis = dueAtMillis,
-          reminderEnabled = reminderEnabled,
+          dueAtMillis = resolvedDue,
+          reminderEnabled = resolvedReminder,
           dailyReminderEnabled = dailyReminderEnabled,
           dailyReminderHour = dailyReminderHour,
           dailyReminderMinute = dailyReminderMinute,
@@ -449,10 +473,13 @@ class TaskPlannerViewModel(
           dailyReminderRandomCount = safeRandomCount,
           dailyReminderRandomStartHour = safeRandomStartHour,
           dailyReminderRandomEndHour = safeRandomEndHour,
-          completed = editingTask.completed,
+          completed = resolvedCompleted,
           existingCompletedAtMillis = editingTask.completedAtMillis,
           subtasks = subtasks,
           aimId = cleanAimId,
+          taskType = taskType,
+          priorityBySubtasks = priorityBySubtasks,
+          dailyLogs = dailyLogs ?: editingTask.dailyLogs,
         )
       }
 
@@ -474,11 +501,11 @@ class TaskPlannerViewModel(
               id = newId,
               title = cleanTitle,
               notes = notes.trim(),
-              priority = priority.name,
+              priority = effectivePriority.name,
               category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
               aimId = cleanAimId,
-              dueAtMillis = dueAtMillis,
-              reminderEnabled = reminderEnabled && dueAtMillis != null,
+              dueAtMillis = resolvedDue,
+              reminderEnabled = resolvedReminder && resolvedDue != null,
               dailyReminderEnabled = dailyReminderEnabled,
               dailyReminderHour = dailyReminderHour.coerceIn(0, 23),
               dailyReminderMinute = dailyReminderMinute.coerceIn(0, 59),
@@ -486,6 +513,9 @@ class TaskPlannerViewModel(
               dailyReminderRandomCount = safeRandomCount,
               dailyReminderRandomStartHour = safeRandomStartHour,
               dailyReminderRandomEndHour = safeRandomEndHour,
+              taskType = taskType.name,
+              priorityBySubtasks = priorityBySubtasks,
+              dailyLogs = dailyLogs ?: emptyList(),
               subtasks = subtasks,
             )
           )
@@ -496,14 +526,140 @@ class TaskPlannerViewModel(
     }
   }
 
-  fun toggleSubtaskCompleted(task: TaskItem, subtaskId: String) {
-    val updated = task.subtasks.map { sub ->
-      if (sub.id == subtaskId) sub.copy(completed = !sub.completed) else sub
+  fun toggleSubtaskCompleted(
+    task: TaskItem,
+    subtaskId: String,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ) {
+    viewModelScope.launch {
+      if (task.isGeneral) {
+        val existingLog = TaskMetricsCalculator.getDailyLogForDay(task, dayKey)
+        val currentDone = existingLog?.completedSubtaskIds.orEmpty()
+        val nextDone = if (currentDone.contains(subtaskId)) {
+          currentDone - subtaskId
+        } else {
+          currentDone + subtaskId
+        }
+        val nextLogs = TaskMetricsCalculator.upsertDailyLogEntry(
+          task.dailyLogs,
+          DailyTaskLogEntry(
+            dayKey = dayKey,
+            note = existingLog?.note.orEmpty(),
+            completed = existingLog?.completed ?: false,
+            completedSubtaskIds = nextDone,
+            completedChildKeys = existingLog?.completedChildKeys.orEmpty(),
+          ),
+        )
+        dataSource.updateTaskDailyLogs(task.id, nextLogs)
+          .onFailure { err ->
+            _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update subtask."))
+          }
+      } else {
+        val now = System.currentTimeMillis()
+        val updated = task.subtasks.map { sub ->
+          if (sub.id == subtaskId) {
+            val next = !sub.completed
+            sub.copy(completed = next, completedAtMillis = if (next) now else null)
+          } else sub
+        }
+        dataSource.updateTaskSubtasks(task.id, updated)
+          .onFailure { err ->
+            _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update subtask."))
+          }
+      }
+    }
+  }
+
+  fun toggleSubtaskChildCompleted(
+    task: TaskItem,
+    subtaskId: String,
+    childId: String,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ) {
+    viewModelScope.launch {
+      if (task.isGeneral) {
+        val childKey = TaskMetricsCalculator.makeSubtaskChildKey(subtaskId, childId)
+        val existingLog = TaskMetricsCalculator.getDailyLogForDay(task, dayKey)
+        val currentKeys = existingLog?.completedChildKeys.orEmpty()
+        val nextKeys = if (currentKeys.contains(childKey)) {
+          currentKeys - childKey
+        } else {
+          currentKeys + childKey
+        }
+        val nextLogs = TaskMetricsCalculator.upsertDailyLogEntry(
+          task.dailyLogs,
+          DailyTaskLogEntry(
+            dayKey = dayKey,
+            note = existingLog?.note.orEmpty(),
+            completed = existingLog?.completed ?: false,
+            completedSubtaskIds = existingLog?.completedSubtaskIds.orEmpty(),
+            completedChildKeys = nextKeys,
+          ),
+        )
+        dataSource.updateTaskDailyLogs(task.id, nextLogs)
+          .onFailure { err ->
+            _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update step."))
+          }
+      } else {
+        val now = System.currentTimeMillis()
+        val updated = task.subtasks.map { sub ->
+          if (sub.id == subtaskId) {
+            val nextChildren = sub.children.map { ch ->
+              if (ch.id == childId) {
+                val next = !ch.completed
+                ch.copy(completed = next, completedAtMillis = if (next) now else null)
+              } else ch
+            }
+            sub.copy(children = nextChildren)
+          } else sub
+        }
+        dataSource.updateTaskSubtasks(task.id, updated)
+          .onFailure { err ->
+            _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update step."))
+          }
+      }
+    }
+  }
+
+  fun saveDailyLogNote(
+    task: TaskItem,
+    dayKey: String,
+    note: String,
+  ) {
+    val cleanNote = note.trim().take(DailyTaskLogEntry.MAX_NOTE_LENGTH)
+    val existingLog = TaskMetricsCalculator.getDailyLogForDay(task, dayKey)
+    val nextLogs = TaskMetricsCalculator.upsertDailyLogEntry(
+      task.dailyLogs,
+      DailyTaskLogEntry(
+        dayKey = dayKey,
+        note = cleanNote,
+        completed = existingLog?.completed ?: false,
+        completedSubtaskIds = existingLog?.completedSubtaskIds.orEmpty(),
+        completedChildKeys = existingLog?.completedChildKeys.orEmpty(),
+      ),
+    )
+    viewModelScope.launch {
+      dataSource.updateTaskDailyLogs(task.id, nextLogs)
+        .onSuccess {
+          _events.tryEmit(PlannerEvent.ShowMessage("Daily note saved"))
+        }
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not save daily note."))
+        }
+    }
+  }
+
+  fun updateSubtaskDetail(task: TaskItem, updatedSubtask: SubtaskItem) {
+    val updatedList = task.subtasks.map { sub ->
+      if (sub.id == updatedSubtask.id) updatedSubtask else sub
     }
     viewModelScope.launch {
-      dataSource.updateTaskSubtasks(task.id, updated)
+      dataSource.updateTaskSubtasks(task.id, updatedList)
+        .onSuccess {
+          _events.tryEmit(PlannerEvent.ShowMessage("Subtask updated"))
+        }
         .onFailure { err ->
-          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update subtask."))
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not save subtask."))
         }
     }
   }
@@ -519,6 +675,8 @@ class TaskPlannerViewModel(
       id = UUID.randomUUID().toString().take(24),
       title = cleanTitle,
       completed = false,
+      priority = TaskMetricsCalculator.resolveEffectiveTaskPriority(task).name,
+      category = task.category.ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
     )
     viewModelScope.launch {
       dataSource.updateTaskSubtasks(task.id, updated)
@@ -581,7 +739,39 @@ class TaskPlannerViewModel(
     }
   }
 
-  fun toggleTaskCompleted(task: TaskItem) {
+  fun toggleTaskCompleted(
+    task: TaskItem,
+    dayKey: String = TimeBlockFormatters.dayKeyForMillis(),
+  ) {
+    if (task.isGeneral) {
+      val existingLog = TaskMetricsCalculator.getDailyLogForDay(task, dayKey)
+      val nextCompleted = !(existingLog?.completed ?: false)
+      if (nextCompleted && task.hasSubtasks && TaskMetricsCalculator.hasIncompleteSubtasksForDay(task, dayKey)) {
+        val (done, total) = TaskMetricsCalculator.getSubtaskProgressForDay(task, dayKey)
+        _events.tryEmit(
+          PlannerEvent.ShowError("Complete all subtasks for today first ($done/$total done)."),
+        )
+        return
+      }
+      val nextLogs = TaskMetricsCalculator.upsertDailyLogEntry(
+        task.dailyLogs,
+        DailyTaskLogEntry(
+          dayKey = dayKey,
+          note = existingLog?.note.orEmpty(),
+          completed = nextCompleted,
+          completedSubtaskIds = existingLog?.completedSubtaskIds.orEmpty(),
+          completedChildKeys = existingLog?.completedChildKeys.orEmpty(),
+        ),
+      )
+      viewModelScope.launch {
+        dataSource.updateTaskDailyLogs(task.id, nextLogs)
+          .onFailure { err ->
+            _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not update daily progress."))
+          }
+      }
+      return
+    }
+
     val nextCompleted = !task.completed
     if (nextCompleted && !task.canCompleteTask) {
       _events.tryEmit(
@@ -637,6 +827,9 @@ class TaskPlannerViewModel(
         dailyReminderRandomEndHour = task.dailyReminderRandomEndHour,
         subtasks = task.subtasks,
         aimId = task.aimId,
+        taskType = task.taskTypeEnum,
+        priorityBySubtasks = task.priorityBySubtasks,
+        dailyLogs = task.dailyLogs,
       ).onFailure { err ->
         _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to restore task."))
       }
