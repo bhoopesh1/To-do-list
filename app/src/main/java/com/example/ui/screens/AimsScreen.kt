@@ -162,6 +162,7 @@ fun AimsScreen(
   onDeleteMilestone: (AimItem, String) -> Unit,
   onMoveMilestone: (AimItem, Int, Int) -> Unit,
   onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
+  onOpenAimDetail: ((AimItem) -> Unit)? = null,
   onDeleteAim: (AimItem) -> Unit,
   onNewAimClick: () -> Unit,
   onViewLinkedTasks: (AimItem) -> Unit,
@@ -664,6 +665,7 @@ fun AimsScreen(
                         onOpenMilestone = { m -> onOpenMilestone(aim, m) },
                         onAddMilestone = { title -> onAddMilestone(aim, title) },
                         onMoveMilestone = { from, to -> onMoveMilestone(aim, from, to) },
+                        onOpenAimDetail = onOpenAimDetail?.let { open -> { open(aim) } },
                         onViewLinkedTasks = { onViewLinkedTasks(aim) },
                         onDelete = { onDeleteAim(aim) },
                         modifier = Modifier.animateItem(),
@@ -689,6 +691,7 @@ fun AimsScreen(
                       onOpenMilestone = { m -> onOpenMilestone(aim, m) },
                       onAddMilestone = { title -> onAddMilestone(aim, title) },
                       onMoveMilestone = { from, to -> onMoveMilestone(aim, from, to) },
+                      onOpenAimDetail = onOpenAimDetail?.let { open -> { open(aim) } },
                       onViewLinkedTasks = { onViewLinkedTasks(aim) },
                       onDelete = { onDeleteAim(aim) },
                       modifier = Modifier.animateItem(),
@@ -752,6 +755,7 @@ fun AimsScreen(
               onAddMilestone = { title -> onAddMilestone(selectedAim, title) },
               onDeleteMilestone = { mId -> onDeleteMilestone(selectedAim, mId) },
               onMoveMilestone = { from, to -> onMoveMilestone(selectedAim, from, to) },
+              onOpenAimDetail = onOpenAimDetail?.let { open -> { open(selectedAim) } },
               onViewLinkedTasks = { onViewLinkedTasks(selectedAim) },
               onEdit = { onEditAim(selectedAim) },
               onDelete = { onDeleteAim(selectedAim) },
@@ -818,6 +822,7 @@ private fun EditorialAimCard(
   onOpenMilestone: (AimMilestoneItem) -> Unit = {},
   onAddMilestone: (String) -> Unit,
   onMoveMilestone: (Int, Int) -> Unit,
+  onOpenAimDetail: (() -> Unit)? = null,
   onViewLinkedTasks: () -> Unit,
   onDelete: () -> Unit,
   modifier: Modifier = Modifier,
@@ -1070,6 +1075,28 @@ private fun EditorialAimCard(
               },
               style = MaterialTheme.typography.labelSmall,
             )
+          }
+        }
+
+        if (onOpenAimDetail != null) {
+          Surface(
+            onClick = onOpenAimDetail,
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.testTag("aim_open_detail_${aim.id}"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+              Icon(Icons.Outlined.TrackChanges, contentDescription = null, modifier = Modifier.size(13.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = "Workspace",
+                style = MaterialTheme.typography.labelSmall,
+              )
+            }
           }
         }
 
@@ -1329,6 +1356,7 @@ private fun AimDetailPane(
   onAddMilestone: (String) -> Unit,
   onDeleteMilestone: (String) -> Unit,
   onMoveMilestone: (Int, Int) -> Unit,
+  onOpenAimDetail: (() -> Unit)? = null,
   onViewLinkedTasks: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
@@ -1640,6 +1668,22 @@ private fun AimDetailPane(
       Text("View linked tasks (${linkedStats.totalTasks})", maxLines = 1)
       Spacer(modifier = Modifier.width(4.dp))
       Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+    }
+
+    if (onOpenAimDetail != null) {
+      Spacer(modifier = Modifier.height(8.dp))
+      OutlinedButton(
+        onClick = onOpenAimDetail,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .testTag("aim_detail_pane_open_workspace"),
+      ) {
+        Icon(Icons.Outlined.TrackChanges, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Open Aim Workspace", maxLines = 1)
+      }
     }
 
     Spacer(modifier = Modifier.height(10.dp))

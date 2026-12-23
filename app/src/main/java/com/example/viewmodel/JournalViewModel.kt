@@ -166,6 +166,8 @@ class JournalViewModel(
     pinned: Boolean,
     aimId: String? = editingEntry?.aimId,
     milestoneId: String? = editingEntry?.milestoneId,
+    taskId: String? = editingEntry?.taskId,
+    subtaskId: String? = editingEntry?.subtaskId,
     progressPercent: Int? = editingEntry?.progressPercent,
   ) {
     val cleanTitle = title.trim()
@@ -176,6 +178,10 @@ class JournalViewModel(
     val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
     val cleanMilestoneId = if (cleanAimId != null) {
       milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+    } else null
+    val cleanTaskId = taskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanSubtaskId = if (cleanTaskId != null) {
+      subtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
     } else null
     val cleanProgress = progressPercent?.coerceIn(0, 100)
     viewModelScope.launch {
@@ -193,6 +199,8 @@ class JournalViewModel(
           pinned = pinned,
           aimId = cleanAimId,
           milestoneId = cleanMilestoneId,
+          taskId = cleanTaskId,
+          subtaskId = cleanSubtaskId,
           progressPercent = cleanProgress,
         ).map { createdId ->
           _selectedEntryId.value = createdId
@@ -212,6 +220,8 @@ class JournalViewModel(
           pinned = pinned,
           aimId = cleanAimId,
           milestoneId = cleanMilestoneId,
+          taskId = cleanTaskId,
+          subtaskId = cleanSubtaskId,
           progressPercent = cleanProgress,
         )
       }
@@ -269,6 +279,8 @@ class JournalViewModel(
         pinned = entry.pinned,
         aimId = entry.aimId,
         milestoneId = entry.milestoneId,
+        taskId = entry.taskId,
+        subtaskId = entry.subtaskId,
         progressPercent = entry.progressPercent,
       ).onFailure { err ->
         _events.tryEmit(JournalEvent.ShowError(err.localizedMessage ?: "Could not restore journal entry."))

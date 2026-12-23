@@ -72,9 +72,11 @@ import com.example.data.model.JournalMetrics
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
+import com.example.data.model.JournalEntryItem
 import com.example.data.model.ThemeMode
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.UiState
+import com.example.viewmodel.TaskProgressJournalCalculator
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
 import com.example.ui.components.QuickThemeIconButton
@@ -123,6 +125,9 @@ fun DashboardScreen(
   onNavigateToTimeBlocks: () -> Unit = {},
   onOpenActiveSheet: () -> Unit = {},
   onOpenOverdueSheet: () -> Unit = {},
+  journalEntries: List<JournalEntryItem> = emptyList(),
+  onOpenTaskJournal: ((TaskItem, SubtaskItem?) -> Unit)? = null,
+  onOpenCompletedDay: ((String) -> Unit)? = null,
   onNewTaskClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -319,6 +324,7 @@ fun DashboardScreen(
                 WeeklyMomentumCard(
                   series = metrics.weeklySeries,
                   completedTotal = metrics.completedTotal,
+                  onDayClick = onOpenCompletedDay,
                   modifier = Modifier.weight(1f),
                 )
               }
@@ -332,6 +338,7 @@ fun DashboardScreen(
                 WeeklyMomentumCard(
                   series = metrics.weeklySeries,
                   completedTotal = metrics.completedTotal,
+                  onDayClick = onOpenCompletedDay,
                 )
               }
             }
@@ -472,6 +479,14 @@ fun DashboardScreen(
               key = { it.id },
               contentType = { "task_card" },
             ) { task ->
+              val taskLogCount = remember(journalEntries, task.id) {
+                TaskProgressJournalCalculator.getTaskJournalLogCount(journalEntries, task.id)
+              }
+              val subtaskLogCounts = remember(journalEntries, task.id, task.subtasks) {
+                task.subtasks.associate { sub ->
+                  sub.id to TaskProgressJournalCalculator.getTaskJournalLogCount(journalEntries, task.id, sub.id)
+                }
+              }
               EditorialTaskCard(
                 task = task,
                 dayKey = todayKey,
@@ -492,6 +507,9 @@ fun DashboardScreen(
                 onEditSubtaskDetail = onEditSubtaskDetail?.let { handler -> { sub -> handler(task, sub) } },
                 onScheduleSubtaskAsBlock = onScheduleSubtaskAsBlock?.let { handler -> { sub -> handler(task, sub) } },
                 onAddToTimeBlock = onAddToTimeBlock?.let { handler -> { handler(task) } },
+                onOpenTaskJournal = onOpenTaskJournal?.let { handler -> { sub -> handler(task, sub) } },
+                journalLogCount = taskLogCount,
+                subtaskLogCounts = subtaskLogCounts,
                 onClick = { onTaskClick(task) },
                 modifier = Modifier.animateItem(),
               )
@@ -679,6 +697,7 @@ private fun MetricMiniStat(
 private fun WeeklyMomentumCard(
   series: List<DailyCompletionPoint>,
   completedTotal: Int,
+  onDayClick: ((String) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val maxCount = (series.maxOfOrNull { it.completedCount } ?: 0).coerceAtLeast(3)
@@ -768,6 +787,7 @@ private fun WeeklyMomentumCard(
 
         Row(modifier = Modifier.fillMaxWidth()) {
           series.forEach { point ->
+            val canTapDay = onDayClick != null && point.dayKey.isNotBlank()
             Text(
               text = point.dayLabel,
               style = MaterialTheme.typography.labelSmall,
@@ -776,7 +796,19 @@ private fun WeeklyMomentumCard(
               } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
               },
-              modifier = Modifier.weight(1f),
+              modifier = Modifier
+                .weight(1f)
+                .then(
+                  if (canTapDay) {
+                    Modifier
+                      .heightIn(min = 48.dp)
+                      .clickable { onDayClick?.invoke(point.dayKey) }
+                      .padding(top = 8.dp)
+                      .testTag("weekly_bar_day_${point.dayKey}")
+                  } else {
+                    Modifier
+                  },
+                ),
               textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
           }

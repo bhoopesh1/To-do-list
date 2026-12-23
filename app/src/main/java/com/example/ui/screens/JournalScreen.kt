@@ -128,6 +128,7 @@ enum class JournalSubTab {
 private enum class JournalEntryScope(val label: String) {
   ALL("All"),
   DAILY("Daily"),
+  TASKS("Tasks"),
   MILESTONES("Milestones"),
 }
 
@@ -205,6 +206,7 @@ fun JournalScreen(
   onNewDailyTask: () -> Unit = {},
   aims: List<AimItem> = emptyList(),
   onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
+  onOpenTaskJournal: ((TaskItem, com.example.data.model.SubtaskItem?) -> Unit)? = null,
   onLedgerToggleTypeFilter: (LedgerEntryType?) -> Unit = {},
   onLedgerToggleStatusFilter: (LedgerStatus?) -> Unit = {},
   onLedgerToggleKindFilter: (LedgerItemKind?) -> Unit = {},
@@ -257,11 +259,21 @@ fun JournalScreen(
   }
   val aimsById = remember(aims) { aims.associateBy { it.id } }
 
+  val tasksById = remember(allTasks) { allTasks.associateBy { it.id } }
+  var allotmentMonthAnchor by rememberSaveable { mutableStateOf(todayKey.take(7) + "-01") }
+  var allotmentSelectedDay by rememberSaveable { mutableStateOf(todayKey) }
+  var showAllotmentCalendar by rememberSaveable { mutableStateOf(false) }
+
   val scopedEntries = remember(filteredEntries, entryScope) {
     when (entryScope) {
       JournalEntryScope.ALL -> filteredEntries
-      JournalEntryScope.DAILY -> filteredEntries.filter { it.milestoneId.isNullOrBlank() }
-      JournalEntryScope.MILESTONES -> filteredEntries.filter { !it.milestoneId.isNullOrBlank() }
+      JournalEntryScope.DAILY -> filteredEntries.filter {
+        it.milestoneId.isNullOrBlank() && it.taskId.isNullOrBlank()
+      }
+      JournalEntryScope.TASKS -> filteredEntries.filter { !it.taskId.isNullOrBlank() }
+      JournalEntryScope.MILESTONES -> filteredEntries.filter {
+        !it.milestoneId.isNullOrBlank() && it.taskId.isNullOrBlank()
+      }
     }
   }
 
@@ -452,7 +464,34 @@ fun JournalScreen(
               onSaveDailyNote = onSaveDailyTaskNote,
               onEditTask = onEditDailyTask,
               onNewDailyTask = onNewDailyTask,
+              onOpenTaskJournal = onOpenTaskJournal,
             )
+          }
+
+          item(key = "allotment_calendar_card", contentType = "allotment_calendar") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedButton(
+                onClick = { showAllotmentCalendar = !showAllotmentCalendar },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .testTag("journal_toggle_allotment_wide"),
+              ) {
+                Text(if (showAllotmentCalendar) "Hide Activity Calendar" else "Show Activity Calendar")
+              }
+              AnimatedVisibility(visible = showAllotmentCalendar) {
+                JournalAllotmentCalendarCard(
+                  journalEntries = allJournalEntries,
+                  allTasks = allTasks,
+                  allBlocks = allBlocks,
+                  monthAnchorKey = allotmentMonthAnchor,
+                  selectedDayKey = allotmentSelectedDay,
+                  onChangeMonth = { allotmentMonthAnchor = it },
+                  onSelectDay = { allotmentSelectedDay = it },
+                  onNewEntryForDay = { dayKey -> onNewEntry(null, dayKey) },
+                )
+              }
+            }
           }
 
           item(key = "journal_scope_filters", contentType = "scope_filters") {
@@ -584,6 +623,10 @@ fun JournalScreen(
                 val linkedMilestone = activeEntry.milestoneId?.let { msId ->
                   linkedAim?.milestones?.firstOrNull { it.id == msId }
                 }
+                val linkedTask = activeEntry.taskId?.let { tasksById[it] }
+                val linkedSubtask = activeEntry.subtaskId?.let { subId ->
+                  linkedTask?.subtasks?.firstOrNull { it.id == subId }
+                }
                 ActiveJournalPageCard(
                   entry = activeEntry,
                   pageNumber = activeIndex + 1,
@@ -591,7 +634,10 @@ fun JournalScreen(
                   todayKey = todayKey,
                   linkedAim = linkedAim,
                   linkedMilestone = linkedMilestone,
+                  linkedTask = linkedTask,
+                  linkedSubtask = linkedSubtask,
                   onOpenMilestone = onOpenMilestone,
+                  onOpenTaskJournal = onOpenTaskJournal,
                   onTogglePinned = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onTogglePinned(activeEntry)
@@ -638,7 +684,30 @@ fun JournalScreen(
           onSaveDailyNote = onSaveDailyTaskNote,
           onEditTask = onEditDailyTask,
           onNewDailyTask = onNewDailyTask,
+          onOpenTaskJournal = onOpenTaskJournal,
         )
+
+        OutlinedButton(
+          onClick = { showAllotmentCalendar = !showAllotmentCalendar },
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("journal_toggle_allotment_compact"),
+        ) {
+          Text(if (showAllotmentCalendar) "Hide Activity Calendar" else "Show Activity Calendar")
+        }
+        AnimatedVisibility(visible = showAllotmentCalendar) {
+          JournalAllotmentCalendarCard(
+            journalEntries = allJournalEntries,
+            allTasks = allTasks,
+            allBlocks = allBlocks,
+            monthAnchorKey = allotmentMonthAnchor,
+            selectedDayKey = allotmentSelectedDay,
+            onChangeMonth = { allotmentMonthAnchor = it },
+            onSelectDay = { allotmentSelectedDay = it },
+            onNewEntryForDay = { dayKey -> onNewEntry(null, dayKey) },
+          )
+        }
 
         JournalScopeFilterRow(
           selectedScope = entryScope,
@@ -908,6 +977,10 @@ fun JournalScreen(
               val linkedMilestone = activeEntry.milestoneId?.let { msId ->
                 linkedAim?.milestones?.firstOrNull { it.id == msId }
               }
+              val linkedTask = activeEntry.taskId?.let { tasksById[it] }
+              val linkedSubtask = activeEntry.subtaskId?.let { subId ->
+                linkedTask?.subtasks?.firstOrNull { it.id == subId }
+              }
               ActiveJournalPageCard(
                 entry = activeEntry,
                 pageNumber = activeIndex + 1,
@@ -915,7 +988,10 @@ fun JournalScreen(
                 todayKey = todayKey,
                 linkedAim = linkedAim,
                 linkedMilestone = linkedMilestone,
+                linkedTask = linkedTask,
+                linkedSubtask = linkedSubtask,
                 onOpenMilestone = onOpenMilestone,
+                onOpenTaskJournal = onOpenTaskJournal,
                 onTogglePinned = {
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                   onTogglePinned(activeEntry)
@@ -1290,7 +1366,10 @@ private fun ActiveJournalPageCard(
   todayKey: String,
   linkedAim: AimItem? = null,
   linkedMilestone: AimMilestoneItem? = null,
+  linkedTask: TaskItem? = null,
+  linkedSubtask: com.example.data.model.SubtaskItem? = null,
   onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
+  onOpenTaskJournal: ((TaskItem, com.example.data.model.SubtaskItem?) -> Unit)? = null,
   onTogglePinned: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
@@ -1322,7 +1401,10 @@ private fun ActiveJournalPageCard(
       todayKey = todayKey,
       linkedAim = linkedAim,
       linkedMilestone = linkedMilestone,
+      linkedTask = linkedTask,
+      linkedSubtask = linkedSubtask,
       onOpenMilestone = onOpenMilestone,
+      onOpenTaskJournal = onOpenTaskJournal,
       onTogglePinned = onTogglePinned,
       onEdit = onEdit,
       onDelete = onDelete,
@@ -1673,7 +1755,10 @@ private fun JournalFullEntryBody(
   todayKey: String,
   linkedAim: AimItem? = null,
   linkedMilestone: AimMilestoneItem? = null,
+  linkedTask: TaskItem? = null,
+  linkedSubtask: com.example.data.model.SubtaskItem? = null,
   onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
+  onOpenTaskJournal: ((TaskItem, com.example.data.model.SubtaskItem?) -> Unit)? = null,
   onTogglePinned: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
@@ -1827,6 +1912,42 @@ private fun JournalFullEntryBody(
           )
           Text(
             text = "${linkedAim.title} · ${linkedMilestone.title}",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+    }
+
+    if (linkedTask != null) {
+      Surface(
+        onClick = { onOpenTaskJournal?.invoke(linkedTask, linkedSubtask) },
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("journal_entry_task_badge"),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = if (linkedSubtask != null) {
+              "Subtask: ${linkedSubtask.title} (${linkedTask.title})"
+            } else {
+              "Task: ${linkedTask.title}"
+            },
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

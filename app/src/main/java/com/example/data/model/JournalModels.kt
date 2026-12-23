@@ -42,6 +42,8 @@ data class JournalEntryItem(
   val pinned: Boolean = false,
   val aimId: String? = null,
   val milestoneId: String? = null,
+  val taskId: String? = null,
+  val subtaskId: String? = null,
   val progressPercent: Int? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,

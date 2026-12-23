@@ -91,6 +91,8 @@ class JournalRepository(
     pinned: Boolean,
     aimId: String? = null,
     milestoneId: String? = null,
+    taskId: String? = null,
+    subtaskId: String? = null,
     progressPercent: Int? = null,
   ): Result<String> {
     var docPath = "users/$userId/journalEntries"
@@ -114,6 +116,10 @@ class JournalRepository(
 
       val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
       val cleanMilestoneId = milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanTaskId = taskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanSubtaskId = if (cleanTaskId != null) {
+        subtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+      } else null
       val safeProgress = progressPercent?.coerceIn(0, 100)
       val payload = buildMap<String, Any> {
         put("userId", userId)
@@ -129,6 +135,8 @@ class JournalRepository(
         put("pinned", pinned)
         if (cleanAimId != null) put("aimId", cleanAimId)
         if (cleanMilestoneId != null) put("milestoneId", cleanMilestoneId)
+        if (cleanTaskId != null) put("taskId", cleanTaskId)
+        if (cleanSubtaskId != null) put("subtaskId", cleanSubtaskId)
         if (safeProgress != null) put("progressPercent", safeProgress)
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
@@ -162,6 +170,8 @@ class JournalRepository(
     pinned: Boolean,
     aimId: String? = null,
     milestoneId: String? = null,
+    taskId: String? = null,
+    subtaskId: String? = null,
     progressPercent: Int? = null,
   ): Result<Unit> {
     var docPath = "users/$userId/journalEntries/$entryId"
@@ -186,6 +196,10 @@ class JournalRepository(
 
       val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
       val cleanMilestoneId = milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanTaskId = taskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanSubtaskId = if (cleanTaskId != null) {
+        subtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+      } else null
       val safeProgress = progressPercent?.coerceIn(0, 100)
       val updates = buildMap<String, Any> {
         put("dayKey", sanitized.dayKey)
@@ -200,6 +214,8 @@ class JournalRepository(
         put("pinned", pinned)
         put("aimId", cleanAimId ?: FieldValue.delete())
         put("milestoneId", cleanMilestoneId ?: FieldValue.delete())
+        put("taskId", cleanTaskId ?: FieldValue.delete())
+        put("subtaskId", cleanSubtaskId ?: FieldValue.delete())
         put("progressPercent", safeProgress ?: FieldValue.delete())
         put("updatedAt", FieldValue.serverTimestamp())
       }
@@ -296,6 +312,8 @@ class JournalRepository(
         pinned = entry.pinned,
         aimId = entry.aimId,
         milestoneId = entry.milestoneId,
+        taskId = entry.taskId,
+        subtaskId = entry.subtaskId,
         progressPercent = entry.progressPercent,
       )
       if (updateResult.isSuccess) return updateResult
@@ -322,6 +340,10 @@ class JournalRepository(
       docPath = docRef.path
       val cleanAimId = entry.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
       val cleanMilestoneId = entry.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanTaskId = entry.taskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanSubtaskId = if (cleanTaskId != null) {
+        entry.subtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+      } else null
       val safeProgress = entry.progressPercent?.coerceIn(0, 100)
       val payload = buildMap<String, Any> {
         put("userId", userId)
@@ -337,6 +359,8 @@ class JournalRepository(
         put("pinned", entry.pinned)
         if (cleanAimId != null) put("aimId", cleanAimId)
         if (cleanMilestoneId != null) put("milestoneId", cleanMilestoneId)
+        if (cleanTaskId != null) put("taskId", cleanTaskId)
+        if (cleanSubtaskId != null) put("subtaskId", cleanSubtaskId)
         if (safeProgress != null) put("progressPercent", safeProgress)
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())

@@ -1080,3 +1080,71 @@ test("Milestones (87bc8a7): aim milestone metadata, task.milestoneId, and journa
   );
 });
 
+test("Task progress journals & aimOnly/manualActive (ca63e9a..56c36ed) validate properly", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceTasks = aliceDb.collection(`users/${ALICE_UID}/tasks`);
+  const aliceJournal = aliceDb.collection(`users/${ALICE_UID}/journalEntries`);
+
+  // Task with aimOnly and manualActive booleans succeeds on create and partial update
+  await assertSucceeds(
+    aliceTasks.doc("task_aim_internal").set(
+      validTaskPayload(ALICE_UID, {
+        aimId: "aim_1",
+        aimOnly: true,
+        manualActive: false,
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceTasks.doc("task_aim_internal").update({
+      aimOnly: false,
+      manualActive: true,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Rejects non-boolean aimOnly or manualActive
+  await assertFails(
+    aliceTasks.doc("task_bad_aim_only").set(
+      validTaskPayload(ALICE_UID, { aimOnly: "yes" })
+    )
+  );
+  await assertFails(
+    aliceTasks.doc("task_bad_manual_active").set(
+      validTaskPayload(ALICE_UID, { manualActive: 1 })
+    )
+  );
+
+  // Journal entry with taskId and subtaskId succeeds
+  await assertSucceeds(
+    aliceJournal.doc("journal_task_1").set(
+      validJournalPayload(ALICE_UID, {
+        aimId: "aim_1",
+        taskId: "task_aim_internal",
+        subtaskId: "sub_1",
+        progressPercent: 80,
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceJournal.doc("journal_task_1").update({
+      subtaskId: null,
+      progressPercent: 90,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Rejects oversized taskId / subtaskId or non-string values
+  await assertFails(
+    aliceJournal.doc("journal_bad_task_id").set(
+      validJournalPayload(ALICE_UID, { taskId: "t".repeat(129) })
+    )
+  );
+  await assertFails(
+    aliceJournal.doc("journal_bad_subtask_id").set(
+      validJournalPayload(ALICE_UID, { taskId: "task_aim_internal", subtaskId: 42 })
+    )
+  );
+});
+
+

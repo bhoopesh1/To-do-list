@@ -148,6 +148,7 @@ fun TaskEditorSheet(
     priorityBySubtasks: Boolean,
     dailyLogs: List<DailyTaskLogEntry>?,
     scheduleInSeparateBlock: Boolean,
+    manualActive: Boolean,
   ) -> Unit,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onRequestNotificationPermission: () -> Unit,
@@ -199,6 +200,9 @@ fun TaskEditorSheet(
 
   var dueAtMillis by remember(editingTask, initialDueAtMillis) {
     mutableStateOf(editingTask?.dueAtMillis ?: initialDueAtMillis)
+  }
+  var manualActive by remember(editingTask) {
+    mutableStateOf(editingTask?.manualActive ?: false)
   }
   var reminderEnabled by remember(editingTask, initialDueAtMillis) {
     mutableStateOf(editingTask?.reminderEnabled ?: (initialDueAtMillis != null))
@@ -1063,6 +1067,35 @@ fun TaskEditorSheet(
             }
           }
 
+          if (dueAtMillis == null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("editor_manual_active_row"),
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "Mark as Active (no due date)",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                  text = "Show this undated task in your Active Today list",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = manualActive,
+                onCheckedChange = { manualActive = it },
+                modifier = Modifier.testTag("editor_manual_active_switch"),
+              )
+            }
+          }
+
           Spacer(modifier = Modifier.height(10.dp))
 
           Row(
@@ -1612,6 +1645,7 @@ fun TaskEditorSheet(
               priorityBySubtasks,
               if (isGeneral) nextLogs else editingTask?.dailyLogs,
               alsoScheduleAsBlock,
+              if (!isGeneral && dueAtMillis == null) manualActive else false,
             )
           },
           modifier = Modifier

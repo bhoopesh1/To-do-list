@@ -34,6 +34,14 @@
           "type": "string",
           "description": "Optional linked Aim milestone ID connecting this task to a specific milestone."
         },
+        "aimOnly": {
+          "type": "boolean",
+          "description": "When true, this task was created inside an Aim or Milestone workspace and is hidden from normal task windows."
+        },
+        "manualActive": {
+          "type": "boolean",
+          "description": "When true and no due date is set, includes this task in the Active tasks list."
+        },
         "dueAtMillis": {
           "type": "integer",
           "description": "Optional UTC epoch milliseconds for task deadline date and time."
@@ -254,6 +262,14 @@
         "milestoneId": {
           "type": "string",
           "description": "Optional linked Aim milestone ID for milestone progress logs."
+        },
+        "taskId": {
+          "type": "string",
+          "description": "Optional linked parent Task ID for task or subtask progress journal logs (max 128 characters)."
+        },
+        "subtaskId": {
+          "type": "string",
+          "description": "Optional linked Subtask ID within taskId for subtask progress journal logs (max 64 characters)."
         },
         "progressPercent": {
           "type": "integer",

@@ -202,6 +202,8 @@ data class TaskItem(
   val category: String = DEFAULT_CATEGORIES.first(),
   val aimId: String? = null,
   val milestoneId: String? = null,
+  val aimOnly: Boolean = false,
+  val manualActive: Boolean = false,
   val dueAtMillis: Long? = null,
   val reminderEnabled: Boolean = false,
   val dailyReminderEnabled: Boolean = false,
@@ -302,6 +304,7 @@ data class DailyCompletionPoint(
   val dayLabel: String,
   val completedCount: Int,
   val isToday: Boolean,
+  val dayKey: String = "",
 )
 
 @Immutable

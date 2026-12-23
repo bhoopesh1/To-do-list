@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -335,6 +336,9 @@ fun EditorialTaskCard(
   onEditSubtaskDetail: ((SubtaskItem) -> Unit)? = null,
   onScheduleSubtaskAsBlock: ((SubtaskItem) -> Unit)? = null,
   onAddToTimeBlock: (() -> Unit)? = null,
+  onOpenTaskJournal: ((SubtaskItem?) -> Unit)? = null,
+  journalLogCount: Int = 0,
+  subtaskLogCounts: Map<String, Int> = emptyMap(),
   onSingleTap: (() -> Unit)? = null,
   onClick: () -> Unit,
   onDelete: (() -> Unit)? = null,
@@ -417,7 +421,11 @@ fun EditorialTaskCard(
         },
         onDoubleClick = {
           haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          onClick()
+          if (onOpenTaskJournal != null) {
+            onOpenTaskJournal(null)
+          } else {
+            onClick()
+          }
         },
       )
       .testTag("task_card_${task.id}"),
@@ -821,6 +829,54 @@ fun EditorialTaskCard(
                 onClick = onAimClick,
               )
             }
+
+            if (journalLogCount > 0 && onOpenTaskJournal != null) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .clip(BADGE_SHAPE)
+                  .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
+                  .clickable { onOpenTaskJournal(null) }
+                  .padding(horizontal = 7.dp, vertical = 2.dp)
+                  .testTag("task_journal_badge_${task.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.MenuBook,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                  modifier = Modifier.size(11.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                  text = "$journalLogCount ${if (journalLogCount == 1) "log" else "logs"}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                  maxLines = 1,
+                )
+              }
+            }
+          }
+        }
+
+        if (onOpenTaskJournal != null) {
+          IconButton(
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onOpenTaskJournal(null)
+            },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("task_open_journal_${task.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.MenuBook,
+              contentDescription = "Open progress journal for ${task.title}",
+              tint = if (journalLogCount > 0) {
+                MaterialTheme.colorScheme.secondary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            )
           }
         }
 
@@ -976,19 +1032,29 @@ fun EditorialTaskCard(
               TaskMetricsCalculator.getSubtaskChildProgress(subtask, task, dayKey)
             }
 
+            val subLogCount = subtaskLogCounts[subtask.id] ?: 0
             Column(modifier = Modifier.fillMaxWidth()) {
               Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(8.dp))
-                  .clickable(
-                    enabled = onToggleSubtask != null && !reorderMode,
+                  .combinedClickable(
+                    enabled = (onToggleSubtask != null || onOpenTaskJournal != null) && !reorderMode,
                     role = Role.Checkbox,
-                  ) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleSubtask?.invoke(subtask.id)
-                  }
+                    onClick = {
+                      if (onToggleSubtask != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSubtask(subtask.id)
+                      }
+                    },
+                    onDoubleClick = onOpenTaskJournal?.let { open ->
+                      {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        open(subtask)
+                      }
+                    },
+                  )
                   .padding(vertical = 4.dp, horizontal = 2.dp)
                   .testTag("task_subtask_checkbox_${subtask.id}"),
               ) {
@@ -1151,6 +1217,28 @@ fun EditorialTaskCard(
                           MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                         },
                         modifier = Modifier.size(16.dp),
+                      )
+                    }
+                  }
+                  if (onOpenTaskJournal != null) {
+                    IconButton(
+                      onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenTaskJournal(subtask)
+                      },
+                      modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("task_subtask_journal_${subtask.id}"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.MenuBook,
+                        contentDescription = "Open journal for ${subtask.title}",
+                        tint = if (subLogCount > 0) {
+                          MaterialTheme.colorScheme.secondary
+                        } else {
+                          MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                        },
+                        modifier = Modifier.size(15.dp),
                       )
                     }
                   }

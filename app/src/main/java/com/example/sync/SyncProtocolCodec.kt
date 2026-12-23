@@ -156,6 +156,8 @@ object SyncProtocolCodec {
       put("category", task.category)
       if (!task.aimId.isNullOrBlank()) put("aimId", task.aimId)
       if (!task.milestoneId.isNullOrBlank()) put("milestoneId", task.milestoneId)
+      if (task.aimOnly) put("aimOnly", true)
+      if (task.manualActive) put("manualActive", true)
       if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
       put("reminderEnabled", task.reminderEnabled)
       put("dailyReminderEnabled", task.dailyReminderEnabled)
@@ -397,6 +399,8 @@ object SyncProtocolCodec {
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
       aimId = aimId,
       milestoneId = milestoneId,
+      aimOnly = obj.optBoolean("aimOnly", false),
+      manualActive = obj.optBoolean("manualActive", false),
       dueAtMillis = dueAt,
       reminderEnabled = obj.optBoolean("reminderEnabled", false) && dueAt != null && !completed,
       dailyReminderEnabled = obj.optBoolean("dailyReminderEnabled", false),
@@ -497,6 +501,8 @@ object SyncProtocolCodec {
       put("pinned", entry.pinned)
       if (!entry.aimId.isNullOrBlank()) put("aimId", entry.aimId)
       if (!entry.milestoneId.isNullOrBlank()) put("milestoneId", entry.milestoneId)
+      if (!entry.taskId.isNullOrBlank()) put("taskId", entry.taskId)
+      if (!entry.subtaskId.isNullOrBlank()) put("subtaskId", entry.subtaskId)
       if (entry.progressPercent != null) put("progressPercent", entry.progressPercent.coerceIn(0, 100))
       put("createdAtMillis", created)
       put("updatedAtMillis", updated)
@@ -529,6 +535,12 @@ object SyncProtocolCodec {
     val milestoneId = if (aimId != null && obj.has("milestoneId") && !obj.isNull("milestoneId")) {
       sanitizeId(obj.optString("milestoneId"))?.take(64)
     } else null
+    val taskId = if (obj.has("taskId") && !obj.isNull("taskId")) {
+      sanitizeId(obj.optString("taskId"))?.take(128)
+    } else null
+    val subtaskId = if (taskId != null && obj.has("subtaskId") && !obj.isNull("subtaskId")) {
+      sanitizeId(obj.optString("subtaskId"))?.take(64)
+    } else null
     val progressPercent = if (obj.has("progressPercent") && !obj.isNull("progressPercent")) {
       obj.optInt("progressPercent", -1).takeIf { it in 0..100 }
     } else null
@@ -549,6 +561,8 @@ object SyncProtocolCodec {
       pinned = obj.optBoolean("pinned", false),
       aimId = aimId,
       milestoneId = milestoneId,
+      taskId = taskId,
+      subtaskId = subtaskId,
       progressPercent = progressPercent,
       createdAt = createdMillis?.let { Timestamp(Date(it)) },
       updatedAt = Timestamp(Date(updatedMillis)),

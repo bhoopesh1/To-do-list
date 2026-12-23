@@ -130,6 +130,7 @@ import com.example.sync.DesktopSyncUiState
 import com.example.sync.SyncTombstoneStore
 import com.example.ui.screens.ActiveOverdueSheet
 import com.example.ui.screens.ActiveOverdueSheetTab
+import com.example.ui.screens.AimDetailScreen
 import com.example.ui.screens.AimEditorSheet
 import com.example.ui.screens.AimsScreen
 import com.example.ui.screens.AuthScreen
@@ -144,10 +145,12 @@ import com.example.ui.screens.MilestoneDetailScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SubtaskEditorSheet
 import com.example.ui.screens.TaskEditorSheet
+import com.example.ui.screens.TaskProgressJournalScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TimeBlockEditorSheet
 import com.example.ui.screens.TimeBlockSettingsSheet
 import com.example.ui.screens.TimeBlockingScreen
+import com.example.ui.screens.WeeklyCompletedSheet
 import com.example.ui.theme.CadenceTheme
 import com.example.viewmodel.AimEvent
 import com.example.viewmodel.AimViewModel
@@ -696,7 +699,11 @@ private fun AuthenticatedCadenceShell(
   var editorInitialAimId by remember { mutableStateOf<String?>(null) }
   var editorInitialMilestoneId by remember { mutableStateOf<String?>(null) }
   var editorInitialTaskType by remember { mutableStateOf(TaskType.STANDARD) }
+  var editorInitialAimOnly by remember { mutableStateOf(false) }
   var activeMilestoneTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+  var activeAimDetailId by remember { mutableStateOf<String?>(null) }
+  var activeTaskJournalTarget by remember { mutableStateOf<Pair<String, String?>?>(null) }
+  var weeklyCompletedDayKey by remember { mutableStateOf<String?>(null) }
 
   var showBlockEditorSheet by remember { mutableStateOf(false) }
   var editingBlock by remember { mutableStateOf<TimeBlockItem?>(null) }
@@ -843,7 +850,9 @@ private fun AuthenticatedCadenceShell(
           duration = SnackbarDuration.Long,
         )
         if (res == SnackbarResult.ActionPerformed) {
+          activeTaskJournalTarget = null
           activeMilestoneTarget = null
+          activeAimDetailId = null
           journalInitialSubTab = JournalSubTab.WEEKLY
           currentDestination = AppDestination.JOURNAL
         }
@@ -988,6 +997,7 @@ private fun AuthenticatedCadenceShell(
       } else null
       editorInitialMilestoneId = null
       editorInitialTaskType = TaskType.STANDARD
+      editorInitialAimOnly = false
       showEditorSheet = true
     }
   }
@@ -999,6 +1009,19 @@ private fun AuthenticatedCadenceShell(
       editorInitialAimId = null
       editorInitialMilestoneId = null
       editorInitialTaskType = TaskType.GENERAL
+      editorInitialAimOnly = false
+      showEditorSheet = true
+    }
+  }
+
+  val openNewTaskForAim = remember {
+    { aim: AimItem ->
+      editingTask = null
+      editorInitialDueAtMillis = null
+      editorInitialAimId = aim.id
+      editorInitialMilestoneId = null
+      editorInitialTaskType = TaskType.STANDARD
+      editorInitialAimOnly = true
       showEditorSheet = true
     }
   }
@@ -1010,6 +1033,7 @@ private fun AuthenticatedCadenceShell(
       editorInitialAimId = aim.id
       editorInitialMilestoneId = milestone.id
       editorInitialTaskType = TaskType.STANDARD
+      editorInitialAimOnly = true
       showEditorSheet = true
     }
   }
@@ -1021,7 +1045,14 @@ private fun AuthenticatedCadenceShell(
       editorInitialAimId = null
       editorInitialMilestoneId = null
       editorInitialTaskType = task.taskTypeEnum
+      editorInitialAimOnly = false
       showEditorSheet = true
+    }
+  }
+
+  val openTaskJournal: (TaskItem, SubtaskItem?) -> Unit = remember {
+    { task, subtask ->
+      activeTaskJournalTarget = task.id to subtask?.id
     }
   }
 
@@ -1184,8 +1215,81 @@ private fun AuthenticatedCadenceShell(
   }
 
   val renderDestinationContent: @Composable () -> Unit = {
+    val taskJournalTarget = activeTaskJournalTarget
     val milestoneTarget = activeMilestoneTarget
-    if (milestoneTarget != null) {
+    val aimDetailId = activeAimDetailId
+    if (taskJournalTarget != null) {
+      val allAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
+      val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
+      val allBlocks by timeBlockViewModel.allBlocksList.collectAsStateWithLifecycle()
+      val allJournals by journalViewModel.allEntriesList.collectAsStateWithLifecycle()
+      val targetTask = allTasks.firstOrNull { it.id == taskJournalTarget.first }
+      val targetSubtask = taskJournalTarget.second?.let { sid ->
+        targetTask?.subtasks?.firstOrNull { it.id == sid }
+      }
+      if (targetTask != null) {
+        val backLabel = when {
+          milestoneTarget != null -> "Milestone"
+          aimDetailId != null -> "Aim"
+          else -> currentDestination.label
+        }
+        TaskProgressJournalScreen(
+          task = targetTask,
+          subtask = targetSubtask,
+          aims = allAims,
+          blocks = allBlocks,
+          journalEntries = allJournals,
+          backLabel = backLabel,
+          onBack = { activeTaskJournalTarget = null },
+          onSwitchTarget = { nextTask, nextSub ->
+            activeTaskJournalTarget = nextTask.id to nextSub?.id
+          },
+          onToggleTask = { t, dayKey -> plannerViewModel.toggleTaskCompleted(t, dayKey) },
+          onToggleSubtask = { t, subId, dayKey -> plannerViewModel.toggleSubtaskCompleted(t, subId, dayKey) },
+          onToggleSubtaskChild = { t, subId, childId, dayKey ->
+            plannerViewModel.toggleSubtaskChildCompleted(t, subId, childId, dayKey)
+          },
+          onAddSubtask = plannerViewModel::addSubtask,
+          onOpenTaskEditor = openEditTaskEditor,
+          onOpenSubtaskEditor = { t, s -> editingSubtaskTarget = t to s },
+          onScheduleTaskBlock = openBlockEditorFromTask,
+          onScheduleSubtaskBlock = openBlockEditorFromSubtask,
+          onSaveJournalLog = { editing, dayKey, title, content, mood, energyLevel, gratitude, pinned, progressPercent ->
+            journalViewModel.saveEntry(
+              editingEntry = editing,
+              dayKey = dayKey,
+              title = title,
+              content = content,
+              mood = mood,
+              energyLevel = energyLevel,
+              gratitude = gratitude,
+              promptQuestion = editing?.promptQuestion.orEmpty(),
+              promptAnswer = editing?.promptAnswer.orEmpty(),
+              tags = editing?.tags.orEmpty(),
+              pinned = pinned,
+              aimId = targetTask.aimId,
+              milestoneId = targetTask.milestoneId,
+              taskId = targetTask.id,
+              subtaskId = targetSubtask?.id,
+              progressPercent = progressPercent,
+            )
+          },
+          onTogglePinJournal = journalViewModel::togglePinned,
+          onDeleteJournalLog = journalViewModel::deleteEntry,
+          onOpenJournalEntry = { entry ->
+            activeTaskJournalTarget = null
+            activeMilestoneTarget = null
+            activeAimDetailId = null
+            journalInitialSubTab = JournalSubTab.REFLECTIONS
+            externalSelectJournalEntryId = entry.id
+            currentDestination = AppDestination.JOURNAL
+          },
+          onSaveDailyLogNote = plannerViewModel::saveDailyLogNote,
+        )
+      } else {
+        LaunchedEffect(taskJournalTarget) { activeTaskJournalTarget = null }
+      }
+    } else if (milestoneTarget != null) {
       val allAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
       val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
       val allBlocks by timeBlockViewModel.allBlocksList.collectAsStateWithLifecycle()
@@ -1231,14 +1335,75 @@ private fun AuthenticatedCadenceShell(
           onEditJournalEntry = openEditJournalEditor,
           onDeleteJournalEntry = journalViewModel::deleteEntry,
           onOpenJournalEntry = { entryId ->
+            activeTaskJournalTarget = null
             activeMilestoneTarget = null
+            activeAimDetailId = null
+            journalInitialSubTab = JournalSubTab.REFLECTIONS
+            externalSelectJournalEntryId = entryId
+            currentDestination = AppDestination.JOURNAL
+          },
+          onOpenTaskJournal = openTaskJournal,
+          onDeleteTask = plannerViewModel::deleteTask,
+          onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
+          onDeleteSubtask = plannerViewModel::deleteSubtask,
+        )
+      } else {
+        LaunchedEffect(milestoneTarget) { activeMilestoneTarget = null }
+      }
+    } else if (aimDetailId != null) {
+      val allAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
+      val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
+      val allBlocks by timeBlockViewModel.allBlocksList.collectAsStateWithLifecycle()
+      val allJournals by journalViewModel.allEntriesList.collectAsStateWithLifecycle()
+      val targetAim = allAims.firstOrNull { it.id == aimDetailId }
+      if (targetAim != null) {
+        AimDetailScreen(
+          aim = targetAim,
+          allTasks = allTasks,
+          allBlocks = allBlocks,
+          allJournalEntries = allJournals,
+          onBack = { activeAimDetailId = null },
+          onEditAim = openEditAimEditor,
+          onCycleAimStatus = aimViewModel::updateAimStatus,
+          onToggleMilestone = aimViewModel::toggleMilestoneCompleted,
+          onOpenMilestone = { aim, milestone -> activeMilestoneTarget = aim.id to milestone.id },
+          onNewTaskForAim = openNewTaskForAim,
+          onToggleTaskComplete = plannerViewModel::toggleTaskCompleted,
+          onToggleSubtask = plannerViewModel::toggleSubtaskCompleted,
+          onEditTask = openEditTaskEditor,
+          onOpenTaskJournal = openTaskJournal,
+          onPromoteTaskToTasks = { task -> plannerViewModel.setTaskAimOnly(task, false) },
+          onDeleteTask = plannerViewModel::deleteTask,
+          onDeleteSubtask = plannerViewModel::deleteSubtask,
+          onSaveAimJournalLog = { dayKey, title, content, mood, energyLevel, progressPercent ->
+            journalViewModel.saveEntry(
+              editingEntry = null,
+              dayKey = dayKey,
+              title = title,
+              content = content,
+              mood = mood,
+              energyLevel = energyLevel,
+              gratitude = "",
+              promptQuestion = "",
+              promptAnswer = "",
+              tags = emptyList(),
+              pinned = false,
+              aimId = targetAim.id,
+              milestoneId = null,
+              progressPercent = progressPercent,
+            )
+          },
+          onOpenJournalEntry = { entryId ->
+            activeTaskJournalTarget = null
+            activeMilestoneTarget = null
+            activeAimDetailId = null
             journalInitialSubTab = JournalSubTab.REFLECTIONS
             externalSelectJournalEntryId = entryId
             currentDestination = AppDestination.JOURNAL
           },
         )
       } else {
-        LaunchedEffect(milestoneTarget) { activeMilestoneTarget = null }
+        LaunchedEffect(aimDetailId) { activeAimDetailId = null }
       }
     } else {
       DestinationContent(
@@ -1254,7 +1419,9 @@ private fun AuthenticatedCadenceShell(
         weeklySnapshotViewModel = weeklySnapshotViewModel,
         preferencesViewModel = preferencesViewModel,
         onNavigateToDestination = {
+          activeTaskJournalTarget = null
           activeMilestoneTarget = null
+          activeAimDetailId = null
           currentDestination = it
         },
         onCycleTheme = onCycleTheme,
@@ -1285,14 +1452,19 @@ private fun AuthenticatedCadenceShell(
         onNewJournalEntry = openNewJournalEditor,
         onEditJournalEntry = openEditJournalEditor,
         onOpenJournalEntry = { entryId ->
+          activeTaskJournalTarget = null
           activeMilestoneTarget = null
+          activeAimDetailId = null
           journalInitialSubTab = JournalSubTab.REFLECTIONS
           externalSelectJournalEntryId = entryId
           currentDestination = AppDestination.JOURNAL
         },
         onNewAimClick = openNewAimEditor,
         onEditAim = openEditAimEditor,
+        onOpenAimDetail = { aim -> activeAimDetailId = aim.id },
         onOpenMilestone = { aim, milestone -> activeMilestoneTarget = aim.id to milestone.id },
+        onOpenTaskJournal = openTaskJournal,
+        onOpenCompletedDay = { dayKey -> weeklyCompletedDayKey = dayKey },
         onOpenActiveSheet = { activeOverdueSheetTab = ActiveOverdueSheetTab.ACTIVE },
         onOpenOverdueSheet = { activeOverdueSheetTab = ActiveOverdueSheetTab.OVERDUE },
         onMoveTaskToActive = moveOverdueTaskToActive,
@@ -1652,8 +1824,9 @@ private fun AuthenticatedCadenceShell(
         editorInitialAimId = null
         editorInitialMilestoneId = null
         editorInitialTaskType = TaskType.STANDARD
+        editorInitialAimOnly = false
       },
-      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, randomDailyEnabled, randomDailyCount, randomStartHour, randomEndHour, subtasks, aimId, milestoneId, taskType, priorityBySubtasks, dailyLogs, scheduleInSeparateBlock ->
+      onSave = { title, notes, priority, category, dueAtMillis, reminderEnabled, dailyEnabled, dailyHour, dailyMinute, randomDailyEnabled, randomDailyCount, randomStartHour, randomEndHour, subtasks, aimId, milestoneId, taskType, priorityBySubtasks, dailyLogs, scheduleInSeparateBlock, manualActive ->
         val wasNew = editingTask == null
         plannerViewModel.saveTask(
           editingTask = editingTask,
@@ -1676,6 +1849,8 @@ private fun AuthenticatedCadenceShell(
           taskType = taskType,
           priorityBySubtasks = priorityBySubtasks,
           dailyLogs = dailyLogs,
+          aimOnly = if (editingTask == null) editorInitialAimOnly else editingTask!!.aimOnly,
+          manualActive = manualActive,
           onTaskCreated = if (wasNew && scheduleInSeparateBlock) {
             { created -> openBlockEditorFromTask(created) }
           } else {
@@ -1687,6 +1862,7 @@ private fun AuthenticatedCadenceShell(
         editorInitialAimId = null
         editorInitialMilestoneId = null
         editorInitialTaskType = TaskType.STANDARD
+        editorInitialAimOnly = false
       },
       onAddToTimeBlock = { task ->
         showEditorSheet = false
@@ -1694,6 +1870,7 @@ private fun AuthenticatedCadenceShell(
         editorInitialAimId = null
         editorInitialMilestoneId = null
         editorInitialTaskType = TaskType.STANDARD
+        editorInitialAimOnly = false
         openBlockEditorFromTask(task)
       },
       onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
@@ -1926,6 +2103,27 @@ private fun AuthenticatedCadenceShell(
       },
       onDeleteTask = plannerViewModel::deleteTask,
       onMoveToActive = moveOverdueTaskToActive,
+      onOpenTaskJournal = { task, sub ->
+        activeOverdueSheetTab = null
+        openTaskJournal(task, sub)
+      },
+    )
+  }
+
+  weeklyCompletedDayKey?.let { dayKey ->
+    val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
+    WeeklyCompletedSheet(
+      dayKey = dayKey,
+      tasks = allTasks,
+      onDismiss = { weeklyCompletedDayKey = null },
+      onEditTask = { task ->
+        weeklyCompletedDayKey = null
+        openEditTaskEditor(task)
+      },
+      onOpenTaskJournal = { task, sub ->
+        weeklyCompletedDayKey = null
+        openTaskJournal(task, sub)
+      },
     )
   }
 }
@@ -1981,7 +2179,10 @@ private fun DestinationContent(
   onOpenJournalEntry: (String) -> Unit,
   onNewAimClick: () -> Unit,
   onEditAim: (AimItem) -> Unit,
+  onOpenAimDetail: (AimItem) -> Unit,
   onOpenMilestone: (AimItem, com.example.data.model.AimMilestoneItem) -> Unit,
+  onOpenTaskJournal: (TaskItem, SubtaskItem?) -> Unit,
+  onOpenCompletedDay: (String) -> Unit,
   onOpenActiveSheet: () -> Unit,
   onOpenOverdueSheet: () -> Unit,
   onMoveTaskToActive: (TaskItem, Long) -> Unit,
@@ -2015,6 +2216,7 @@ private fun DestinationContent(
         val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
         val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
         val themeMode by preferencesViewModel.themeMode.collectAsStateWithLifecycle()
+        val allJournalEntries by journalViewModel.allEntriesList.collectAsStateWithLifecycle()
         DashboardScreen(
           userDisplayName = if (isGuest) "Guest" else user?.displayName,
           tasksState = tasksState,
@@ -2069,6 +2271,9 @@ private fun DestinationContent(
           onNavigateToTimeBlocks = { onNavigateToDestination(AppDestination.TIME_BLOCKS) },
           onOpenActiveSheet = onOpenActiveSheet,
           onOpenOverdueSheet = onOpenOverdueSheet,
+          journalEntries = allJournalEntries,
+          onOpenTaskJournal = onOpenTaskJournal,
+          onOpenCompletedDay = onOpenCompletedDay,
           onNewTaskClick = { onNewTaskAt(null) },
         )
       }
@@ -2126,6 +2331,7 @@ private fun DestinationContent(
           onDeleteMilestone = aimViewModel::deleteMilestone,
           onMoveMilestone = aimViewModel::reorderMilestones,
           onOpenMilestone = onOpenMilestone,
+          onOpenAimDetail = onOpenAimDetail,
           onDeleteAim = aimViewModel::deleteAim,
           onNewAimClick = onNewAimClick,
           onViewLinkedTasks = { aim ->
@@ -2153,6 +2359,7 @@ private fun DestinationContent(
         val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
         val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
         val scopeCounts by plannerViewModel.scopeCounts.collectAsStateWithLifecycle()
+        val allJournalEntries by journalViewModel.allEntriesList.collectAsStateWithLifecycle()
         TasksScreen(
           tasksState = tasksState,
           filteredTasks = filteredTasks,
@@ -2195,6 +2402,8 @@ private fun DestinationContent(
           onRequestNotificationPermission = onRequestNotificationPermission,
           onAddToTimeBlock = onAddToTimeBlock,
           onMoveToActive = onMoveTaskToActive,
+          journalEntries = allJournalEntries,
+          onOpenTaskJournal = onOpenTaskJournal,
           onDeleteTask = plannerViewModel::deleteTask,
           onNewTaskClick = { onNewTaskAt(null) },
         )
@@ -2360,6 +2569,7 @@ private fun DestinationContent(
           onNewDailyTask = onNewDailyTask,
           aims = availableAims,
           onOpenMilestone = onOpenMilestone,
+          onOpenTaskJournal = onOpenTaskJournal,
           onLedgerToggleTypeFilter = ledgerViewModel::toggleTypeFilter,
           onLedgerToggleStatusFilter = ledgerViewModel::toggleStatusFilter,
           onLedgerToggleKindFilter = ledgerViewModel::toggleKindFilter,

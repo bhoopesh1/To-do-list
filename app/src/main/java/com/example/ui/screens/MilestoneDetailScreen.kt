@@ -88,10 +88,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material3.AlertDialog
 import com.example.data.model.AimItem
 import com.example.data.model.AimMilestoneItem
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.JournalMood
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
@@ -104,7 +109,7 @@ import kotlin.math.roundToInt
 
 private val DATE_KEY_REGEX = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun MilestoneDetailScreen(
   aim: AimItem,
@@ -131,9 +136,15 @@ fun MilestoneDetailScreen(
   onEditJournalEntry: (JournalEntryItem) -> Unit,
   onDeleteJournalEntry: (JournalEntryItem) -> Unit,
   onOpenJournalEntry: (String) -> Unit,
+  onOpenTaskJournal: ((TaskItem, SubtaskItem?) -> Unit)? = null,
+  onDeleteTask: ((TaskItem) -> Unit)? = null,
+  onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
+  onDeleteSubtask: ((TaskItem, String) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
+  var pendingDeleteTask by remember { mutableStateOf<TaskItem?>(null) }
+  var pendingDeleteSubtask by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
 
   val todayKey = remember { TimeBlockFormatters.dayKeyForMillis() }
   val linkedTasks = remember(allTasks, milestone.id) {
@@ -595,72 +606,194 @@ fun MilestoneDetailScreen(
             modifier = Modifier
               .fillMaxWidth()
               .clip(MaterialTheme.shapes.medium)
-              .clickable { onEditTask(task) }
+              .combinedClickable(
+                onClick = { onEditTask(task) },
+                onDoubleClick = onOpenTaskJournal?.let { open ->
+                  { open(task, null) }
+                },
+              )
               .testTag("milestone_task_row_${task.id}"),
           ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            ) {
-              Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                  .minimumInteractiveComponentSize()
-                  .size(22.dp)
-                  .clip(CircleShape)
-                  .background(if (task.completed) MaterialTheme.colorScheme.primary else Color.Transparent)
-                  .border(
-                    1.6.dp,
-                    if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                    CircleShape,
-                  )
-                  .clickable(role = Role.Checkbox) { onToggleTaskComplete(task) },
+            Column(modifier = Modifier.fillMaxWidth()) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
               ) {
-                if (task.completed) {
-                  Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Task completed",
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(13.dp),
-                  )
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (task.completed) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .border(
+                      1.6.dp,
+                      if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                      CircleShape,
+                    )
+                    .clickable(role = Role.Checkbox) { onToggleTaskComplete(task) },
+                ) {
+                  if (task.completed) {
+                    Icon(
+                      imageVector = Icons.Rounded.Check,
+                      contentDescription = "Task completed",
+                      tint = MaterialTheme.colorScheme.onPrimary,
+                      modifier = Modifier.size(13.dp),
+                    )
+                  }
                 }
-              }
-              Spacer(modifier = Modifier.width(6.dp))
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = task.title,
-                  style = MaterialTheme.typography.bodyMedium.copy(
-                    textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
-                  ),
-                  color = if (task.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                val subDone = task.subtasks.count { it.completed }
-                val subTotal = task.subtasks.size
-                if (subTotal > 0 || task.category.isNotBlank()) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
                   Text(
-                    text = listOfNotNull(
-                      task.category.takeIf { it.isNotBlank() },
-                      if (subTotal > 0) "$subDone/$subTotal subtasks" else null,
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = task.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                      textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
+                    ),
+                    color = if (task.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  val subDone = task.subtasks.count { it.completed }
+                  val subTotal = task.subtasks.size
+                  if (subTotal > 0 || task.category.isNotBlank()) {
+                    Text(
+                      text = listOfNotNull(
+                        task.category.takeIf { it.isNotBlank() },
+                        if (subTotal > 0) "$subDone/$subTotal subtasks" else null,
+                      ).joinToString(" · "),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+                if (onOpenTaskJournal != null) {
+                  IconButton(
+                    onClick = { onOpenTaskJournal(task, null) },
+                    modifier = Modifier
+                      .minimumInteractiveComponentSize()
+                      .testTag("milestone_task_journal_${task.id}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.MenuBook,
+                      contentDescription = "Open journal for ${task.title}",
+                      tint = MaterialTheme.colorScheme.secondary,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+                IconButton(
+                  onClick = { onLinkTaskToMilestone(task, task.aimId, null) },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("milestone_unlink_task_${task.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.LinkOff,
+                    contentDescription = "Unlink task from milestone",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                   )
                 }
+                if (onDeleteTask != null) {
+                  IconButton(
+                    onClick = { pendingDeleteTask = task },
+                    modifier = Modifier
+                      .minimumInteractiveComponentSize()
+                      .testTag("milestone_delete_task_${task.id}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.DeleteOutline,
+                      contentDescription = "Delete task ${task.title}",
+                      tint = MaterialTheme.colorScheme.error,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
               }
-              IconButton(
-                onClick = { onLinkTaskToMilestone(task, task.aimId, null) },
-                modifier = Modifier
-                  .minimumInteractiveComponentSize()
-                  .testTag("milestone_unlink_task_${task.id}"),
-              ) {
-                Icon(
-                  imageVector = Icons.Outlined.LinkOff,
-                  contentDescription = "Unlink task from milestone",
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(18.dp),
+
+              if (task.subtasks.isNotEmpty()) {
+                HorizontalDivider(
+                  color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                  modifier = Modifier.padding(horizontal = 12.dp),
                 )
+                task.subtasks.forEach { sub ->
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .combinedClickable(
+                        onClick = { onToggleSubtask?.invoke(task, sub.id) },
+                        onDoubleClick = onOpenTaskJournal?.let { open ->
+                          { open(task, sub) }
+                        },
+                      )
+                      .padding(start = 36.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)
+                      .testTag("milestone_subtask_row_${sub.id}"),
+                  ) {
+                    Box(
+                      contentAlignment = Alignment.Center,
+                      modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(if (sub.completed) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .border(
+                          1.4.dp,
+                          if (sub.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                          CircleShape,
+                        ),
+                    ) {
+                      if (sub.completed) {
+                        Icon(
+                          imageVector = Icons.Rounded.Check,
+                          contentDescription = "Subtask completed",
+                          tint = MaterialTheme.colorScheme.onPrimary,
+                          modifier = Modifier.size(10.dp),
+                        )
+                      }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                      text = sub.title,
+                      style = MaterialTheme.typography.bodySmall.copy(
+                        textDecoration = if (sub.completed) TextDecoration.LineThrough else TextDecoration.None,
+                      ),
+                      color = if (sub.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+                    if (onOpenTaskJournal != null) {
+                      IconButton(
+                        onClick = { onOpenTaskJournal(task, sub) },
+                        modifier = Modifier
+                          .minimumInteractiveComponentSize()
+                          .testTag("milestone_subtask_journal_${sub.id}"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Outlined.MenuBook,
+                          contentDescription = "Open journal for ${sub.title}",
+                          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                          modifier = Modifier.size(15.dp),
+                        )
+                      }
+                    }
+                    if (onDeleteSubtask != null) {
+                      IconButton(
+                        onClick = { pendingDeleteSubtask = task to sub },
+                        modifier = Modifier
+                          .minimumInteractiveComponentSize()
+                          .testTag("milestone_delete_subtask_${sub.id}"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Outlined.DeleteOutline,
+                          contentDescription = "Delete subtask ${sub.title}",
+                          tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                          modifier = Modifier.size(15.dp),
+                        )
+                      }
+                    }
+                  }
+                }
               }
             }
           }
@@ -957,6 +1090,48 @@ fun MilestoneDetailScreen(
         TextButton(onClick = { showLinkTaskDialog = false }) {
           Text("Close")
         }
+      },
+    )
+  }
+
+  pendingDeleteTask?.let { target ->
+    AlertDialog(
+      onDismissRequest = { pendingDeleteTask = null },
+      title = { Text("Delete task?") },
+      text = { Text("Permanently remove \"${target.title}\" and its subtasks from this milestone?") },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            onDeleteTask?.invoke(target)
+            pendingDeleteTask = null
+          },
+        ) {
+          Text("Delete", color = MaterialTheme.colorScheme.error)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingDeleteTask = null }) { Text("Cancel") }
+      },
+    )
+  }
+
+  pendingDeleteSubtask?.let { (parent, sub) ->
+    AlertDialog(
+      onDismissRequest = { pendingDeleteSubtask = null },
+      title = { Text("Delete subtask?") },
+      text = { Text("Remove \"${sub.title}\" from \"${parent.title}\"?") },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            onDeleteSubtask?.invoke(parent, sub.id)
+            pendingDeleteSubtask = null
+          },
+        ) {
+          Text("Delete", color = MaterialTheme.colorScheme.error)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingDeleteSubtask = null }) { Text("Cancel") }
       },
     )
   }

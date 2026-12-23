@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockFormatters
 import com.example.viewmodel.TaskMetricsCalculator
@@ -67,7 +71,7 @@ enum class ActiveOverdueSheetTab(val label: String) {
   OVERDUE("Overdue"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ActiveOverdueSheet(
   initialTab: ActiveOverdueSheetTab,
@@ -78,6 +82,7 @@ fun ActiveOverdueSheet(
   onEditTask: (TaskItem) -> Unit,
   onDeleteTask: (TaskItem) -> Unit,
   onMoveToActive: (TaskItem, Long) -> Unit,
+  onOpenTaskJournal: ((TaskItem, SubtaskItem?) -> Unit)? = null,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -181,7 +186,14 @@ fun ActiveOverdueSheet(
               ) {
                 Row(
                   verticalAlignment = Alignment.CenterVertically,
-                  modifier = Modifier.fillMaxWidth(),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                      onClick = { onEditTask(task) },
+                      onDoubleClick = onOpenTaskJournal?.let { open ->
+                        { open(task, null) }
+                      },
+                    ),
                 ) {
                   val isCompletedToday = TaskMetricsCalculator.isTaskCompletedForDay(task, todayKey)
                   val canCompleteToday = !task.hasSubtasks || !TaskMetricsCalculator.hasIncompleteSubtasksForDay(task, todayKey)
@@ -215,6 +227,16 @@ fun ActiveOverdueSheet(
                       )
                     }
                   }
+                  if (onOpenTaskJournal != null) {
+                    IconButton(onClick = { onOpenTaskJournal(task, null) }) {
+                      Icon(
+                        Icons.Outlined.MenuBook,
+                        contentDescription = "Open progress journal for ${task.title}",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    }
+                  }
                   IconButton(onClick = { onEditTask(task) }) {
                     Icon(Icons.Outlined.Edit, contentDescription = "Edit task", modifier = Modifier.size(18.dp))
                   }
@@ -236,6 +258,12 @@ fun ActiveOverdueSheet(
                       verticalAlignment = Alignment.CenterVertically,
                       modifier = Modifier
                         .fillMaxWidth()
+                        .combinedClickable(
+                          onClick = { onToggleSubtask(task, sub.id) },
+                          onDoubleClick = onOpenTaskJournal?.let { open ->
+                            { open(task, sub) }
+                          },
+                        )
                         .padding(start = 12.dp),
                     ) {
                       Checkbox(
@@ -249,7 +277,18 @@ fun ActiveOverdueSheet(
                         color = if (subDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                       )
+                      if (onOpenTaskJournal != null) {
+                        IconButton(onClick = { onOpenTaskJournal(task, sub) }) {
+                          Icon(
+                            Icons.Outlined.MenuBook,
+                            contentDescription = "Open journal for ${sub.title}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                          )
+                        }
+                      }
                     }
                   }
                 }

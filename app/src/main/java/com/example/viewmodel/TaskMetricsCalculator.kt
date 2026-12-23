@@ -245,6 +245,9 @@ object TaskMetricsCalculator {
     return streak
   }
 
+  fun isAimInternalTask(task: TaskItem): Boolean =
+    task.aimOnly || !task.milestoneId.isNullOrBlank()
+
   fun isOverdue(task: TaskItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
     if (isGeneralTask(task)) return false
     if (task.completed) return false
@@ -258,7 +261,7 @@ object TaskMetricsCalculator {
     if (task.completed) return false
     if (isOverdue(task, nowMillis)) return false
     if (task.dailyReminderEnabled || task.dailyReminderRandomEnabled) return true
-    val due = task.dueAtMillis ?: return true
+    val due = task.dueAtMillis ?: return task.manualActive
     return due <= endOfDayMillis(nowMillis)
   }
 
@@ -520,6 +523,7 @@ object TaskMetricsCalculator {
         dayLabel = dayFormat.format(Date(dayStart)).take(3),
         completedCount = countsByDay[key] ?: 0,
         isToday = key == todayKey,
+        dayKey = key,
       )
     }
 

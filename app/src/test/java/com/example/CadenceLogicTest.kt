@@ -1981,5 +1981,207 @@ class CadenceLogicTest {
     assertEquals("2026-12-10", mergedM1.targetDateKey)
     assertEquals(m1.completedAtMillis, mergedM1.completedAtMillis)
   }
+
+  @Test
+  fun taskProgressJournals_aimWorkspaceAndManualActive_matchDesktopParity() {
+    val cal = Calendar.getInstance().apply {
+      set(2026, Calendar.DECEMBER, 22, 12, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val now = cal.timeInMillis
+    val todayKey = "2026-12-22"
+
+    // 1. isAimInternalTask & isTaskToday with manualActive
+    val plainUndated = TaskItem(id = "t-plain", title = "Backlog idea", dueAtMillis = null, manualActive = false)
+    val activeUndated = TaskItem(id = "t-active", title = "Focus today", dueAtMillis = null, manualActive = true)
+    val aimOnlyTask = TaskItem(id = "t-aim-only", title = "Internal aim step", aimId = "a1", aimOnly = true, manualActive = true)
+    val milestoneTask = TaskItem(id = "t-ms", title = "Milestone step", aimId = "a1", milestoneId = "m1", dueAtMillis = now)
+    val promotedAimTask = TaskItem(id = "t-promoted", title = "Promoted step", aimId = "a1", aimOnly = false, milestoneId = null, manualActive = true)
+
+    assertTrue(!TaskMetricsCalculator.isAimInternalTask(plainUndated))
+    assertTrue(TaskMetricsCalculator.isAimInternalTask(aimOnlyTask))
+    assertTrue(TaskMetricsCalculator.isAimInternalTask(milestoneTask))
+    assertTrue(!TaskMetricsCalculator.isAimInternalTask(promotedAimTask))
+
+    assertTrue(!TaskMetricsCalculator.isTaskToday(plainUndated, now))
+    assertTrue(TaskMetricsCalculator.isTaskToday(activeUndated, now))
+
+    // 2. Task progress journal metrics, counts, timeline, and calendar
+    val taskWithSub = TaskItem(
+      id = "t-prog",
+      title = "Write spec",
+      aimId = "a1",
+      dueAtMillis = now + 2 * 86_400_000L,
+      createdAt = com.google.firebase.Timestamp(java.util.Date(now - 3 * 86_400_000L)),
+      completed = false,
+      subtasks = listOf(
+        com.example.data.model.SubtaskItem(id = "s1", title = "Outline", completed = true, completedAtMillis = now - 3_600_000L),
+        com.example.data.model.SubtaskItem(id = "s2", title = "Draft", completed = false),
+      ),
+    )
+    val taskJournals = listOf(
+      com.example.data.model.JournalEntryItem(
+        id = "jt1",
+        dayKey = todayKey,
+        title = "Halfway drafted",
+        content = "Good flow",
+        aimId = "a1",
+        taskId = "t-prog",
+        subtaskId = null,
+        progressPercent = 60,
+      ),
+      com.example.data.model.JournalEntryItem(
+        id = "js1",
+        dayKey = "2026-12-21",
+        title = "Outline locked",
+        content = "Ready to draft",
+        aimId = "a1",
+        taskId = "t-prog",
+        subtaskId = "s1",
+        progressPercent = 100,
+      ),
+      com.example.data.model.JournalEntryItem(
+        id = "jd1",
+        dayKey = todayKey,
+        title = "Evening reflection",
+        content = "Quiet day",
+      ),
+    )
+    val blocks = listOf(
+      com.example.data.model.TimeBlockItem(
+        id = "b-prog",
+        title = "Spec writing",
+        dayKey = todayKey,
+        startMinuteOfDay = 600,
+        durationMinutes = 90,
+        aimId = "a1",
+        linkedTaskId = "t-prog",
+        completed = true,
+      ),
+    )
+
+    assertEquals(1, com.example.viewmodel.TaskProgressJournalCalculator.getTaskJournalLogCount(taskJournals, "t-prog", null))
+    assertEquals(1, com.example.viewmodel.TaskProgressJournalCalculator.getTaskJournalLogCount(taskJournals, "t-prog", "s1"))
+    assertEquals(0, com.example.viewmodel.TaskProgressJournalCalculator.getTaskJournalLogCount(taskJournals, "t-prog", "s2"))
+
+    val progress = com.example.viewmodel.TaskProgressJournalCalculator.computeTaskJournalProgress(
+      task = taskWithSub,
+      subtask = null,
+      blocks = blocks,
+      journalEntries = taskJournals,
+      nowMillis = now,
+      targetDayKey = todayKey,
+    )
+    assertEquals(90, progress.completedMinutes)
+    assertEquals(1, progress.logCount)
+    assertEquals(1, progress.childLogCount)
+    assertEquals(60, progress.latestProgressPercent)
+    assertEquals(1, progress.doneSteps)
+    assertEquals(2, progress.totalSteps)
+
+    val taskTimeline = com.example.viewmodel.TaskProgressJournalCalculator.buildTaskJournalTimeline(
+      task = taskWithSub,
+      subtask = null,
+      journalEntries = taskJournals,
+    )
+    assertTrue(taskTimeline.size >= 2)
+
+    val taskCal = com.example.viewmodel.TaskProgressJournalCalculator.buildTaskCalendarMonthData(
+      task = taskWithSub,
+      subtask = null,
+      blocks = blocks,
+      journalEntries = taskJournals,
+      monthAnchorKey = todayKey,
+      selectedDayKey = todayKey,
+      nowMillis = now,
+    )
+    assertTrue(taskCal.cells.isNotEmpty())
+    assertTrue(taskCal.monthLoggedDaysCount >= 1)
+
+    // 3. AimAndCalendarCalculators: Aim timeline, journal allotment, completed items for day
+    val aim = com.example.data.model.AimItem(
+      id = "a1",
+      title = "Launch V2",
+      status = com.example.data.model.AimStatus.COMPLETED.name,
+      completedAtMillis = now,
+      milestones = listOf(
+        com.example.data.model.AimMilestoneItem(
+          id = "m1",
+          title = "Spec",
+          completed = true,
+          completedAtMillis = now - 86_400_000L,
+        ),
+      ),
+    )
+    val aimTimeline = com.example.viewmodel.AimAndCalendarCalculators.buildAimTimeline(
+      aim = aim,
+      tasks = listOf(taskWithSub, milestoneTask),
+      journalEntries = taskJournals,
+    )
+    assertTrue(aimTimeline.any { it.kind == com.example.viewmodel.AimTimelineEventKind.AIM_ACHIEVED })
+    assertTrue(aimTimeline.any { it.kind == com.example.viewmodel.AimTimelineEventKind.MILESTONE_DONE })
+
+    val allotment = com.example.viewmodel.AimAndCalendarCalculators.buildJournalAllotmentMonthData(
+      entries = taskJournals,
+      tasks = listOf(taskWithSub),
+      blocks = blocks,
+      monthAnchorKey = todayKey,
+      selectedDayKey = todayKey,
+      nowMillis = now,
+    )
+    assertEquals(1, allotment.monthReflectionsCount)
+    assertEquals(2, allotment.monthTaskLogsCount)
+    assertEquals(90, allotment.monthBlockMinutes)
+
+    val completedTaskToday = TaskItem(
+      id = "t-done-today",
+      title = "Ship build",
+      completed = true,
+      completedAtMillis = now,
+    )
+    val completedDay = com.example.viewmodel.AimAndCalendarCalculators.buildCompletedItemsForDay(
+      tasks = listOf(completedTaskToday, taskWithSub),
+      dayKey = todayKey,
+    )
+    assertEquals(1, completedDay.completedTasks.size)
+    assertEquals("t-done-today", completedDay.completedTasks.single().id)
+    assertEquals(1, completedDay.completedSubtasks.size)
+    assertEquals("s1", completedDay.completedSubtasks.single().subtask.id)
+
+    // 4. SyncMergeEngine preserves local journal taskId/subtaskId and progressPercent when IDs match
+    val tOld = com.google.firebase.Timestamp(java.util.Date(1_000_000L))
+    val tNew = com.google.firebase.Timestamp(java.util.Date(2_000_000L))
+    val localJ = com.example.data.model.JournalEntryItem(
+      id = "j-task-sync",
+      dayKey = todayKey,
+      title = "Old",
+      taskId = "t-prog",
+      subtaskId = "s1",
+      progressPercent = 75,
+      updatedAt = tOld,
+    )
+    val remoteJ = com.example.data.model.JournalEntryItem(
+      id = "j-task-sync",
+      dayKey = todayKey,
+      title = "New",
+      taskId = null,
+      subtaskId = null,
+      progressPercent = null,
+      updatedAt = tNew,
+    )
+    val plan = com.example.sync.SyncMergeEngine.computeMergePlan(
+      localTasks = emptyList(),
+      localBlocks = emptyList(),
+      localJournalEntries = listOf(localJ),
+      localAims = emptyList(),
+      localTombstones = com.example.sync.TombstoneSnapshot(),
+      remotePayload = com.example.sync.SyncPayloadDto(journalEntries = listOf(remoteJ)),
+    )
+    val merged = plan.journalEntries.upsertsFromRemote.single().item
+    assertEquals("t-prog", merged.taskId)
+    assertEquals("s1", merged.subtaskId)
+    assertEquals(75, merged.progressPercent)
+  }
 }
+
 

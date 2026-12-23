@@ -38,6 +38,8 @@ interface TaskDataSource {
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     milestoneId: String? = null,
+    aimOnly: Boolean = false,
+    manualActive: Boolean = false,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry> = emptyList(),
@@ -63,6 +65,8 @@ interface TaskDataSource {
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     milestoneId: String? = null,
+    aimOnly: Boolean = false,
+    manualActive: Boolean = false,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>? = null,
@@ -111,6 +115,8 @@ class FirestoreTaskDataSource(
     subtasks: List<SubtaskItem>,
     aimId: String?,
     milestoneId: String?,
+    aimOnly: Boolean,
+    manualActive: Boolean,
     taskType: com.example.data.model.TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>,
@@ -132,6 +138,8 @@ class FirestoreTaskDataSource(
     subtasks = subtasks,
     aimId = aimId,
     milestoneId = milestoneId,
+    aimOnly = aimOnly,
+    manualActive = manualActive,
     taskType = taskType,
     priorityBySubtasks = priorityBySubtasks,
     dailyLogs = dailyLogs,
@@ -157,6 +165,8 @@ class FirestoreTaskDataSource(
     subtasks: List<SubtaskItem>,
     aimId: String?,
     milestoneId: String?,
+    aimOnly: Boolean,
+    manualActive: Boolean,
     taskType: com.example.data.model.TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>?,
@@ -181,6 +191,8 @@ class FirestoreTaskDataSource(
     subtasks = subtasks,
     aimId = aimId,
     milestoneId = milestoneId,
+    aimOnly = aimOnly,
+    manualActive = manualActive,
     taskType = taskType,
     priorityBySubtasks = priorityBySubtasks,
     dailyLogs = dailyLogs,
@@ -425,6 +437,8 @@ private class SharedGuestTaskStore(private val storageFile: File) {
               milestoneId = if (obj.has("milestoneId") && !obj.isNull("milestoneId")) {
                 obj.optString("milestoneId").trim().takeIf { it.isNotEmpty() }?.take(64)
               } else null,
+              aimOnly = obj.optBoolean("aimOnly", false),
+              manualActive = obj.optBoolean("manualActive", false),
               dueAtMillis = if (obj.has("dueAtMillis") && !obj.isNull("dueAtMillis")) {
                 obj.optLong("dueAtMillis")
               } else null,
@@ -467,6 +481,8 @@ private class SharedGuestTaskStore(private val storageFile: File) {
         put("category", task.category)
         if (!task.aimId.isNullOrBlank()) put("aimId", task.aimId)
         if (!task.milestoneId.isNullOrBlank()) put("milestoneId", task.milestoneId)
+        if (task.aimOnly) put("aimOnly", true)
+        if (task.manualActive) put("manualActive", true)
         if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
         put("reminderEnabled", task.reminderEnabled)
         put("dailyReminderEnabled", task.dailyReminderEnabled)
@@ -672,6 +688,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     subtasks: List<SubtaskItem>,
     aimId: String?,
     milestoneId: String?,
+    aimOnly: Boolean,
+    manualActive: Boolean,
     taskType: com.example.data.model.TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>,
@@ -713,6 +731,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
       category = cleanCategory,
       aimId = cleanAimId,
       milestoneId = cleanMilestoneId,
+      aimOnly = aimOnly,
+      manualActive = taskType == com.example.data.model.TaskType.STANDARD && dueAtMillis == null && manualActive,
       dueAtMillis = dueAtMillis,
       reminderEnabled = reminderEnabled && dueAtMillis != null,
       dailyReminderEnabled = dailyReminderEnabled,
@@ -756,6 +776,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     subtasks: List<SubtaskItem>,
     aimId: String?,
     milestoneId: String?,
+    aimOnly: Boolean,
+    manualActive: Boolean,
     taskType: com.example.data.model.TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>?,
@@ -798,6 +820,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
             category = cleanCategory,
             aimId = cleanAimId,
             milestoneId = cleanMilestoneId,
+            aimOnly = aimOnly,
+            manualActive = taskType == com.example.data.model.TaskType.STANDARD && dueAtMillis == null && manualActive,
             dueAtMillis = dueAtMillis,
             reminderEnabled = reminderEnabled && dueAtMillis != null && !completed,
             dailyReminderEnabled = dailyReminderEnabled,
@@ -915,6 +939,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
         milestoneId = if (!task.aimId.isNullOrBlank()) {
           task.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
         } else null,
+        aimOnly = task.aimOnly,
+        manualActive = task.manualActive,
         dueAtMillis = safeDue,
         reminderEnabled = task.reminderEnabled && safeDue != null && !task.completed,
         dailyReminderEnabled = task.dailyReminderEnabled,

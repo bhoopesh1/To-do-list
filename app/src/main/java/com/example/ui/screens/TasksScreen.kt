@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -90,6 +91,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AimItem
+import com.example.data.model.JournalEntryItem
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
@@ -104,6 +106,7 @@ import com.example.ui.components.SubtaskReminderPickerDialog
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.TaskSubtaskProgressRow
 import com.example.viewmodel.TaskMetricsCalculator
+import com.example.viewmodel.TaskProgressJournalCalculator
 
 @Composable
 fun TasksScreen(
@@ -146,6 +149,8 @@ fun TasksScreen(
   onRequestNotificationPermission: (() -> Unit)? = null,
   onAddToTimeBlock: ((TaskItem) -> Unit)? = null,
   onMoveToActive: ((TaskItem, Long) -> Unit)? = null,
+  journalEntries: List<JournalEntryItem> = emptyList(),
+  onOpenTaskJournal: ((TaskItem, SubtaskItem?) -> Unit)? = null,
   onDeleteTask: (TaskItem) -> Unit,
   onNewTaskClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -286,7 +291,6 @@ fun TasksScreen(
               .horizontalScroll(rememberScrollState()),
           ) {
             TaskFilterScope.entries
-              .filterNot { it == TaskFilterScope.GENERAL }
               .forEach { scope ->
               val selected = filterScope == scope
               val count = scopeCounts[scope] ?: 0
@@ -488,6 +492,14 @@ fun TasksScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.animateItem(),
                   ) {
+                    val taskLogCount = remember(journalEntries, task.id) {
+                      TaskProgressJournalCalculator.getTaskJournalLogCount(journalEntries, task.id)
+                    }
+                    val subtaskLogCounts = remember(journalEntries, task.id, task.subtasks) {
+                      task.subtasks.associate { sub ->
+                        sub.id to TaskProgressJournalCalculator.getTaskJournalLogCount(journalEntries, task.id, sub.id)
+                      }
+                    }
                     EditorialTaskCard(
                       task = task,
                       dayKey = todayKey,
@@ -509,6 +521,9 @@ fun TasksScreen(
                       onEditSubtaskDetail = onEditSubtaskDetail?.let { cb -> { sub -> cb(task, sub) } },
                       onScheduleSubtaskAsBlock = onScheduleSubtaskAsBlock?.let { cb -> { sub -> cb(task, sub) } },
                       onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(task) } },
+                      onOpenTaskJournal = onOpenTaskJournal?.let { cb -> { sub -> cb(task, sub) } },
+                      journalLogCount = taskLogCount,
+                      subtaskLogCounts = subtaskLogCounts,
                       onSingleTap = if (isExpandedListDetail) { { onSelectTask(task) } } else null,
                       onClick = { onEditTask(task) },
                       onDelete = { onDeleteTask(task) },
@@ -589,6 +604,7 @@ fun TasksScreen(
               },
               onEditSubtaskDetail = onEditSubtaskDetail?.let { cb -> { sub -> cb(selectedTask, sub) } },
               onAddToTimeBlock = onAddToTimeBlock?.let { cb -> { cb(selectedTask) } },
+              onOpenTaskJournal = onOpenTaskJournal?.let { cb -> { sub -> cb(selectedTask, sub) } },
               onMoveToActive = onMoveToActive?.let { { rescheduleTarget = selectedTask } },
               onEdit = { onEditTask(selectedTask) },
               onDelete = { onDeleteTask(selectedTask) },
@@ -639,6 +655,7 @@ private fun TaskDetailPane(
   onEditSubtaskReminder: ((SubtaskItem) -> Unit)? = null,
   onEditSubtaskDetail: ((SubtaskItem) -> Unit)? = null,
   onAddToTimeBlock: (() -> Unit)? = null,
+  onOpenTaskJournal: ((SubtaskItem?) -> Unit)? = null,
   onMoveToActive: (() -> Unit)? = null,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
@@ -682,11 +699,27 @@ private fun TaskDetailPane(
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
-      IconButton(
-        onClick = onClose,
-        modifier = Modifier.minimumInteractiveComponentSize(),
-      ) {
-        Icon(Icons.Outlined.Close, contentDescription = "Close detail pane")
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        if (onOpenTaskJournal != null) {
+          IconButton(
+            onClick = { onOpenTaskJournal(null) },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("detail_open_task_journal_button"),
+          ) {
+            Icon(
+              Icons.Outlined.MenuBook,
+              contentDescription = "Open progress journal",
+              tint = MaterialTheme.colorScheme.secondary,
+            )
+          }
+        }
+        IconButton(
+          onClick = onClose,
+          modifier = Modifier.minimumInteractiveComponentSize(),
+        ) {
+          Icon(Icons.Outlined.Close, contentDescription = "Close detail pane")
+        }
       }
     }
 
@@ -1062,6 +1095,21 @@ private fun TaskDetailPane(
                     } else {
                       MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+              if (onOpenTaskJournal != null) {
+                IconButton(
+                  onClick = { onOpenTaskJournal(sub) },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("detail_subtask_journal_${sub.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.MenuBook,
+                    contentDescription = "Open journal for ${sub.title}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                   )
                 }

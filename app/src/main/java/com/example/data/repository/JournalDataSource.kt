@@ -32,6 +32,8 @@ interface JournalDataSource {
     pinned: Boolean,
     aimId: String? = null,
     milestoneId: String? = null,
+    taskId: String? = null,
+    subtaskId: String? = null,
     progressPercent: Int? = null,
   ): Result<String>
 
@@ -49,6 +51,8 @@ interface JournalDataSource {
     pinned: Boolean,
     aimId: String? = null,
     milestoneId: String? = null,
+    taskId: String? = null,
+    subtaskId: String? = null,
     progressPercent: Int? = null,
   ): Result<Unit>
 
@@ -79,6 +83,8 @@ class FirestoreJournalDataSource(
     pinned: Boolean,
     aimId: String?,
     milestoneId: String?,
+    taskId: String?,
+    subtaskId: String?,
     progressPercent: Int?,
   ): Result<String> = repository.createJournalEntry(
     userId = userId,
@@ -94,6 +100,8 @@ class FirestoreJournalDataSource(
     pinned = pinned,
     aimId = aimId,
     milestoneId = milestoneId,
+    taskId = taskId,
+    subtaskId = subtaskId,
     progressPercent = progressPercent,
   )
 
@@ -111,6 +119,8 @@ class FirestoreJournalDataSource(
     pinned: Boolean,
     aimId: String?,
     milestoneId: String?,
+    taskId: String?,
+    subtaskId: String?,
     progressPercent: Int?,
   ): Result<Unit> = repository.updateJournalEntry(
     userId = userId,
@@ -127,6 +137,8 @@ class FirestoreJournalDataSource(
     pinned = pinned,
     aimId = aimId,
     milestoneId = milestoneId,
+    taskId = taskId,
+    subtaskId = subtaskId,
     progressPercent = progressPercent,
   )
 
@@ -228,6 +240,8 @@ private class SharedGuestJournalStore(private val storageFile: File) {
               pinned = obj.optBoolean("pinned", false),
               aimId = obj.optString("aimId", "").trim().takeIf { it.isNotEmpty() }?.take(128),
               milestoneId = obj.optString("milestoneId", "").trim().takeIf { it.isNotEmpty() }?.take(128),
+              taskId = obj.optString("taskId", "").trim().takeIf { it.isNotEmpty() }?.take(128),
+              subtaskId = obj.optString("subtaskId", "").trim().takeIf { it.isNotEmpty() }?.take(64),
               progressPercent = if (obj.has("progressPercent") && !obj.isNull("progressPercent")) {
                 obj.optInt("progressPercent", -1).takeIf { it in 0..100 }
               } else null,
@@ -260,6 +274,8 @@ private class SharedGuestJournalStore(private val storageFile: File) {
         put("pinned", entry.pinned)
         entry.aimId?.takeIf { it.isNotBlank() }?.let { put("aimId", it) }
         entry.milestoneId?.takeIf { it.isNotBlank() }?.let { put("milestoneId", it) }
+        entry.taskId?.takeIf { it.isNotBlank() }?.let { put("taskId", it) }
+        entry.subtaskId?.takeIf { it.isNotBlank() }?.let { put("subtaskId", it) }
         entry.progressPercent?.let { put("progressPercent", it.coerceIn(0, 100)) }
         entry.createdAt?.toDate()?.time?.let { put("createdAtMillis", it) }
         entry.updatedAt?.toDate()?.time?.let { put("updatedAtMillis", it) }
@@ -313,6 +329,8 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
     pinned: Boolean,
     aimId: String?,
     milestoneId: String?,
+    taskId: String?,
+    subtaskId: String?,
     progressPercent: Int?,
   ): Result<String> = runCatching {
     val cleanTitle = title.trim()
@@ -342,6 +360,8 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
       pinned = pinned,
       aimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
       milestoneId = milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+      taskId = taskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+      subtaskId = if (!taskId.isNullOrBlank()) subtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64) else null,
       progressPercent = progressPercent?.coerceIn(0, 100),
       createdAt = now,
       updatedAt = now,
@@ -364,6 +384,8 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
     pinned: Boolean,
     aimId: String?,
     milestoneId: String?,
+    taskId: String?,
+    subtaskId: String?,
     progressPercent: Int?,
   ): Result<Unit> = runCatching {
     val cleanTitle = title.trim()
@@ -393,6 +415,8 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
             pinned = pinned,
             aimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
             milestoneId = milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+            taskId = taskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+            subtaskId = if (!taskId.isNullOrBlank()) subtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64) else null,
             progressPercent = progressPercent?.coerceIn(0, 100),
             updatedAt = now,
           )
@@ -448,6 +472,8 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
         pinned = entry.pinned,
         aimId = entry.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
         milestoneId = entry.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        taskId = entry.taskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        subtaskId = if (!entry.taskId.isNullOrBlank()) entry.subtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64) else null,
         progressPercent = entry.progressPercent?.coerceIn(0, 100),
         createdAt = if (idx >= 0) list[idx].createdAt ?: entry.createdAt ?: nowTs else entry.createdAt ?: nowTs,
         updatedAt = nowTs,

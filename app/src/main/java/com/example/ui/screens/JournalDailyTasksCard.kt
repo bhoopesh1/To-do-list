@@ -14,11 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,6 +51,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyTaskLogEntry
+import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.viewmodel.TaskMetricsCalculator
 
@@ -61,6 +65,7 @@ fun JournalDailyTasksCard(
   onSaveDailyNote: (TaskItem, String, String) -> Unit,
   onEditTask: (TaskItem) -> Unit,
   onNewDailyTask: () -> Unit,
+  onOpenTaskJournal: ((TaskItem, SubtaskItem?) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   var expanded by rememberSaveable { mutableStateOf(true) }
@@ -135,6 +140,7 @@ fun JournalDailyTasksCard(
                 onToggleChildComplete = { subId, chId -> onToggleChildComplete(task, subId, chId, dayKey) },
                 onSaveNote = { note -> onSaveDailyNote(task, dayKey, note) },
                 onEditTask = { onEditTask(task) },
+                onOpenTaskJournal = onOpenTaskJournal?.let { open -> { sub -> open(task, sub) } },
               )
             }
           }
@@ -157,6 +163,7 @@ fun JournalDailyTasksCard(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DailyTaskRowItem(
   task: TaskItem,
@@ -166,6 +173,7 @@ private fun DailyTaskRowItem(
   onToggleChildComplete: (String, String) -> Unit,
   onSaveNote: (String) -> Unit,
   onEditTask: () -> Unit,
+  onOpenTaskJournal: ((SubtaskItem?) -> Unit)? = null,
 ) {
   val doneToday = TaskMetricsCalculator.isTaskCompletedForDay(task, dayKey)
   val streak = remember(task.dailyLogs, dayKey) {
@@ -199,7 +207,12 @@ private fun DailyTaskRowItem(
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .combinedClickable(
+            onClick = {},
+            onDoubleClick = onOpenTaskJournal?.let { open -> { open(null) } },
+          ),
       ) {
         Checkbox(
           checked = doneToday,
@@ -256,6 +269,21 @@ private fun DailyTaskRowItem(
         ) {
           Text(if (existingLog?.note.isNullOrBlank()) "Note" else "Edit note")
         }
+        if (onOpenTaskJournal != null) {
+          IconButton(
+            onClick = { onOpenTaskJournal(null) },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("daily_task_journal_${task.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.MenuBook,
+              contentDescription = "Open journal for ${task.title}",
+              tint = MaterialTheme.colorScheme.secondary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
         IconButton(
           onClick = onEditTask,
           modifier = Modifier
@@ -280,7 +308,12 @@ private fun DailyTaskRowItem(
             val subDone = TaskMetricsCalculator.isSubtaskCompletedForDay(task, sub, dayKey)
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                  onClick = { onToggleSubtaskComplete(sub.id) },
+                  onDoubleClick = onOpenTaskJournal?.let { open -> { open(sub) } },
+                ),
             ) {
               Checkbox(
                 checked = subDone,
@@ -295,6 +328,21 @@ private fun DailyTaskRowItem(
                 color = if (subDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
               )
+              if (onOpenTaskJournal != null) {
+                IconButton(
+                  onClick = { onOpenTaskJournal(sub) },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("daily_subtask_journal_${sub.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.MenuBook,
+                    contentDescription = "Open journal for ${sub.title}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp),
+                  )
+                }
+              }
             }
             if (sub.children.isNotEmpty()) {
               sub.children.forEach { ch ->

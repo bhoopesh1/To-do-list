@@ -238,6 +238,8 @@ class TaskRepository(
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     milestoneId: String? = null,
+    aimOnly: Boolean = false,
+    manualActive: Boolean = false,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry> = emptyList(),
@@ -288,6 +290,8 @@ class TaskRepository(
         "category" to cleanCategory,
         "aimId" to cleanAimId,
         "milestoneId" to cleanMilestoneId,
+        "aimOnly" to aimOnly,
+        "manualActive" to (taskType == com.example.data.model.TaskType.STANDARD && dueAtMillis == null && manualActive),
         "dueAtMillis" to dueAtMillis,
         "reminderEnabled" to (reminderEnabled && dueAtMillis != null),
         "dailyReminderEnabled" to dailyReminderEnabled,
@@ -342,6 +346,8 @@ class TaskRepository(
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     milestoneId: String? = null,
+    aimOnly: Boolean = false,
+    manualActive: Boolean = false,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>? = null,
@@ -397,6 +403,8 @@ class TaskRepository(
         put("category", cleanCategory)
         put("aimId", cleanAimId ?: FieldValue.delete())
         put("milestoneId", cleanMilestoneId ?: FieldValue.delete())
+        put("aimOnly", aimOnly)
+        put("manualActive", taskType == com.example.data.model.TaskType.STANDARD && dueAtMillis == null && manualActive)
         put("dueAtMillis", dueAtMillis ?: FieldValue.delete())
         put("reminderEnabled", reminderEnabled && dueAtMillis != null && !completed)
         put("dailyReminderEnabled", dailyReminderEnabled)
@@ -605,6 +613,8 @@ class TaskRepository(
         subtasks = task.subtasks,
         aimId = task.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
         milestoneId = task.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
+        aimOnly = task.aimOnly,
+        manualActive = task.manualActive,
         taskType = task.taskTypeEnum,
         priorityBySubtasks = task.priorityBySubtasks,
         dailyLogs = task.dailyLogs,
@@ -650,6 +660,8 @@ class TaskRepository(
         "category" to cleanCategory,
         "aimId" to cleanAimId,
         "milestoneId" to cleanMilestoneId,
+        "aimOnly" to task.aimOnly,
+        "manualActive" to task.manualActive,
         "dueAtMillis" to safeDue,
         "reminderEnabled" to (task.reminderEnabled && safeDue != null && !task.completed),
         "dailyReminderEnabled" to task.dailyReminderEnabled,

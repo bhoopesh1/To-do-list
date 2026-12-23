@@ -334,9 +334,36 @@ object SyncMergeEngine {
         ) {
           localMatch.milestoneId
         } else target.item.milestoneId
-        val keepProgress = target.item.progressPercent ?: if (keepMilestoneId == localMatch.milestoneId) localMatch.progressPercent else null
-        if (keepAimId != target.item.aimId || keepMilestoneId != target.item.milestoneId || keepProgress != target.item.progressPercent) {
-          target.copy(item = target.item.copy(aimId = keepAimId, milestoneId = keepMilestoneId, progressPercent = keepProgress))
+        val keepTaskId = if (target.item.taskId.isNullOrBlank() && !localMatch.taskId.isNullOrBlank()) {
+          localMatch.taskId
+        } else target.item.taskId
+        val keepSubtaskId = if (
+          target.item.subtaskId.isNullOrBlank() &&
+          !localMatch.subtaskId.isNullOrBlank() &&
+          !keepTaskId.isNullOrBlank() && keepTaskId == localMatch.taskId
+        ) {
+          localMatch.subtaskId
+        } else target.item.subtaskId
+        val keepProgress = target.item.progressPercent
+          ?: if (keepMilestoneId == localMatch.milestoneId && keepTaskId == localMatch.taskId && keepSubtaskId == localMatch.subtaskId) {
+            localMatch.progressPercent
+          } else null
+        if (
+          keepAimId != target.item.aimId ||
+          keepMilestoneId != target.item.milestoneId ||
+          keepTaskId != target.item.taskId ||
+          keepSubtaskId != target.item.subtaskId ||
+          keepProgress != target.item.progressPercent
+        ) {
+          target.copy(
+            item = target.item.copy(
+              aimId = keepAimId,
+              milestoneId = keepMilestoneId,
+              taskId = keepTaskId,
+              subtaskId = keepSubtaskId,
+              progressPercent = keepProgress,
+            ),
+          )
         } else target
       } else target
     }

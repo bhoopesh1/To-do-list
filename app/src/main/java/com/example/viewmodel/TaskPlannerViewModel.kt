@@ -175,7 +175,10 @@ class TaskPlannerViewModel(
   val dashboardMetrics: StateFlow<DashboardMetrics> = tasksUiState
     .map { state ->
       when (state) {
-        is UiState.Success -> TaskMetricsCalculator.computeDashboardMetrics(state.data)
+        is UiState.Success -> {
+          val generalTasks = state.data.filterNot { TaskMetricsCalculator.isAimInternalTask(it) }
+          TaskMetricsCalculator.computeDashboardMetrics(generalTasks)
+        }
         else -> DashboardMetrics()
       }
     }
@@ -205,8 +208,10 @@ class TaskPlannerViewModel(
 
   val scopeCounts: StateFlow<Map<TaskFilterScope, Int>> = tasksUiState
     .map { state ->
-      val allTasks = (state as? UiState.Success)?.data.orEmpty()
-      TaskMetricsCalculator.computeScopeCounts(allTasks, excludeGeneral = true)
+      val generalTasks = (state as? UiState.Success)?.data
+        ?.filterNot { TaskMetricsCalculator.isAimInternalTask(it) }
+        .orEmpty()
+      TaskMetricsCalculator.computeScopeCounts(generalTasks, excludeGeneral = false)
     }
     .flowOn(Dispatchers.Default)
     .stateIn(
@@ -243,15 +248,17 @@ class TaskPlannerViewModel(
     tasksUiState,
     taskFilterCriteria,
   ) { state, criteria ->
-    val allTasks = (state as? UiState.Success)?.data.orEmpty()
+    val generalTasks = (state as? UiState.Success)?.data
+      ?.filterNot { TaskMetricsCalculator.isAimInternalTask(it) }
+      .orEmpty()
     TaskMetricsCalculator.filterAndSortTasks(
-      tasks = allTasks,
+      tasks = generalTasks,
       scope = criteria.scope,
       selectedPriority = criteria.priority,
       selectedCategory = criteria.category,
       searchQuery = criteria.query,
       selectedAimId = criteria.aimId,
-      excludeGeneral = true,
+      excludeGeneral = false,
     )
   }
     .flowOn(Dispatchers.Default)
@@ -268,8 +275,10 @@ class TaskPlannerViewModel(
     tasksUiState,
     _calendarTodayKey,
   ) { state, todayKey ->
-    val allTasks = (state as? UiState.Success)?.data.orEmpty()
-    buildCalendarTasksIndex(allTasks, todayKey)
+    val generalTasks = (state as? UiState.Success)?.data
+      ?.filterNot { TaskMetricsCalculator.isAimInternalTask(it) }
+      .orEmpty()
+    buildCalendarTasksIndex(generalTasks, todayKey)
   }
     .flowOn(Dispatchers.Default)
     .stateIn(
@@ -280,11 +289,15 @@ class TaskPlannerViewModel(
 
   val unscheduledActiveTasks: StateFlow<List<TaskItem>> = tasksUiState
     .map { state ->
-      val allTasks = (state as? UiState.Success)?.data.orEmpty()
+      val generalTasks = (state as? UiState.Success)?.data
+        ?.filterNot { TaskMetricsCalculator.isAimInternalTask(it) }
+        .orEmpty()
       TaskMetricsCalculator.sortTasks(
-        allTasks.filter {
-          !it.completed &&
+        generalTasks.filter {
+          !it.isGeneral &&
+            !it.completed &&
             it.dueAtMillis == null &&
+            it.manualActive &&
             !it.dailyReminderEnabled &&
             !it.dailyReminderRandomEnabled
         },
@@ -408,6 +421,8 @@ class TaskPlannerViewModel(
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     milestoneId: String? = editingTask?.milestoneId,
+    aimOnly: Boolean = editingTask?.aimOnly ?: false,
+    manualActive: Boolean = editingTask?.manualActive ?: false,
     taskType: TaskType = editingTask?.taskTypeEnum ?: TaskType.STANDARD,
     priorityBySubtasks: Boolean = editingTask?.priorityBySubtasks ?: false,
     dailyLogs: List<DailyTaskLogEntry>? = null,
@@ -438,6 +453,7 @@ class TaskPlannerViewModel(
     val resolvedDue = if (taskType == TaskType.GENERAL) null else dueAtMillis
     val resolvedReminder = if (taskType == TaskType.GENERAL) false else reminderEnabled
     val resolvedCompleted = if (taskType == TaskType.GENERAL) false else (editingTask?.completed ?: false)
+    val resolvedManualActive = taskType == TaskType.STANDARD && resolvedDue == null && manualActive
 
     viewModelScope.launch {
       var createdTaskId: String? = null
@@ -459,6 +475,8 @@ class TaskPlannerViewModel(
           subtasks = subtasks,
           aimId = cleanAimId,
           milestoneId = cleanMilestoneId,
+          aimOnly = aimOnly,
+          manualActive = resolvedManualActive,
           taskType = taskType,
           priorityBySubtasks = priorityBySubtasks,
           dailyLogs = dailyLogs ?: emptyList(),
@@ -487,6 +505,8 @@ class TaskPlannerViewModel(
           subtasks = subtasks,
           aimId = cleanAimId,
           milestoneId = cleanMilestoneId,
+          aimOnly = aimOnly,
+          manualActive = resolvedManualActive,
           taskType = taskType,
           priorityBySubtasks = priorityBySubtasks,
           dailyLogs = dailyLogs ?: editingTask.dailyLogs,
@@ -515,6 +535,8 @@ class TaskPlannerViewModel(
               category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
               aimId = cleanAimId,
               milestoneId = cleanMilestoneId,
+              aimOnly = aimOnly,
+              manualActive = resolvedManualActive,
               dueAtMillis = resolvedDue,
               reminderEnabled = resolvedReminder && resolvedDue != null,
               dailyReminderEnabled = dailyReminderEnabled,
@@ -877,6 +899,8 @@ class TaskPlannerViewModel(
         subtasks = task.subtasks,
         aimId = task.aimId,
         milestoneId = task.milestoneId,
+        aimOnly = task.aimOnly,
+        manualActive = task.manualActive,
         taskType = task.taskTypeEnum,
         priorityBySubtasks = task.priorityBySubtasks,
         dailyLogs = task.dailyLogs,
@@ -910,6 +934,36 @@ class TaskPlannerViewModel(
       subtasks = task.subtasks,
       aimId = cleanAimId,
       milestoneId = cleanMilestoneId,
+      aimOnly = task.aimOnly,
+      manualActive = task.manualActive,
+      taskType = task.taskTypeEnum,
+      priorityBySubtasks = task.priorityBySubtasks,
+      dailyLogs = task.dailyLogs,
+    )
+  }
+
+  fun setTaskAimOnly(task: TaskItem, aimOnly: Boolean) {
+    if (task.aimOnly == aimOnly) return
+    saveTask(
+      editingTask = task,
+      title = task.title,
+      notes = task.notes,
+      priority = task.priorityTier,
+      category = task.category,
+      dueAtMillis = task.dueAtMillis,
+      reminderEnabled = task.reminderEnabled,
+      dailyReminderEnabled = task.dailyReminderEnabled,
+      dailyReminderHour = task.dailyReminderHour,
+      dailyReminderMinute = task.dailyReminderMinute,
+      dailyReminderRandomEnabled = task.dailyReminderRandomEnabled,
+      dailyReminderRandomCount = task.dailyReminderRandomCount,
+      dailyReminderRandomStartHour = task.dailyReminderRandomStartHour,
+      dailyReminderRandomEndHour = task.dailyReminderRandomEndHour,
+      subtasks = task.subtasks,
+      aimId = task.aimId,
+      milestoneId = task.milestoneId,
+      aimOnly = aimOnly,
+      manualActive = task.manualActive,
       taskType = task.taskTypeEnum,
       priorityBySubtasks = task.priorityBySubtasks,
       dailyLogs = task.dailyLogs,
