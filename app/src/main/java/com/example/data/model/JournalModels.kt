@@ -40,6 +40,9 @@ data class JournalEntryItem(
   val promptAnswer: String = "",
   val tags: List<String> = emptyList(),
   val pinned: Boolean = false,
+  val aimId: String? = null,
+  val milestoneId: String? = null,
+  val progressPercent: Int? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
@@ -164,11 +167,19 @@ object JournalMetricsCalculator {
       prevEpoch = epoch
     }
 
-    val weekKeys = HashSet<String>(7)
-    for (delta in 0..6) {
-      weekKeys.add(TimeBlockFormatters.shiftDayKey(todayKey, -delta))
+    val parsedToday = TimeBlockFormatters.parseDayKey(todayKey)
+    val weekStartKey = if (parsedToday != null) {
+      val cal = java.util.Calendar.getInstance().apply {
+        set(parsedToday.first, parsedToday.second, parsedToday.third, 12, 0, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+      }
+      val offset = cal.get(java.util.Calendar.DAY_OF_WEEK) - java.util.Calendar.SUNDAY
+      TimeBlockFormatters.shiftDayKey(todayKey, -offset)
+    } else {
+      TimeBlockFormatters.shiftDayKey(todayKey, -6)
     }
-    val entriesThisWeek = entries.count { it.dayKey in weekKeys }
+    val weekEndKey = TimeBlockFormatters.shiftDayKey(weekStartKey, 6)
+    val entriesThisWeek = entries.count { it.dayKey in weekStartKey..weekEndKey }
 
     val moodCounts = entries.groupingBy { it.moodTier }.eachCount()
     val avgEnergy = entries.map { it.energyLevel.coerceIn(1, 5) }.average().toFloat()

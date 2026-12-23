@@ -1,8 +1,11 @@
 package com.example.viewmodel
 
+import com.example.data.model.BuildWeeklySnapshotResult
+import com.example.data.model.CompletedWeekRange
 import com.example.data.model.DailyCompletionPoint
 import com.example.data.model.DailyTaskLogEntry
 import com.example.data.model.DashboardMetrics
+import com.example.data.model.JournalEntryItem
 import com.example.data.model.ProjectedSubtaskEntry
 import com.example.data.model.SubtaskChildItem
 import com.example.data.model.SubtaskItem
@@ -10,8 +13,16 @@ import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskOrSubtaskEntry
 import com.example.data.model.TaskPriority
+import com.example.data.model.TaskType
 import com.example.data.model.TimeBlockFormatters
 import com.example.data.model.TimeBlockItem
+import com.example.data.model.WeeklyArchivedTask
+import com.example.data.model.WeeklyDailyNoteEntry
+import com.example.data.model.WeeklyDailySummary
+import com.example.data.model.WeeklyProgressSnapshot
+import com.example.data.model.WeeklyReflectionSummary
+import com.example.data.model.WeeklySnapshotStats
+import com.example.data.model.WeeklyTimeBlockSummary
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -88,6 +99,18 @@ object TaskMetricsCalculator {
   // ---- General tasks, daily logs, derived priority & nested subtasks ----
 
   fun isGeneralTask(task: TaskItem): Boolean = task.isGeneral
+
+  fun formatTaskCategoryDisplay(
+    category: String,
+    taskType: String = TaskType.STANDARD.name,
+  ): String {
+    val clean = category.trim()
+    val isGeneral = TaskType.fromRaw(taskType) == TaskType.GENERAL
+    if (isGeneral && (clean.isEmpty() || clean.equals("General", ignoreCase = true))) {
+      return "Daily"
+    }
+    return clean.ifBlank { if (isGeneral) "Daily" else "Personal" }
+  }
 
   fun usesPriorityBySubtasks(task: TaskItem): Boolean = task.priorityBySubtasks
 
@@ -414,16 +437,21 @@ object TaskMetricsCalculator {
     val dayCal = reusableCalendar.get() ?: Calendar.getInstance()
     val endCal = secondaryCalendar.get() ?: Calendar.getInstance()
 
-    val weekDays = (6 downTo 0).map { daysAgo ->
-      dayCal.timeInMillis = todayStart
-      dayCal.add(Calendar.DAY_OF_YEAR, -daysAgo)
-      val dayStart = dayCal.timeInMillis
+    val currentWeekStart = getWeekStartSundayKey(todayKey)
+    val weekDays = (0..6).map { offset ->
+      val key = TimeBlockFormatters.shiftDayKey(currentWeekStart, offset)
+      val parsed = TimeBlockFormatters.parseDayKey(key)
+      val dayStart = if (parsed != null) {
+        dayCal.set(parsed.first, parsed.second, parsed.third, 0, 0, 0)
+        dayCal.set(Calendar.MILLISECOND, 0)
+        dayCal.timeInMillis
+      } else todayStart
       endCal.timeInMillis = dayStart
       endCal.set(Calendar.HOUR_OF_DAY, 23)
       endCal.set(Calendar.MINUTE, 59)
       endCal.set(Calendar.SECOND, 59)
       endCal.set(Calendar.MILLISECOND, 999)
-      Triple(dayStart, endCal.timeInMillis, TimeBlockFormatters.dayKeyForMillis(dayStart))
+      Triple(dayStart, endCal.timeInMillis, key)
     }
     val countsByDay = LinkedHashMap<String, Int>()
     weekDays.forEach { countsByDay[it.third] = 0 }
@@ -438,15 +466,13 @@ object TaskMetricsCalculator {
         }
         todayPoolIds.add(task.id)
         if (isTaskCompletedForDay(task, todayKey)) {
-          completedTotal += 1
           todayCompleted += 1
         } else {
-          activeTotal += 1
           activeTodayCount += 1
           when (effPrio) {
-            TaskPriority.HIGH -> { highToday += 1; highActive += 1 }
-            TaskPriority.MEDIUM -> { medToday += 1; medActive += 1 }
-            TaskPriority.LOW -> { lowToday += 1; lowActive += 1 }
+            TaskPriority.HIGH -> highToday += 1
+            TaskPriority.MEDIUM -> medToday += 1
+            TaskPriority.LOW -> lowToday += 1
           }
         }
         continue
@@ -489,11 +515,11 @@ object TaskMetricsCalculator {
       }
     }
 
-    val weeklySeries = weekDays.mapIndexed { idx, (dayStart, _, key) ->
+    val weeklySeries = weekDays.map { (dayStart, _, key) ->
       DailyCompletionPoint(
-        dayLabel = dayFormat.format(Date(dayStart)).take(2),
+        dayLabel = dayFormat.format(Date(dayStart)).take(3),
         completedCount = countsByDay[key] ?: 0,
-        isToday = idx == weekDays.lastIndex,
+        isToday = key == todayKey,
       )
     }
 
@@ -543,11 +569,13 @@ object TaskMetricsCalculator {
     searchQuery: String,
     nowMillis: Long = System.currentTimeMillis(),
     selectedAimId: String? = null,
+    excludeGeneral: Boolean = false,
   ): List<TaskItem> {
     val trimmedQuery = searchQuery.trim()
     val todayKey = TimeBlockFormatters.dayKeyForMillis(nowMillis)
+    val pool = if (excludeGeneral) tasks.filterNot { isGeneralTask(it) } else tasks
 
-    val scoped = tasks.filter { task ->
+    val scoped = pool.filter { task ->
       val doneForToday = isTaskCompletedForDay(task, todayKey)
       val matchesScope = when (scope) {
         TaskFilterScope.TODAY -> isTaskToday(task, nowMillis)
@@ -591,15 +619,18 @@ object TaskMetricsCalculator {
     searchQuery: String,
     nowMillis: Long = System.currentTimeMillis(),
     selectedAimId: String? = null,
+    excludeGeneral: Boolean = false,
   ): List<TaskOrSubtaskEntry> {
+    val pool = if (excludeGeneral) tasks.filterNot { isGeneralTask(it) } else tasks
     val taskEntries = filterAndSortTasks(
-      tasks = tasks,
+      tasks = pool,
       scope = scope,
       selectedPriority = selectedPriority,
       selectedCategory = selectedCategory,
       searchQuery = searchQuery,
       nowMillis = nowMillis,
       selectedAimId = selectedAimId,
+      excludeGeneral = excludeGeneral,
     ).map { TaskOrSubtaskEntry.TaskEntry(it) }
 
     if (scope == TaskFilterScope.GENERAL) {
@@ -607,7 +638,7 @@ object TaskMetricsCalculator {
     }
 
     val q = searchQuery.trim()
-    val projectedEntries = projectSubtaskEntries(tasks, includeRecurringWithoutDue = true)
+    val projectedEntries = projectSubtaskEntries(pool, includeRecurringWithoutDue = true)
       .filter { entry ->
         val matchesScope = when (scope) {
           TaskFilterScope.TODAY -> isProjectedSubtaskToday(entry, nowMillis)
@@ -663,8 +694,10 @@ object TaskMetricsCalculator {
   fun computeScopeCounts(
     tasks: List<TaskItem>,
     nowMillis: Long = System.currentTimeMillis(),
+    excludeGeneral: Boolean = false,
   ): Map<TaskFilterScope, Int> {
-    if (tasks.isEmpty()) return emptyMap()
+    val pool = if (excludeGeneral) tasks.filterNot { isGeneralTask(it) } else tasks
+    if (pool.isEmpty()) return emptyMap()
     val todayKey = TimeBlockFormatters.dayKeyForMillis(nowMillis)
 
     var todayCount = 0
@@ -673,7 +706,7 @@ object TaskMetricsCalculator {
     var overdueCount = 0
     var completedCount = 0
 
-    tasks.forEach { task ->
+    pool.forEach { task ->
       if (isGeneralTask(task)) {
         generalCount++
         if (isTaskCompletedForDay(task, todayKey)) {
@@ -699,7 +732,7 @@ object TaskMetricsCalculator {
       TaskFilterScope.GENERAL to generalCount,
       TaskFilterScope.UPCOMING to upcomingCount,
       TaskFilterScope.OVERDUE to overdueCount,
-      TaskFilterScope.ALL to tasks.size,
+      TaskFilterScope.ALL to pool.size,
       TaskFilterScope.COMPLETED to completedCount,
     )
   }
@@ -707,9 +740,11 @@ object TaskMetricsCalculator {
   fun computeScopeCountsWithSubtasks(
     tasks: List<TaskItem>,
     nowMillis: Long = System.currentTimeMillis(),
+    excludeGeneral: Boolean = false,
   ): Map<TaskFilterScope, Int> {
-    val base = computeScopeCounts(tasks, nowMillis)
-    val projected = projectSubtaskEntries(tasks, includeRecurringWithoutDue = true)
+    val pool = if (excludeGeneral) tasks.filterNot { isGeneralTask(it) } else tasks
+    val base = computeScopeCounts(pool, nowMillis, excludeGeneral = false)
+    val projected = projectSubtaskEntries(pool, includeRecurringWithoutDue = true)
     if (projected.isEmpty()) return base
     var today = base[TaskFilterScope.TODAY] ?: 0
     var upcoming = base[TaskFilterScope.UPCOMING] ?: 0
@@ -842,5 +877,289 @@ object TaskMetricsCalculator {
 
     slots.sort()
     return slots
+  }
+
+  // ---- Sunday–Saturday week & Weekly Progress Snapshot helpers ----
+
+  fun getWeekStartSundayKey(dayKey: String = TimeBlockFormatters.dayKeyForMillis()): String {
+    val parsed = TimeBlockFormatters.parseDayKey(dayKey) ?: return dayKey
+    val cal = Calendar.getInstance().apply {
+      set(parsed.first, parsed.second, parsed.third, 12, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val offset = cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY // 0=Sun..6=Sat
+    return TimeBlockFormatters.shiftDayKey(dayKey, -offset)
+  }
+
+  fun getWeekEndSaturdayKey(dayKey: String = TimeBlockFormatters.dayKeyForMillis()): String {
+    val sundayKey = getWeekStartSundayKey(dayKey)
+    return TimeBlockFormatters.shiftDayKey(sundayKey, 6)
+  }
+
+  fun getLastCompletedWeekRange(nowMillis: Long = System.currentTimeMillis()): CompletedWeekRange {
+    val todayKey = TimeBlockFormatters.dayKeyForMillis(nowMillis)
+    val thisSundayKey = getWeekStartSundayKey(todayKey)
+    val lastSundayKey = TimeBlockFormatters.shiftDayKey(thisSundayKey, -7)
+    val lastSaturdayKey = TimeBlockFormatters.shiftDayKey(lastSundayKey, 6)
+    val startParsed = TimeBlockFormatters.parseDayKey(lastSundayKey)
+    val endParsed = TimeBlockFormatters.parseDayKey(lastSaturdayKey)
+    val startMillis = if (startParsed != null) {
+      Calendar.getInstance().apply {
+        set(startParsed.first, startParsed.second, startParsed.third, 0, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+      }.timeInMillis
+    } else startOfDayMillis(nowMillis)
+    val endMillis = if (endParsed != null) {
+      Calendar.getInstance().apply {
+        set(endParsed.first, endParsed.second, endParsed.third, 23, 59, 59)
+        set(Calendar.MILLISECOND, 999)
+      }.timeInMillis
+    } else endOfDayMillis(nowMillis)
+    return CompletedWeekRange(
+      weekStartKey = lastSundayKey,
+      weekEndKey = lastSaturdayKey,
+      weekStartMillis = startMillis,
+      weekEndMillis = endMillis,
+    )
+  }
+
+  fun formatWeekRangeLabel(weekStartKey: String, weekEndKey: String): String {
+    val sParsed = TimeBlockFormatters.parseDayKey(weekStartKey)
+    val eParsed = TimeBlockFormatters.parseDayKey(weekEndKey)
+    if (sParsed == null || eParsed == null) return "$weekStartKey – $weekEndKey"
+    val sCal = Calendar.getInstance().apply {
+      set(sParsed.first, sParsed.second, sParsed.third, 12, 0, 0)
+    }
+    val eCal = Calendar.getInstance().apply {
+      set(eParsed.first, eParsed.second, eParsed.third, 12, 0, 0)
+    }
+    val sameYear = sParsed.first == eParsed.first
+    val startFmt = SimpleDateFormat(if (sameYear) "MMM d" else "MMM d, yyyy", Locale.US)
+    val endFmt = SimpleDateFormat("MMM d, yyyy", Locale.US)
+    return "${startFmt.format(sCal.time)} – ${endFmt.format(eCal.time)}"
+  }
+
+  private fun toWeeklyArchivedTask(task: TaskItem): WeeklyArchivedTask {
+    val done = task.subtasks.count { it.completed }
+    val total = task.subtasks.size
+    return WeeklyArchivedTask(
+      id = task.id,
+      title = task.title,
+      notes = task.notes,
+      priority = resolveEffectiveTaskPriority(task).name,
+      category = formatTaskCategoryDisplay(task.category, task.taskType),
+      aimId = task.aimId,
+      dueAtMillis = task.dueAtMillis,
+      completedAtMillis = task.completedAtMillis,
+      subtaskDone = done,
+      subtaskTotal = total,
+      subtasks = task.subtasks,
+    )
+  }
+
+  fun buildWeeklyProgressSnapshot(
+    tasks: List<TaskItem>,
+    blocks: List<TimeBlockItem>,
+    journalEntries: List<JournalEntryItem>,
+    weekStartKey: String,
+    weekEndKey: String,
+    userId: String,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): BuildWeeklySnapshotResult {
+    val endParsed = TimeBlockFormatters.parseDayKey(weekEndKey)
+    val weekEndMillis = if (endParsed != null) {
+      Calendar.getInstance().apply {
+        set(endParsed.first, endParsed.second, endParsed.third, 23, 59, 59)
+        set(Calendar.MILLISECOND, 999)
+      }.timeInMillis
+    } else endOfDayMillis(nowMillis)
+
+    val completedTasks = mutableListOf<WeeklyArchivedTask>()
+    val overdueTasks = mutableListOf<WeeklyArchivedTask>()
+    val archivedTaskIds = mutableListOf<String>()
+    val dailySummary = mutableListOf<WeeklyDailySummary>()
+    var dailyCheckInsCount = 0
+
+    for (t in tasks) {
+      if (isGeneralTask(t)) {
+        val weekLogs = t.dailyLogs.filter { it.dayKey >= weekStartKey && it.dayKey <= weekEndKey }
+        val completedDayKeys = weekLogs
+          .filter { it.completed }
+          .map { it.dayKey }
+          .sorted()
+        val notes = weekLogs
+          .filter { it.note.trim().isNotEmpty() }
+          .map { WeeklyDailyNoteEntry(dayKey = it.dayKey, note = it.note.trim()) }
+          .sortedBy { it.dayKey }
+        dailyCheckInsCount += completedDayKeys.size
+        dailySummary.add(
+          WeeklyDailySummary(
+            taskId = t.id,
+            title = t.title,
+            category = formatTaskCategoryDisplay(t.category, t.taskType),
+            daysCompleted = completedDayKeys.size,
+            streak = computeGeneralTaskStreak(t, weekEndKey),
+            completedDayKeys = completedDayKeys,
+            notes = notes,
+          )
+        )
+        continue
+      }
+
+      if (t.completed) {
+        val doneAt = t.completedAtMillis
+          ?: t.updatedAt?.toDate()?.time
+          ?: weekEndMillis
+        if (doneAt <= weekEndMillis) {
+          completedTasks.add(toWeeklyArchivedTask(t))
+          archivedTaskIds.add(t.id)
+        }
+        continue
+      }
+
+      val due = t.dueAtMillis
+      if (due != null && due <= weekEndMillis) {
+        overdueTasks.add(toWeeklyArchivedTask(t))
+        archivedTaskIds.add(t.id)
+      }
+    }
+
+    val weekBlocks = blocks
+      .filter { it.dayKey >= weekStartKey && it.dayKey <= weekEndKey }
+      .sortedWith(compareBy<TimeBlockItem>({ it.dayKey }, { it.startMinuteOfDay }))
+      .map { b ->
+        WeeklyTimeBlockSummary(
+          id = b.id,
+          title = b.title,
+          dayKey = b.dayKey,
+          startMinuteOfDay = b.startMinuteOfDay,
+          durationMinutes = b.durationMinutes,
+          category = b.category,
+          completed = b.completed,
+        )
+      }
+
+    val blocksCompletedCount = weekBlocks.count { it.completed }
+    val focusedMinutes = weekBlocks.sumOf { maxOf(0, it.durationMinutes) }
+
+    val weekReflections = journalEntries
+      .filter { it.dayKey >= weekStartKey && it.dayKey <= weekEndKey }
+      .sortedByDescending { it.dayKey }
+      .map { e ->
+        WeeklyReflectionSummary(
+          id = e.id,
+          dayKey = e.dayKey,
+          title = e.title,
+          mood = e.moodTier.name,
+          energyLevel = e.energyLevel,
+        )
+      }
+
+    val taskDenom = completedTasks.size + overdueTasks.size
+    val dailyPossible = dailySummary.size * 7
+    val completionRate = when {
+      taskDenom > 0 -> kotlin.math.round((completedTasks.size.toDouble() / taskDenom.toDouble()) * 100.0).toInt()
+      dailyPossible > 0 -> kotlin.math.round((dailyCheckInsCount.toDouble() / dailyPossible.toDouble()) * 100.0).toInt()
+      else -> 0
+    }.coerceIn(0, 100)
+
+    val hasMeaningfulData =
+      completedTasks.isNotEmpty() ||
+        overdueTasks.isNotEmpty() ||
+        dailyCheckInsCount > 0 ||
+        dailySummary.any { it.notes.isNotEmpty() } ||
+        weekBlocks.isNotEmpty() ||
+        weekReflections.isNotEmpty()
+
+    val snapshot = WeeklyProgressSnapshot(
+      id = "week_${weekStartKey}_${weekEndKey}",
+      userId = userId,
+      weekStartKey = weekStartKey,
+      weekEndKey = weekEndKey,
+      createdAtMillis = nowMillis,
+      completionRate = completionRate,
+      stats = WeeklySnapshotStats(
+        completedTasksCount = completedTasks.size,
+        overdueTasksCount = overdueTasks.size,
+        dailyTasksCount = dailySummary.size,
+        dailyCheckInsCount = dailyCheckInsCount,
+        blocksTotalCount = weekBlocks.size,
+        blocksCompletedCount = blocksCompletedCount,
+        focusedMinutes = focusedMinutes,
+        reflectionsCount = weekReflections.size,
+      ),
+      completedTasks = completedTasks,
+      overdueTasks = overdueTasks,
+      dailySummary = dailySummary,
+      timeBlocks = weekBlocks,
+      reflections = weekReflections,
+    )
+
+    return BuildWeeklySnapshotResult(
+      snapshot = snapshot,
+      archivedTaskIds = archivedTaskIds,
+      hasMeaningfulData = hasMeaningfulData,
+    )
+  }
+
+  fun formatWeeklySnapshotMarkdown(snapshot: WeeklyProgressSnapshot): String {
+    val lines = mutableListOf(
+      "# Weekly Progress (${formatWeekRangeLabel(snapshot.weekStartKey, snapshot.weekEndKey)})",
+      "",
+      "- Completion Rate: ${snapshot.completionRate}%",
+      "- Completed Tasks: ${snapshot.stats.completedTasksCount}",
+      "- Overdue Tasks Archived: ${snapshot.stats.overdueTasksCount}",
+      "- Daily Check-ins: ${snapshot.stats.dailyCheckInsCount} (${snapshot.stats.dailyTasksCount} routines)",
+      "- Time Blocks: ${snapshot.stats.blocksCompletedCount}/${snapshot.stats.blocksTotalCount} (${com.example.data.model.TimeBlockDuration.formatMinutes(snapshot.stats.focusedMinutes.coerceAtLeast(0))})",
+      "- Reflections: ${snapshot.stats.reflectionsCount}",
+      "",
+    )
+
+    if (snapshot.completedTasks.isNotEmpty()) {
+      lines.add("## Completed Tasks")
+      for (t in snapshot.completedTasks) {
+        lines.add("- [x] ${t.title} (${t.priority} · ${t.category})")
+      }
+      lines.add("")
+    }
+
+    if (snapshot.overdueTasks.isNotEmpty()) {
+      lines.add("## Overdue Tasks")
+      for (t in snapshot.overdueTasks) {
+        lines.add("- [ ] ${t.title} (${t.priority} · ${t.category})")
+      }
+      lines.add("")
+    }
+
+    if (snapshot.dailySummary.isNotEmpty()) {
+      lines.add("## Daily Habits")
+      for (d in snapshot.dailySummary) {
+        lines.add("- ${d.title}: ${d.daysCompleted}/7 days (streak: ${d.streak}d)")
+        for (n in d.notes) {
+          lines.add("  - ${n.dayKey}: ${n.note}")
+        }
+      }
+      lines.add("")
+    }
+
+    if (snapshot.timeBlocks.isNotEmpty()) {
+      lines.add("## Time Blocks")
+      for (b in snapshot.timeBlocks) {
+        val box = if (b.completed) "[x]" else "[ ]"
+        val range = TimeBlockFormatters.formatRange(b.startMinuteOfDay, b.durationMinutes)
+        lines.add("- $box ${b.dayKey} $range — ${b.title}")
+      }
+      lines.add("")
+    }
+
+    if (snapshot.reflections.isNotEmpty()) {
+      lines.add("## Reflections")
+      for (r in snapshot.reflections) {
+        lines.add("- ${r.dayKey}: ${r.title} (${r.mood}, Energy ${r.energyLevel}/5)")
+      }
+      lines.add("")
+    }
+
+    return lines.joinToString("\n").trim()
   }
 }

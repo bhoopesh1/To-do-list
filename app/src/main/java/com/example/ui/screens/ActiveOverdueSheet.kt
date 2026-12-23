@@ -199,7 +199,7 @@ fun ActiveOverdueSheet(
                     )
                     val dueLabel = if (task.isGeneral) {
                       val streak = TaskMetricsCalculator.computeGeneralTaskStreak(task, todayKey)
-                      if (streak > 0) "Daily routine · ${streak}d streak" else "Daily routine"
+                      if (streak > 0) "Daily · ${streak}d streak" else "Daily"
                     } else {
                       TaskMetricsCalculator.formatDueLabel(task.dueAtMillis)
                     }

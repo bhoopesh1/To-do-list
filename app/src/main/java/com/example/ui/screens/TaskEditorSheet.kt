@@ -123,6 +123,8 @@ fun TaskEditorSheet(
   availableAims: List<AimItem> = emptyList(),
   initialDueAtMillis: Long? = null,
   initialAimId: String? = null,
+  initialMilestoneId: String? = null,
+  initialTaskType: TaskType = TaskType.STANDARD,
   isScheduledInBlock: Boolean = false,
   onDismiss: () -> Unit,
   onSave: (
@@ -141,6 +143,7 @@ fun TaskEditorSheet(
     dailyReminderRandomEndHour: Int,
     subtasks: List<SubtaskItem>,
     aimId: String?,
+    milestoneId: String?,
     taskType: TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<DailyTaskLogEntry>?,
@@ -154,13 +157,29 @@ fun TaskEditorSheet(
 
   var title by remember(editingTask) { mutableStateOf(editingTask?.title.orEmpty()) }
   var notes by remember(editingTask) { mutableStateOf(editingTask?.notes.orEmpty()) }
-  var taskType by remember(editingTask) { mutableStateOf(editingTask?.taskTypeEnum ?: TaskType.STANDARD) }
-  var priorityBySubtasks by remember(editingTask) { mutableStateOf(editingTask?.priorityBySubtasks ?: false) }
+  var taskType by remember(editingTask, initialTaskType) {
+    mutableStateOf(editingTask?.taskTypeEnum ?: initialTaskType)
+  }
+  var priorityBySubtasks by remember(editingTask, initialTaskType) {
+    mutableStateOf(editingTask?.priorityBySubtasks ?: (initialTaskType == TaskType.GENERAL))
+  }
   var priority by remember(editingTask) { mutableStateOf(TaskPriority.fromRaw(editingTask?.priority)) }
-  var category by remember(editingTask) {
-    mutableStateOf(editingTask?.category ?: TaskItem.DEFAULT_CATEGORIES.first())
+  var category by remember(editingTask, initialTaskType) {
+    mutableStateOf(
+      editingTask?.category
+        ?: if (initialTaskType == TaskType.GENERAL) "Daily" else TaskItem.DEFAULT_CATEGORIES.first(),
+    )
   }
   var aimId by remember(editingTask, initialAimId) { mutableStateOf(editingTask?.aimId ?: initialAimId) }
+  var milestoneId by remember(editingTask, initialMilestoneId) {
+    mutableStateOf(
+      if ((editingTask?.aimId ?: initialAimId) != null) {
+        editingTask?.milestoneId ?: initialMilestoneId
+      } else {
+        null
+      },
+    )
+  }
   var customCategoryDraft by remember { mutableStateOf("") }
   var showCustomCategoryField by remember { mutableStateOf(false) }
 
@@ -268,8 +287,8 @@ fun TaskEditorSheet(
               taskType = typeOption
               if (typeOption == TaskType.GENERAL && editingTask == null) {
                 priorityBySubtasks = true
-                if (category == TaskItem.DEFAULT_CATEGORIES.firstOrNull()) {
-                  category = "General"
+                if (category == TaskItem.DEFAULT_CATEGORIES.firstOrNull() || category == "Personal" || category == "General") {
+                  category = "Daily"
                 }
               }
             },
@@ -277,7 +296,7 @@ fun TaskEditorSheet(
             modifier = Modifier.testTag("editor_task_type_${typeOption.name.lowercase()}"),
           ) {
             Text(
-              text = if (typeOption == TaskType.GENERAL) "General (Daily)" else "Standard",
+              text = if (typeOption == TaskType.GENERAL) "Daily Task" else "Standard",
               maxLines = 1,
             )
           }
@@ -871,14 +890,21 @@ fun TaskEditorSheet(
         ) {
           FilterChip(
             selected = aimId.isNullOrBlank(),
-            onClick = { aimId = null },
+            onClick = {
+              aimId = null
+              milestoneId = null
+            },
             label = { Text("No aim", maxLines = 1) },
           )
           selectableAims.forEach { aim ->
             FilterChip(
               selected = aimId == aim.id,
               onClick = {
-                aimId = if (aimId == aim.id) null else aim.id
+                val nextAimId = if (aimId == aim.id) null else aim.id
+                aimId = nextAimId
+                if (nextAimId == null || aim.milestones.none { it.id == milestoneId }) {
+                  milestoneId = null
+                }
               },
               leadingIcon = {
                 Icon(
@@ -890,6 +916,40 @@ fun TaskEditorSheet(
               label = { Text(aim.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
               modifier = Modifier.testTag("editor_aim_chip_${aim.id}"),
             )
+          }
+        }
+        val selectedAimForMilestones = remember(availableAims, aimId) {
+          availableAims.firstOrNull { it.id == aimId }
+        }
+        if (selectedAimForMilestones != null && selectedAimForMilestones.milestones.isNotEmpty()) {
+          Spacer(modifier = Modifier.height(10.dp))
+          Text(
+            text = "Link to Milestone (optional)",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+          ) {
+            FilterChip(
+              selected = milestoneId.isNullOrBlank(),
+              onClick = { milestoneId = null },
+              label = { Text("No milestone", maxLines = 1) },
+            )
+            selectedAimForMilestones.milestones.forEach { ms ->
+              FilterChip(
+                selected = milestoneId == ms.id,
+                onClick = {
+                  milestoneId = if (milestoneId == ms.id) null else ms.id
+                },
+                label = { Text(ms.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.testTag("editor_milestone_chip_${ms.id}"),
+              )
+            }
           }
         }
       }
@@ -1547,6 +1607,7 @@ fun TaskEditorSheet(
               dailyReminderRandomEndHour,
               finalSubtasks,
               aimId,
+              if (aimId.isNullOrBlank()) null else milestoneId,
               taskType,
               priorityBySubtasks,
               if (isGeneral) nextLogs else editingTask?.dailyLogs,

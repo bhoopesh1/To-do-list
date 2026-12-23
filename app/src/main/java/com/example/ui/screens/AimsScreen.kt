@@ -114,6 +114,7 @@ import com.example.data.model.AimDashboardMetrics
 import com.example.data.model.AimHorizon
 import com.example.data.model.AimItem
 import com.example.data.model.AimLinkedStats
+import com.example.data.model.AimMilestoneItem
 import com.example.data.model.AimStatus
 import com.example.data.model.AimsViewMode
 import com.example.data.model.TimeBlockDuration
@@ -121,6 +122,8 @@ import com.example.data.model.UiState
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.viewmodel.AimProgressMetrics
+import com.example.viewmodel.MilestoneProgressMetrics
 import kotlin.math.roundToInt
 
 @Composable
@@ -137,6 +140,8 @@ fun AimsScreen(
   availableCategories: List<String>,
   searchQuery: String,
   linkedStatsByAimId: Map<String, AimLinkedStats>,
+  aimProgressByAimId: Map<String, AimProgressMetrics> = emptyMap(),
+  milestoneProgressById: Map<String, MilestoneProgressMetrics> = emptyMap(),
   metrics: AimDashboardMetrics,
   isOnline: Boolean,
   hasPendingWrites: Boolean,
@@ -156,6 +161,7 @@ fun AimsScreen(
   onAddMilestone: (AimItem, String) -> Unit,
   onDeleteMilestone: (AimItem, String) -> Unit,
   onMoveMilestone: (AimItem, Int, Int) -> Unit,
+  onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
   onDeleteAim: (AimItem) -> Unit,
   onNewAimClick: () -> Unit,
   onViewLinkedTasks: (AimItem) -> Unit,
@@ -648,11 +654,14 @@ fun AimsScreen(
                       EditorialAimCard(
                         aim = aim,
                         linkedStats = linkedStatsByAimId[aim.id] ?: AimLinkedStats(),
+                        aimProgress = aimProgressByAimId[aim.id],
+                        milestoneProgressById = milestoneProgressById,
                         isSelected = isExpandedListDetail && selectedAim?.id == aim.id,
                         onSingleTap = if (isExpandedListDetail) { { onSelectAim(aim) } } else null,
                         onEdit = { onEditAim(aim) },
                         onUpdateStatus = { nextStatus -> onUpdateAimStatus(aim, nextStatus) },
                         onToggleMilestone = { mId -> onToggleMilestone(aim, mId) },
+                        onOpenMilestone = { m -> onOpenMilestone(aim, m) },
                         onAddMilestone = { title -> onAddMilestone(aim, title) },
                         onMoveMilestone = { from, to -> onMoveMilestone(aim, from, to) },
                         onViewLinkedTasks = { onViewLinkedTasks(aim) },
@@ -670,11 +679,14 @@ fun AimsScreen(
                     EditorialAimCard(
                       aim = aim,
                       linkedStats = linkedStatsByAimId[aim.id] ?: AimLinkedStats(),
+                      aimProgress = aimProgressByAimId[aim.id],
+                      milestoneProgressById = milestoneProgressById,
                       isSelected = isExpandedListDetail && selectedAim?.id == aim.id,
                       onSingleTap = if (isExpandedListDetail) { { onSelectAim(aim) } } else null,
                       onEdit = { onEditAim(aim) },
                       onUpdateStatus = { nextStatus -> onUpdateAimStatus(aim, nextStatus) },
                       onToggleMilestone = { mId -> onToggleMilestone(aim, mId) },
+                      onOpenMilestone = { m -> onOpenMilestone(aim, m) },
                       onAddMilestone = { title -> onAddMilestone(aim, title) },
                       onMoveMilestone = { from, to -> onMoveMilestone(aim, from, to) },
                       onViewLinkedTasks = { onViewLinkedTasks(aim) },
@@ -732,8 +744,11 @@ fun AimsScreen(
             AimDetailPane(
               aim = selectedAim,
               linkedStats = linkedStatsByAimId[selectedAim.id] ?: AimLinkedStats(),
+              aimProgress = aimProgressByAimId[selectedAim.id],
+              milestoneProgressById = milestoneProgressById,
               onUpdateStatus = { next -> onUpdateAimStatus(selectedAim, next) },
               onToggleMilestone = { mId -> onToggleMilestone(selectedAim, mId) },
+              onOpenMilestone = { m -> onOpenMilestone(selectedAim, m) },
               onAddMilestone = { title -> onAddMilestone(selectedAim, title) },
               onDeleteMilestone = { mId -> onDeleteMilestone(selectedAim, mId) },
               onMoveMilestone = { from, to -> onMoveMilestone(selectedAim, from, to) },
@@ -793,11 +808,14 @@ private fun AimOverviewStatPill(
 private fun EditorialAimCard(
   aim: AimItem,
   linkedStats: AimLinkedStats,
+  aimProgress: AimProgressMetrics? = null,
+  milestoneProgressById: Map<String, MilestoneProgressMetrics> = emptyMap(),
   isSelected: Boolean,
   onSingleTap: (() -> Unit)?,
   onEdit: () -> Unit,
   onUpdateStatus: (AimStatus) -> Unit,
   onToggleMilestone: (String) -> Unit,
+  onOpenMilestone: (AimMilestoneItem) -> Unit = {},
   onAddMilestone: (String) -> Unit,
   onMoveMilestone: (Int, Int) -> Unit,
   onViewLinkedTasks: () -> Unit,
@@ -943,7 +961,9 @@ private fun EditorialAimCard(
         }
       }
 
-      if (aim.hasMilestones) {
+      if (aim.hasMilestones || (aimProgress != null && aimProgress.overallPercent > 0)) {
+        val displayPercent = aimProgress?.overallPercent ?: aim.milestoneProgressPercent
+        val displayFraction = (displayPercent.coerceIn(0, 100)) / 100f
         Spacer(modifier = Modifier.height(10.dp))
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -951,14 +971,18 @@ private fun EditorialAimCard(
           modifier = Modifier.fillMaxWidth(),
         ) {
           LinearProgressIndicator(
-            progress = { aim.milestoneProgress },
+            progress = { displayFraction },
             modifier = Modifier
               .weight(1f)
               .height(6.dp)
               .clip(RoundedCornerShape(3.dp)),
           )
           Text(
-            text = "${aim.completedMilestoneCount}/${aim.milestones.size} (${aim.milestoneProgressPercent}%)",
+            text = if (aim.hasMilestones) {
+              "${aim.completedMilestoneCount}/${aim.milestones.size} ($displayPercent%)"
+            } else {
+              "$displayPercent%"
+            },
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
             color = MaterialTheme.colorScheme.primary,
           )
@@ -1106,50 +1130,103 @@ private fun EditorialAimCard(
           }
 
           aim.milestones.forEachIndexed { idx, milestone ->
+            val mProgress = milestoneProgressById[milestone.id]
             Row(
               verticalAlignment = Alignment.CenterVertically,
               modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = !reorderMode, role = Role.Checkbox) {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  onToggleMilestone(milestone.id)
-                }
-                .padding(vertical = 5.dp, horizontal = 2.dp)
                 .testTag("aim_milestone_row_${milestone.id}"),
             ) {
               Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                  .size(18.dp)
+                  .minimumInteractiveComponentSize()
+                  .size(24.dp)
                   .clip(CircleShape)
-                  .background(if (milestone.completed) MaterialTheme.colorScheme.primary else Color.Transparent)
-                  .border(
-                    1.6.dp,
-                    if (milestone.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                    CircleShape,
-                  ),
+                  .clickable(enabled = !reorderMode, role = Role.Checkbox) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleMilestone(milestone.id)
+                  }
+                  .testTag("aim_milestone_toggle_${milestone.id}"),
               ) {
-                if (milestone.completed) {
-                  Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Milestone reached",
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(11.dp),
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(if (milestone.completed) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .border(
+                      1.6.dp,
+                      if (milestone.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                      CircleShape,
+                    ),
+                ) {
+                  if (milestone.completed) {
+                    Icon(
+                      imageVector = Icons.Rounded.Check,
+                      contentDescription = "Milestone reached",
+                      tint = MaterialTheme.colorScheme.onPrimary,
+                      modifier = Modifier.size(11.dp),
+                    )
+                  }
+                }
+              }
+              Column(
+                modifier = Modifier
+                  .weight(1f)
+                  .clip(RoundedCornerShape(8.dp))
+                  .clickable(enabled = !reorderMode) { onOpenMilestone(milestone) }
+                  .padding(vertical = 6.dp, horizontal = 4.dp),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Text(
+                    text = milestone.title,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                      textDecoration = if (milestone.completed) TextDecoration.LineThrough else TextDecoration.None,
+                    ),
+                    color = if (milestone.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                  )
+                  if (mProgress != null) {
+                    Text(
+                      text = "${mProgress.progressPercent}%",
+                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                }
+                val metaParts = buildList {
+                  milestone.targetDateKey?.let { add(it) }
+                  if (mProgress != null && (mProgress.totalTasks > 0 || mProgress.logCount > 0)) {
+                    if (mProgress.totalTasks > 0) add("${mProgress.completedTasks}/${mProgress.totalTasks} tasks")
+                    if (mProgress.logCount > 0) add("${mProgress.logCount} logs")
+                  }
+                }
+                if (metaParts.isNotEmpty()) {
+                  Text(
+                    text = metaParts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                if (milestone.notes.isNotBlank()) {
+                  Text(
+                    text = milestone.notes,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
                 }
               }
-              Spacer(modifier = Modifier.width(10.dp))
-              Text(
-                text = milestone.title,
-                style = MaterialTheme.typography.bodySmall.copy(
-                  textDecoration = if (milestone.completed) TextDecoration.LineThrough else TextDecoration.None,
-                ),
-                color = if (milestone.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-              )
               if (reorderMode && aim.milestones.size > 1) {
                 IconButton(
                   enabled = idx > 0,
@@ -1244,8 +1321,11 @@ private fun EditorialAimCard(
 private fun AimDetailPane(
   aim: AimItem,
   linkedStats: AimLinkedStats,
+  aimProgress: AimProgressMetrics? = null,
+  milestoneProgressById: Map<String, MilestoneProgressMetrics> = emptyMap(),
   onUpdateStatus: (AimStatus) -> Unit,
   onToggleMilestone: (String) -> Unit,
+  onOpenMilestone: (AimMilestoneItem) -> Unit = {},
   onAddMilestone: (String) -> Unit,
   onDeleteMilestone: (String) -> Unit,
   onMoveMilestone: (Int, Int) -> Unit,
@@ -1380,9 +1460,10 @@ private fun AimDetailPane(
       }
     }
 
-    if (aim.hasMilestones) {
+    if (aim.hasMilestones || (aimProgress != null && aimProgress.overallPercent > 0)) {
+      val pct = aimProgress?.overallPercent ?: aim.milestoneProgressPercent
       LinearProgressIndicator(
-        progress = { aim.milestoneProgress },
+        progress = { (pct.coerceIn(0, 100)) / 100f },
         modifier = Modifier
           .fillMaxWidth()
           .height(6.dp)
@@ -1399,6 +1480,7 @@ private fun AimDetailPane(
     ) {
       Column(modifier = Modifier.padding(12.dp)) {
         aim.milestones.forEachIndexed { idx, m ->
+          val mProgress = milestoneProgressById[m.id]
           Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
@@ -1406,6 +1488,7 @@ private fun AimDetailPane(
             Box(
               contentAlignment = Alignment.Center,
               modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .size(40.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Checkbox) { onToggleMilestone(m.id) },
@@ -1432,13 +1515,56 @@ private fun AimDetailPane(
                 }
               }
             }
-            Text(
-              text = m.title,
-              style = MaterialTheme.typography.bodyMedium.copy(
-                textDecoration = if (m.completed) TextDecoration.LineThrough else TextDecoration.None,
-              ),
-              modifier = Modifier.weight(1f),
-            )
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onOpenMilestone(m) }
+                .padding(vertical = 6.dp, horizontal = 4.dp),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = m.title,
+                  style = MaterialTheme.typography.bodyMedium.copy(
+                    textDecoration = if (m.completed) TextDecoration.LineThrough else TextDecoration.None,
+                  ),
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false),
+                )
+                if (mProgress != null) {
+                  Text(
+                    text = "${mProgress.progressPercent}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+              val detailMeta = buildList {
+                m.targetDateKey?.let { add(it) }
+                if (mProgress != null && mProgress.totalTasks > 0) add("${mProgress.completedTasks}/${mProgress.totalTasks} tasks")
+                if (mProgress != null && mProgress.logCount > 0) add("${mProgress.logCount} logs")
+              }
+              if (detailMeta.isNotEmpty()) {
+                Text(
+                  text = detailMeta.joinToString(" · "),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (m.notes.isNotBlank()) {
+                Text(
+                  text = m.notes,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
             if (reorderMode && aim.milestones.size > 1) {
               IconButton(enabled = idx > 0, onClick = { onMoveMilestone(idx, idx - 1) }) {
                 Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(16.dp))

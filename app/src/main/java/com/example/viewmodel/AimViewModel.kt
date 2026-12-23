@@ -12,6 +12,7 @@ import com.example.data.model.AimMetricsCalculator
 import com.example.data.model.AimMilestoneItem
 import com.example.data.model.AimStatus
 import com.example.data.model.AimsViewMode
+import com.example.data.model.JournalEntryItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockItem
 import com.example.data.model.UiState
@@ -56,6 +57,7 @@ class AimViewModel(
   private val blocksFlow: StateFlow<List<TimeBlockItem>>,
   private val isOnlineFlow: StateFlow<Boolean>,
   private val tombstoneStore: SyncTombstoneStore? = null,
+  private val journalEntriesFlow: StateFlow<List<JournalEntryItem>> = MutableStateFlow(emptyList()),
 ) : ViewModel() {
 
   private val _viewMode = MutableStateFlow(AimsViewMode.BY_CATEGORY)
@@ -191,6 +193,57 @@ class AimViewModel(
     blocksFlow,
   ) { aims, tasks, blocks ->
     AimMetricsCalculator.computeLinkedStats(aims = aims, tasks = tasks, blocks = blocks)
+  }
+    .flowOn(Dispatchers.Default)
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Lazily,
+      initialValue = emptyMap(),
+    )
+
+  val aimProgressByAimId: StateFlow<Map<String, AimProgressMetrics>> = combine(
+    allAimsList,
+    tasksFlow,
+    blocksFlow,
+    journalEntriesFlow,
+  ) { aims, tasks, blocks, journals ->
+    aims.associate { aim ->
+      aim.id to MilestoneCalculator.computeAimProgressWithMilestones(
+        aim = aim,
+        tasks = tasks,
+        blocks = blocks,
+        journalEntries = journals,
+      )
+    }
+  }
+    .flowOn(Dispatchers.Default)
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Lazily,
+      initialValue = emptyMap(),
+    )
+
+  val milestoneProgressById: StateFlow<Map<String, MilestoneProgressMetrics>> = combine(
+    allAimsList,
+    tasksFlow,
+    blocksFlow,
+    journalEntriesFlow,
+  ) { aims, tasks, blocks, journals ->
+    buildMap {
+      aims.forEach { aim ->
+        aim.milestones.forEach { ms ->
+          put(
+            ms.id,
+            MilestoneCalculator.computeMilestoneProgress(
+              milestone = ms,
+              tasks = tasks,
+              blocks = blocks,
+              journalEntries = journals,
+            ),
+          )
+        }
+      }
+    }
   }
     .flowOn(Dispatchers.Default)
     .stateIn(
@@ -339,11 +392,57 @@ class AimViewModel(
   }
 
   fun toggleMilestoneCompleted(aim: AimItem, milestoneId: String) {
+    val now = System.currentTimeMillis()
     val updated = aim.milestones.map { item ->
-      if (item.id == milestoneId) item.copy(completed = !item.completed) else item
+      if (item.id == milestoneId) {
+        val nextCompleted = !item.completed
+        item.copy(
+          completed = nextCompleted,
+          completedAtMillis = if (nextCompleted) now else null,
+        )
+      } else {
+        item
+      }
     }
     viewModelScope.launch {
       dataSource.updateAimMilestones(aim.id, updated)
+        .onFailure { err ->
+          _events.tryEmit(AimEvent.ShowError(err.localizedMessage ?: "Could not update milestone."))
+        }
+    }
+  }
+
+  fun updateMilestoneMeta(
+    aim: AimItem,
+    milestoneId: String,
+    title: String,
+    notes: String,
+    targetDateKey: String?,
+  ) {
+    val cleanTitle = title.trim().take(AimItem.MAX_MILESTONE_TITLE_LENGTH)
+    if (cleanTitle.isEmpty()) {
+      _events.tryEmit(AimEvent.ShowError("Please enter a milestone title."))
+      return
+    }
+    val cleanNotes = notes.trim().take(AimMilestoneItem.MAX_NOTES_LENGTH)
+    val dateRegex = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    val cleanTarget = targetDateKey?.trim()?.takeIf { dateRegex.matches(it) }
+    val updated = aim.milestones.map { item ->
+      if (item.id == milestoneId) {
+        item.copy(
+          title = cleanTitle,
+          notes = cleanNotes,
+          targetDateKey = cleanTarget,
+        )
+      } else {
+        item
+      }
+    }
+    viewModelScope.launch {
+      dataSource.updateAimMilestones(aim.id, updated)
+        .onSuccess {
+          _events.tryEmit(AimEvent.ShowMessage("Milestone saved"))
+        }
         .onFailure { err ->
           _events.tryEmit(AimEvent.ShowError(err.localizedMessage ?: "Could not update milestone."))
         }

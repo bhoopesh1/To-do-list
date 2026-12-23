@@ -711,7 +711,7 @@ private fun WeeklyMomentumCard(
         modifier = Modifier.fillMaxWidth(),
       ) {
         Text(
-          text = "7-Day Momentum",
+          text = "This Week (Sun–Sat)",
           style = MaterialTheme.typography.titleMedium,
           color = MaterialTheme.colorScheme.onBackground,
         )

@@ -81,27 +81,39 @@ class AimRepository(
   }
 
   private fun sanitizeMilestones(milestones: List<AimMilestoneItem>): List<AimMilestoneItem> {
+    val dateRegex = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    val seen = HashSet<String>()
     return milestones.mapNotNull { item ->
       val cleanTitle = item.title.trim().take(AimItem.MAX_MILESTONE_TITLE_LENGTH)
       if (cleanTitle.isEmpty()) return@mapNotNull null
       val cleanId = item.id.trim().take(AimMilestoneItem.MAX_ID_LENGTH).ifEmpty {
         UUID.randomUUID().toString().take(24)
       }
+      if (!seen.add(cleanId)) return@mapNotNull null
+      val cleanNotes = item.notes.trim().take(AimMilestoneItem.MAX_NOTES_LENGTH)
+      val cleanTargetDate = item.targetDateKey?.trim()?.takeIf { dateRegex.matches(it) }
+      val cleanCompletedAt = item.completedAtMillis?.takeIf { it >= 0L }
       AimMilestoneItem(
         id = cleanId,
         title = cleanTitle,
         completed = item.completed,
+        notes = cleanNotes,
+        targetDateKey = cleanTargetDate,
+        completedAtMillis = cleanCompletedAt,
       )
     }.take(AimItem.MAX_MILESTONES)
   }
 
   private fun serializeMilestones(milestones: List<AimMilestoneItem>): List<Map<String, Any>> {
     return sanitizeMilestones(milestones).map { m ->
-      mapOf(
-        "id" to m.id,
-        "title" to m.title,
-        "completed" to m.completed,
-      )
+      buildMap {
+        put("id", m.id)
+        put("title", m.title)
+        put("completed", m.completed)
+        if (m.notes.isNotEmpty()) put("notes", m.notes)
+        m.targetDateKey?.let { put("targetDateKey", it) }
+        m.completedAtMillis?.let { put("completedAtMillis", it) }
+      }
     }
   }
 

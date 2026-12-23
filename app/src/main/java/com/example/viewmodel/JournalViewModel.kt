@@ -164,12 +164,20 @@ class JournalViewModel(
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String? = editingEntry?.aimId,
+    milestoneId: String? = editingEntry?.milestoneId,
+    progressPercent: Int? = editingEntry?.progressPercent,
   ) {
     val cleanTitle = title.trim()
     if (cleanTitle.isEmpty()) {
       _events.tryEmit(JournalEvent.ShowError("Please add a headline for your journal entry."))
       return
     }
+    val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanMilestoneId = if (cleanAimId != null) {
+      milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+    } else null
+    val cleanProgress = progressPercent?.coerceIn(0, 100)
     viewModelScope.launch {
       val result = if (editingEntry == null) {
         dataSource.createJournalEntry(
@@ -183,6 +191,9 @@ class JournalViewModel(
           promptAnswer = promptAnswer,
           tags = tags,
           pinned = pinned,
+          aimId = cleanAimId,
+          milestoneId = cleanMilestoneId,
+          progressPercent = cleanProgress,
         ).map { createdId ->
           _selectedEntryId.value = createdId
         }
@@ -199,6 +210,9 @@ class JournalViewModel(
           promptAnswer = promptAnswer,
           tags = tags,
           pinned = pinned,
+          aimId = cleanAimId,
+          milestoneId = cleanMilestoneId,
+          progressPercent = cleanProgress,
         )
       }
 
@@ -253,6 +267,9 @@ class JournalViewModel(
         promptAnswer = entry.promptAnswer,
         tags = entry.tags,
         pinned = entry.pinned,
+        aimId = entry.aimId,
+        milestoneId = entry.milestoneId,
+        progressPercent = entry.progressPercent,
       ).onFailure { err ->
         _events.tryEmit(JournalEvent.ShowError(err.localizedMessage ?: "Could not restore journal entry."))
       }

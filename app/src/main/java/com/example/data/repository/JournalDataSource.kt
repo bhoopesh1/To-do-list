@@ -30,6 +30,9 @@ interface JournalDataSource {
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String? = null,
+    milestoneId: String? = null,
+    progressPercent: Int? = null,
   ): Result<String>
 
   suspend fun updateJournalEntry(
@@ -44,6 +47,9 @@ interface JournalDataSource {
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String? = null,
+    milestoneId: String? = null,
+    progressPercent: Int? = null,
   ): Result<Unit>
 
   suspend fun togglePinned(entryId: String, pinned: Boolean): Result<Unit>
@@ -71,6 +77,9 @@ class FirestoreJournalDataSource(
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String?,
+    milestoneId: String?,
+    progressPercent: Int?,
   ): Result<String> = repository.createJournalEntry(
     userId = userId,
     dayKey = dayKey,
@@ -83,6 +92,9 @@ class FirestoreJournalDataSource(
     promptAnswer = promptAnswer,
     tags = tags,
     pinned = pinned,
+    aimId = aimId,
+    milestoneId = milestoneId,
+    progressPercent = progressPercent,
   )
 
   override suspend fun updateJournalEntry(
@@ -97,6 +109,9 @@ class FirestoreJournalDataSource(
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String?,
+    milestoneId: String?,
+    progressPercent: Int?,
   ): Result<Unit> = repository.updateJournalEntry(
     userId = userId,
     entryId = entryId,
@@ -110,6 +125,9 @@ class FirestoreJournalDataSource(
     promptAnswer = promptAnswer,
     tags = tags,
     pinned = pinned,
+    aimId = aimId,
+    milestoneId = milestoneId,
+    progressPercent = progressPercent,
   )
 
   override suspend fun togglePinned(entryId: String, pinned: Boolean): Result<Unit> =
@@ -208,6 +226,11 @@ private class SharedGuestJournalStore(private val storageFile: File) {
               promptAnswer = obj.optString("promptAnswer"),
               tags = tags,
               pinned = obj.optBoolean("pinned", false),
+              aimId = obj.optString("aimId", "").trim().takeIf { it.isNotEmpty() }?.take(128),
+              milestoneId = obj.optString("milestoneId", "").trim().takeIf { it.isNotEmpty() }?.take(128),
+              progressPercent = if (obj.has("progressPercent") && !obj.isNull("progressPercent")) {
+                obj.optInt("progressPercent", -1).takeIf { it in 0..100 }
+              } else null,
               createdAt = createdMillis?.let { Timestamp(Date(it)) },
               updatedAt = updatedMillis?.let { Timestamp(Date(it)) },
             )
@@ -235,6 +258,9 @@ private class SharedGuestJournalStore(private val storageFile: File) {
         put("promptAnswer", entry.promptAnswer)
         put("tags", JSONArray(entry.tags))
         put("pinned", entry.pinned)
+        entry.aimId?.takeIf { it.isNotBlank() }?.let { put("aimId", it) }
+        entry.milestoneId?.takeIf { it.isNotBlank() }?.let { put("milestoneId", it) }
+        entry.progressPercent?.let { put("progressPercent", it.coerceIn(0, 100)) }
         entry.createdAt?.toDate()?.time?.let { put("createdAtMillis", it) }
         entry.updatedAt?.toDate()?.time?.let { put("updatedAtMillis", it) }
       }
@@ -285,6 +311,9 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String?,
+    milestoneId: String?,
+    progressPercent: Int?,
   ): Result<String> = runCatching {
     val cleanTitle = title.trim()
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= JournalEntryItem.MAX_TITLE_LENGTH) {
@@ -311,6 +340,9 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
       promptAnswer = promptAnswer.trim().take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
       tags = cleanTags,
       pinned = pinned,
+      aimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+      milestoneId = milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+      progressPercent = progressPercent?.coerceIn(0, 100),
       createdAt = now,
       updatedAt = now,
     )
@@ -330,6 +362,9 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String?,
+    milestoneId: String?,
+    progressPercent: Int?,
   ): Result<Unit> = runCatching {
     val cleanTitle = title.trim()
     require(cleanTitle.isNotEmpty() && cleanTitle.length <= JournalEntryItem.MAX_TITLE_LENGTH) {
@@ -356,6 +391,9 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
             promptAnswer = promptAnswer.trim().take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
             tags = cleanTags,
             pinned = pinned,
+            aimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+            milestoneId = milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+            progressPercent = progressPercent?.coerceIn(0, 100),
             updatedAt = now,
           )
         } else existing
@@ -408,6 +446,9 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
         promptAnswer = entry.promptAnswer.trim().take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
         tags = cleanTags,
         pinned = entry.pinned,
+        aimId = entry.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        milestoneId = entry.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        progressPercent = entry.progressPercent?.coerceIn(0, 100),
         createdAt = if (idx >= 0) list[idx].createdAt ?: entry.createdAt ?: nowTs else entry.createdAt ?: nowTs,
         updatedAt = nowTs,
       )

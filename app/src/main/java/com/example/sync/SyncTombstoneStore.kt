@@ -34,6 +34,19 @@ class SyncTombstoneStore private constructor(private val storageFile: File) {
     }
   }
 
+  suspend fun recordTaskDeletionsBatch(
+    taskIds: List<String>,
+    deletedAtMillis: Long = System.currentTimeMillis(),
+  ) {
+    val cleanIds = taskIds.filter { it.isNotBlank() }
+    if (cleanIds.isEmpty()) return
+    mutateLocked { current ->
+      val next = current.deletedTasks.toMutableMap()
+      cleanIds.forEach { next[it] = deletedAtMillis }
+      current.copy(deletedTasks = next)
+    }
+  }
+
   suspend fun clearTaskDeletion(taskId: String) {
     if (taskId.isBlank()) return
     mutateLocked { current ->

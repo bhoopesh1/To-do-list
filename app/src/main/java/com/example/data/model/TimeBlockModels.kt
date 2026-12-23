@@ -277,12 +277,16 @@ object TimeBlockTimelineLayout {
     durationMinutes: Int,
     dayEndMinute: Int = 1440,
     excludingBlockId: String? = null,
+    dayStartMinute: Int = 0,
   ): Int? {
     val safeDuration = durationMinutes.coerceAtLeast(TimeBlockItem.MIN_DURATION_MINUTES)
+    val safeWindowStart = dayStartMinute.coerceIn(0, 1439)
+    val safeWindowEnd = dayEndMinute.coerceIn(safeWindowStart, 1440)
+    val maxStart = (safeWindowEnd - safeDuration).coerceAtLeast(safeWindowStart)
     val ordered = dayBlocks
       .filter { it.id != excludingBlockId }
       .sortedBy { it.startMinuteOfDay }
-    var candidate = preferredStartMinute.coerceIn(0, 1439)
+    var candidate = preferredStartMinute.coerceIn(safeWindowStart, maxStart)
     for (block in ordered) {
       val blockStart = block.startMinuteOfDay
       val blockEnd = block.startMinuteOfDay + block.durationMinutes
@@ -293,7 +297,7 @@ object TimeBlockTimelineLayout {
         candidate = blockEnd
       }
     }
-    return if (candidate + safeDuration <= dayEndMinute && candidate < 1440) candidate else null
+    return if (candidate >= safeWindowStart && candidate + safeDuration <= safeWindowEnd && candidate < 1440) candidate else null
   }
 
   fun countCoveredSlots(

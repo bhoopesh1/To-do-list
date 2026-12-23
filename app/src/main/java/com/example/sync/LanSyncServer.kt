@@ -23,6 +23,7 @@ class LanSyncServer(
   private val onSyncExchange: suspend (SyncPayloadDto) -> SyncPayloadDto,
   private val onActivityEvent: (SyncActivityEntry) -> Unit = {},
   private val onPeerSeen: (String) -> Unit = {},
+  private val localFallbacksProvider: () -> Map<String, Long> = { emptyMap() },
 ) {
   private var serverSocket: ServerSocket? = null
   private var acceptJob: Job? = null
@@ -128,7 +129,7 @@ class LanSyncServer(
         when {
           request.method == "GET" && path == "/api/v1/snapshot" -> {
             val snapshot = onGetSnapshot()
-            val body = SyncProtocolCodec.encodeSyncPayload(snapshot)
+            val body = SyncProtocolCodec.encodeSyncPayload(snapshot, localFallbacksProvider())
             writeJsonResponse(output, 200, "OK", body)
             emitIncoming("GET", path, peerIp, 200, "Desktop pulled ${snapshot.tasks.size}T/${snapshot.timeBlocks.size}B/${snapshot.journalEntries.size}J", true)
           }
@@ -144,7 +145,7 @@ class LanSyncServer(
               return
             }
             val merged = onSyncExchange(incoming)
-            val responseBody = SyncProtocolCodec.encodeSyncPayload(merged)
+            val responseBody = SyncProtocolCodec.encodeSyncPayload(merged, localFallbacksProvider())
             writeJsonResponse(output, 200, "OK", responseBody)
             emitIncoming(
               "POST",

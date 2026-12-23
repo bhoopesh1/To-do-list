@@ -75,6 +75,7 @@ class DesktopSyncCoordinator(
     onSyncExchange = { incoming -> applyRemoteAndBuildMerged(incoming, sourceName = "Windows Desktop") },
     onActivityEvent = ::recordActivityEvent,
     onPeerSeen = ::handleIncomingPeerSeen,
+    localFallbacksProvider = { localMutationFallbacks.toMap() },
   )
 
   fun start() {
@@ -103,11 +104,11 @@ class DesktopSyncCoordinator(
     scope.launch {
       combine(tasksFlow, blocksFlow, journalFlow, aimsFlow, ledgerFlow) { tasks, blocks, journal, aims, ledger ->
         val now = System.currentTimeMillis()
-        tasks.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
-        blocks.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
-        journal.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
-        aims.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
-        ledger.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) }
+        tasks.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) else localMutationFallbacks.remove(it.id) }
+        blocks.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) else localMutationFallbacks.remove(it.id) }
+        journal.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) else localMutationFallbacks.remove(it.id) }
+        aims.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) else localMutationFallbacks.remove(it.id) }
+        ledger.forEach { if (it.updatedAt == null) localMutationFallbacks.putIfAbsent(it.id, now) else localMutationFallbacks.remove(it.id) }
         "${tasks.hashCode()}_${blocks.hashCode()}_${journal.hashCode()}_${aims.hashCode()}_${ledger.hashCode()}"
       }.collectLatest { signature ->
         val prev = lastKnownSignature
@@ -202,6 +203,10 @@ class DesktopSyncCoordinator(
   fun refreshWifiStatus() {
     wifiMonitor.refreshWifiStateNow()
     discoverDesktopHostsNow()
+  }
+
+  suspend fun recordDeletedTasks(taskIds: List<String>) {
+    tombstoneStore.recordTaskDeletionsBatch(taskIds)
   }
 
   fun discoverDesktopHostsNow() {
@@ -770,6 +775,7 @@ class DesktopSyncCoordinator(
           pairingToken = token,
           outgoingPayload = outgoing,
           socketFactory = wifiSocketFactory,
+          localTimestampFallbacks = localMutationFallbacks.toMap(),
         )
         remoteResult.onSuccess { remotePayload ->
           val merged = applyRemoteAndBuildMerged(remotePayload, sourceName = "Windows Desktop")

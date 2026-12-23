@@ -147,7 +147,7 @@ object SyncProtocolCodec {
 
   private fun taskToJson(task: TaskItem, fallbackMillis: Long?): JSONObject {
     val created = task.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
-    val updated = task.updatedAt?.toDate()?.time ?: created
+    val updated = task.updatedAt?.toDate()?.time ?: fallbackMillis ?: created
     return JSONObject().apply {
       put("id", task.id)
       put("title", task.title)
@@ -155,6 +155,7 @@ object SyncProtocolCodec {
       put("priority", task.priorityTier.name)
       put("category", task.category)
       if (!task.aimId.isNullOrBlank()) put("aimId", task.aimId)
+      if (!task.milestoneId.isNullOrBlank()) put("milestoneId", task.milestoneId)
       if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
       put("reminderEnabled", task.reminderEnabled)
       put("dailyReminderEnabled", task.dailyReminderEnabled)
@@ -376,6 +377,9 @@ object SyncProtocolCodec {
     val aimId = if (obj.has("aimId") && !obj.isNull("aimId")) {
       sanitizeId(obj.optString("aimId"))
     } else null
+    val milestoneId = if (aimId != null && obj.has("milestoneId") && !obj.isNull("milestoneId")) {
+      sanitizeId(obj.optString("milestoneId"))?.take(64)
+    } else null
 
     val randomCount = obj.optInt("dailyReminderRandomCount", 2).coerceIn(
       TaskItem.MIN_RANDOM_DAILY_COUNT,
@@ -392,6 +396,7 @@ object SyncProtocolCodec {
       category = obj.optString("category", "").trim().take(TaskItem.MAX_CATEGORY_LENGTH)
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
       aimId = aimId,
+      milestoneId = milestoneId,
       dueAtMillis = dueAt,
       reminderEnabled = obj.optBoolean("reminderEnabled", false) && dueAt != null && !completed,
       dailyReminderEnabled = obj.optBoolean("dailyReminderEnabled", false),
@@ -414,7 +419,7 @@ object SyncProtocolCodec {
 
   private fun blockToJson(block: TimeBlockItem, fallbackMillis: Long?): JSONObject {
     val created = block.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
-    val updated = block.updatedAt?.toDate()?.time ?: created
+    val updated = block.updatedAt?.toDate()?.time ?: fallbackMillis ?: created
     return JSONObject().apply {
       put("id", block.id)
       put("title", block.title)
@@ -477,7 +482,7 @@ object SyncProtocolCodec {
 
   private fun journalToJson(entry: JournalEntryItem, fallbackMillis: Long?): JSONObject {
     val created = entry.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
-    val updated = entry.updatedAt?.toDate()?.time ?: created
+    val updated = entry.updatedAt?.toDate()?.time ?: fallbackMillis ?: created
     return JSONObject().apply {
       put("id", entry.id)
       put("dayKey", entry.dayKey)
@@ -490,6 +495,9 @@ object SyncProtocolCodec {
       put("promptAnswer", entry.promptAnswer)
       put("tags", JSONArray(entry.tags))
       put("pinned", entry.pinned)
+      if (!entry.aimId.isNullOrBlank()) put("aimId", entry.aimId)
+      if (!entry.milestoneId.isNullOrBlank()) put("milestoneId", entry.milestoneId)
+      if (entry.progressPercent != null) put("progressPercent", entry.progressPercent.coerceIn(0, 100))
       put("createdAtMillis", created)
       put("updatedAtMillis", updated)
     }
@@ -515,6 +523,16 @@ object SyncProtocolCodec {
       ?: createdMillis
       ?: System.currentTimeMillis()
 
+    val aimId = if (obj.has("aimId") && !obj.isNull("aimId")) {
+      sanitizeId(obj.optString("aimId"))
+    } else null
+    val milestoneId = if (aimId != null && obj.has("milestoneId") && !obj.isNull("milestoneId")) {
+      sanitizeId(obj.optString("milestoneId"))?.take(64)
+    } else null
+    val progressPercent = if (obj.has("progressPercent") && !obj.isNull("progressPercent")) {
+      obj.optInt("progressPercent", -1).takeIf { it in 0..100 }
+    } else null
+
     return JournalEntryItem(
       id = id,
       dayKey = dayKey,
@@ -529,6 +547,9 @@ object SyncProtocolCodec {
         .take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
       tags = tags,
       pinned = obj.optBoolean("pinned", false),
+      aimId = aimId,
+      milestoneId = milestoneId,
+      progressPercent = progressPercent,
       createdAt = createdMillis?.let { Timestamp(Date(it)) },
       updatedAt = Timestamp(Date(updatedMillis)),
     )
@@ -536,7 +557,7 @@ object SyncProtocolCodec {
 
   private fun aimToJson(aim: AimItem, fallbackMillis: Long?): JSONObject {
     val created = aim.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
-    val updated = aim.updatedAt?.toDate()?.time ?: created
+    val updated = aim.updatedAt?.toDate()?.time ?: fallbackMillis ?: created
     val customYears = aim.customHorizonYears
     val wireHorizon = when (aim.horizonTier) {
       AimHorizon.THIS_MONTH -> "1M"
@@ -576,6 +597,9 @@ object SyncProtocolCodec {
                 put("id", milestone.id)
                 put("title", milestone.title)
                 put("completed", milestone.completed)
+                if (milestone.notes.isNotBlank()) put("notes", milestone.notes.trim().take(AimMilestoneItem.MAX_NOTES_LENGTH))
+                milestone.targetDateKey?.trim()?.takeIf { DAY_KEY_REGEX.matches(it) }?.let { put("targetDateKey", it) }
+                milestone.completedAtMillis?.takeIf { it >= 0L }?.let { put("completedAtMillis", it) }
               },
             )
           }
@@ -602,11 +626,22 @@ object SyncProtocolCodec {
           val mTitle = m.optString("title").trim().take(AimItem.MAX_MILESTONE_TITLE_LENGTH)
           if (mTitle.isEmpty()) continue
           val mId = sanitizeId(m.optString("id"))?.take(AimMilestoneItem.MAX_ID_LENGTH) ?: "m_${i + 1}"
+          val mCompleted = m.optBoolean("completed", false)
+          val mNotes = m.optString("notes", "").trim().take(AimMilestoneItem.MAX_NOTES_LENGTH)
+          val mTargetDateKey = if (m.has("targetDateKey") && !m.isNull("targetDateKey")) {
+            m.optString("targetDateKey").trim().takeIf { DAY_KEY_REGEX.matches(it) }
+          } else null
+          val mCompletedAt = if (mCompleted && m.has("completedAtMillis") && !m.isNull("completedAtMillis")) {
+            m.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
+          } else null
           add(
             AimMilestoneItem(
               id = mId,
               title = mTitle,
-              completed = m.optBoolean("completed", false),
+              completed = mCompleted,
+              notes = mNotes,
+              targetDateKey = mTargetDateKey,
+              completedAtMillis = mCompletedAt,
             ),
           )
         }
@@ -665,7 +700,7 @@ object SyncProtocolCodec {
 
   private fun ledgerToJson(entry: LedgerEntryItem, fallbackMillis: Long?): JSONObject {
     val created = entry.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
-    val updated = entry.updatedAt?.toDate()?.time ?: created
+    val updated = entry.updatedAt?.toDate()?.time ?: fallbackMillis ?: created
     return JSONObject().apply {
       put("id", entry.id)
       put("type", entry.entryType.name)
@@ -859,6 +894,7 @@ Sync JSON Body (used for both POST request & response):
       "notes": "",
       "priority": "HIGH",
       "category": "Work",
+      "aimId": "win_aim_1",
       "dueAtMillis": null,
       "reminderEnabled": false,
       "dailyReminderEnabled": false,
@@ -870,8 +906,18 @@ Sync JSON Body (used for both POST request & response):
       "dailyReminderRandomEndHour": 21,
       "completed": false,
       "completedAtMillis": null,
+      "taskType": "STANDARD",
+      "priorityBySubtasks": false,
+      "dailyLogs": [],
       "subtasks": [
-        { "id": "sub_1", "title": "Draft outline", "completed": false, "dueAtMillis": null, "reminderEnabled": false }
+        {
+          "id": "sub_1",
+          "title": "Draft outline",
+          "completed": false,
+          "dueAtMillis": null,
+          "reminderEnabled": false,
+          "children": []
+        }
       ],
       "createdAtMillis": 1733600000000,
       "updatedAtMillis": 1733600000000
@@ -888,6 +934,8 @@ Sync JSON Body (used for both POST request & response):
       "priority": "HIGH",
       "category": "Work",
       "linkedTaskId": "win_task_1",
+      "linkedSubtaskId": "sub_1",
+      "aimId": "win_aim_1",
       "completed": false,
       "createdAtMillis": 1733600000000,
       "updatedAtMillis": 1733600000000
@@ -902,6 +950,7 @@ Sync JSON Body (used for both POST request & response):
       "category": "Work",
       "priority": "MEDIUM",
       "horizon": "3M",
+      "horizonYears": null,
       "status": "ACTIVE",
       "targetDateKey": null,
       "milestones": [

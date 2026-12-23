@@ -114,10 +114,14 @@ data class AimMilestoneItem(
   val id: String = "",
   val title: String = "",
   val completed: Boolean = false,
+  val notes: String = "",
+  val targetDateKey: String? = null,
+  val completedAtMillis: Long? = null,
 ) {
   companion object {
     const val MAX_ID_LENGTH = 64
     const val MAX_TITLE_LENGTH = 120
+    const val MAX_NOTES_LENGTH = 600
   }
 }
 
@@ -341,6 +345,7 @@ object AimMetricsCalculator {
     aims: List<AimItem>,
     tasks: List<TaskItem>,
     blocks: List<TimeBlockItem>,
+    todayKey: String = TimeBlockFormatters.dayKeyForMillis(),
   ): Map<String, AimLinkedStats> {
     if (aims.isEmpty()) return emptyMap()
     val tasksByAim = tasks.filter { !it.aimId.isNullOrBlank() }.groupBy { it.aimId!! }
@@ -360,7 +365,9 @@ object AimMetricsCalculator {
     return aims.associate { aim ->
       val linkedTasks = tasksByAim[aim.id].orEmpty()
       val linkedBlocks = blocksByAim[aim.id].orEmpty()
-      val completedTasks = linkedTasks.count { it.completed }
+      val completedTasks = linkedTasks.count { task ->
+        if (task.isGeneral) task.dailyLogs.any { it.dayKey == todayKey && it.completed } else task.completed
+      }
       aim.id to AimLinkedStats(
         activeTasks = linkedTasks.size - completedTasks,
         completedTasks = completedTasks,
@@ -375,6 +382,7 @@ object AimMetricsCalculator {
     aims: List<AimItem>,
     tasks: List<TaskItem>,
     blocks: List<TimeBlockItem>,
+    todayKey: String = TimeBlockFormatters.dayKeyForMillis(),
   ): AimDashboardMetrics {
     val activeAims = aims.filter { it.statusTier == AimStatus.ACTIVE }
     val pausedCount = aims.count { it.statusTier == AimStatus.PAUSED }
@@ -386,8 +394,11 @@ object AimMetricsCalculator {
       progressPool.sumOf { it.milestoneProgress.toDouble() }.toFloat() / progressPool.size.toFloat()
     }
     val activeAimIds = activeAims.map { it.id }.toSet()
-    val linkedActiveTasksCount = tasks.count { !it.completed && it.aimId in activeAimIds }
-    val statsByAim = computeLinkedStats(activeAims, tasks, blocks)
+    val linkedActiveTasksCount = tasks.count { task ->
+      val doneToday = if (task.isGeneral) task.dailyLogs.any { it.dayKey == todayKey && it.completed } else task.completed
+      !doneToday && task.aimId in activeAimIds
+    }
+    val statsByAim = computeLinkedStats(activeAims, tasks, blocks, todayKey)
     val spotlight = activeAims
       .sortedWith(
         compareBy<AimItem>(

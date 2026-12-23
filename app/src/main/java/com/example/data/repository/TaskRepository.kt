@@ -237,6 +237,7 @@ class TaskRepository(
     dailyReminderRandomEndHour: Int = 21,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
+    milestoneId: String? = null,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry> = emptyList(),
@@ -250,6 +251,9 @@ class TaskRepository(
       val cleanNotes = notes.trim()
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
       val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanMilestoneId = if (cleanAimId != null) {
+        milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+      } else null
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
       val safeRandomCount = dailyReminderRandomCount.coerceIn(
@@ -283,6 +287,7 @@ class TaskRepository(
         "priority" to priority.name,
         "category" to cleanCategory,
         "aimId" to cleanAimId,
+        "milestoneId" to cleanMilestoneId,
         "dueAtMillis" to dueAtMillis,
         "reminderEnabled" to (reminderEnabled && dueAtMillis != null),
         "dailyReminderEnabled" to dailyReminderEnabled,
@@ -336,6 +341,7 @@ class TaskRepository(
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
+    milestoneId: String? = null,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>? = null,
@@ -350,6 +356,9 @@ class TaskRepository(
       val cleanNotes = notes.trim()
       val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
       val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanMilestoneId = if (cleanAimId != null) {
+        milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+      } else null
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
       val safeRandomCount = dailyReminderRandomCount.coerceIn(
@@ -387,6 +396,7 @@ class TaskRepository(
         put("priority", priority.name)
         put("category", cleanCategory)
         put("aimId", cleanAimId ?: FieldValue.delete())
+        put("milestoneId", cleanMilestoneId ?: FieldValue.delete())
         put("dueAtMillis", dueAtMillis ?: FieldValue.delete())
         put("reminderEnabled", reminderEnabled && dueAtMillis != null && !completed)
         put("dailyReminderEnabled", dailyReminderEnabled)
@@ -540,6 +550,32 @@ class TaskRepository(
     }
   }
 
+  suspend fun deleteTasksBatch(userId: String, taskIds: List<String>): Result<Unit> {
+    if (taskIds.isEmpty()) return Result.success(Unit)
+    val docPath = "users/$userId/tasks"
+    return try {
+      val activeUid = requireUserId()
+      check(activeUid == userId) { "Signed-in user changed; refusing cross-user delete." }
+      val col = db.collection("users").document(userId).collection("tasks")
+      for (chunk in taskIds.chunked(400)) {
+        val batch = db.batch()
+        chunk.forEach { id ->
+          if (id.isNotBlank()) batch.delete(col.document(id))
+        }
+        val task = batch.commit().addOnFailureListener { e ->
+          handleFirestoreError(e, OperationType.DELETE, docPath)
+        }
+        withTimeoutOrNull(2000L) { task.await() }
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, docPath)
+      Result.failure(e)
+    }
+  }
+
   suspend fun upsertTaskFromSync(
     userId: String,
     task: TaskItem,
@@ -568,6 +604,7 @@ class TaskRepository(
         existingCompletedAtMillis = task.completedAtMillis?.takeIf { it >= 0L },
         subtasks = task.subtasks,
         aimId = task.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        milestoneId = task.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
         taskType = task.taskTypeEnum,
         priorityBySubtasks = task.priorityBySubtasks,
         dailyLogs = task.dailyLogs,
@@ -587,6 +624,9 @@ class TaskRepository(
       val cleanCategory = task.category.trim().take(TaskItem.MAX_CATEGORY_LENGTH)
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
       val cleanAimId = task.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanMilestoneId = if (cleanAimId != null) {
+        task.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+      } else null
       val safeDue = task.dueAtMillis?.takeIf { it >= 0L }
       val safeCompletedAt = if (task.completed) {
         task.completedAtMillis?.takeIf { it >= 0L } ?: System.currentTimeMillis()
@@ -609,6 +649,7 @@ class TaskRepository(
         "priority" to task.priorityTier.name,
         "category" to cleanCategory,
         "aimId" to cleanAimId,
+        "milestoneId" to cleanMilestoneId,
         "dueAtMillis" to safeDue,
         "reminderEnabled" to (task.reminderEnabled && safeDue != null && !task.completed),
         "dailyReminderEnabled" to task.dailyReminderEnabled,

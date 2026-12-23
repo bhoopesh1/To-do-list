@@ -141,6 +141,59 @@ object SyncMergeEngine {
     }
   }
 
+  fun mergeDailyLogs(
+    localLogs: List<com.example.data.model.DailyTaskLogEntry>,
+    remoteLogs: List<com.example.data.model.DailyTaskLogEntry>,
+  ): List<com.example.data.model.DailyTaskLogEntry> {
+    if (localLogs.isEmpty()) return remoteLogs.sortedByDescending { it.dayKey }.take(com.example.data.model.DailyTaskLogEntry.MAX_LOGS)
+    if (remoteLogs.isEmpty()) return localLogs.sortedByDescending { it.dayKey }.take(com.example.data.model.DailyTaskLogEntry.MAX_LOGS)
+
+    val byDay = linkedMapOf<String, com.example.data.model.DailyTaskLogEntry>()
+    val allDays = LinkedHashSet<String>().apply {
+      localLogs.forEach { add(it.dayKey) }
+      remoteLogs.forEach { add(it.dayKey) }
+    }
+    val localByDay = localLogs.associateBy { it.dayKey }
+    val remoteByDay = remoteLogs.associateBy { it.dayKey }
+
+    for (dayKey in allDays) {
+      val local = localByDay[dayKey]
+      val remote = remoteByDay[dayKey]
+      when {
+        local != null && remote == null -> byDay[dayKey] = local
+        remote != null && local == null -> byDay[dayKey] = remote
+        local != null && remote != null -> {
+          val localTs = local.updatedAtMillis ?: 0L
+          val remoteTs = remote.updatedAtMillis ?: 0L
+          val winner = when {
+            remoteTs > localTs -> remote
+            localTs > remoteTs -> local
+            else -> {
+              val note = remote.note.ifBlank { local.note }
+              com.example.data.model.DailyTaskLogEntry(
+                dayKey = dayKey,
+                note = note.take(com.example.data.model.DailyTaskLogEntry.MAX_NOTE_LENGTH),
+                completed = local.completed || remote.completed,
+                completedSubtaskIds = (local.completedSubtaskIds + remote.completedSubtaskIds)
+                  .distinct()
+                  .take(com.example.data.model.DailyTaskLogEntry.MAX_COMPLETED_SUBTASK_IDS),
+                completedChildKeys = (local.completedChildKeys + remote.completedChildKeys)
+                  .distinct()
+                  .take(com.example.data.model.DailyTaskLogEntry.MAX_COMPLETED_CHILD_KEYS),
+                updatedAtMillis = maxOf(localTs, remoteTs).takeIf { it > 0L },
+              )
+            }
+          }
+          byDay[dayKey] = winner
+        }
+      }
+    }
+
+    return byDay.values
+      .sortedByDescending { it.dayKey }
+      .take(com.example.data.model.DailyTaskLogEntry.MAX_LOGS)
+  }
+
   fun computeMergePlan(
     localTasks: List<TaskItem>,
     localBlocks: List<TimeBlockItem>,
@@ -159,24 +212,60 @@ object SyncMergeEngine {
       idSelector = { it.id },
       updatedAtSelector = { item ->
         item.updatedAt?.toDate()?.time
-          ?: item.createdAt?.toDate()?.time
           ?: localTimestampFallbacks[item.id]
+          ?: item.createdAt?.toDate()?.time
           ?: 0L
       },
     )
 
     val localTasksById = localTasks.associateBy { it.id }
-    val preservedUpserts = rawTaskPlan.upsertsFromRemote.map { target ->
+    val remoteTasksById = remotePayload.tasks.associateBy { it.id }
+    val upsertTaskIds = rawTaskPlan.upsertsFromRemote.mapTo(HashSet()) { it.item.id }
+    val mergedTaskUpserts = mutableListOf<UpsertTarget<TaskItem>>()
+
+    // Handle remote-wins upserts with reminder, aimId, and dailyLogs preservation
+    for (target in rawTaskPlan.upsertsFromRemote) {
       val localMatch = localTasksById[target.item.id]
       if (localMatch != null) {
-        target.copy(item = preserveSubtaskReminders(localMatch, target.item))
+        var merged = preserveSubtaskReminders(localMatch, target.item)
+        if (merged.aimId.isNullOrBlank() && !localMatch.aimId.isNullOrBlank()) {
+          merged = merged.copy(aimId = localMatch.aimId)
+        }
+        if (merged.milestoneId.isNullOrBlank() && !localMatch.milestoneId.isNullOrBlank() &&
+          !merged.aimId.isNullOrBlank() && merged.aimId == localMatch.aimId
+        ) {
+          merged = merged.copy(milestoneId = localMatch.milestoneId)
+        }
+        if (localMatch.isGeneral || merged.isGeneral) {
+          val combinedLogs = mergeDailyLogs(localMatch.dailyLogs, merged.dailyLogs)
+          if (combinedLogs != merged.dailyLogs) {
+            merged = merged.copy(dailyLogs = combinedLogs)
+          }
+        }
+        mergedTaskUpserts += target.copy(item = merged)
       } else {
-        target
+        mergedTaskUpserts += target
       }
     }
-    val preservedUpsertMap = preservedUpserts.associateBy { it.item.id }
+
+    // Also pull in newer/missing dailyLogs from remote when local task won LWW
+    for (localTask in localTasks) {
+      if (localTask.id in upsertTaskIds) continue
+      if (localTask.id in rawTaskPlan.deletesLocally) continue
+      val remoteMatch = remoteTasksById[localTask.id] ?: continue
+      if (!localTask.isGeneral && !remoteMatch.isGeneral) continue
+      val combinedLogs = mergeDailyLogs(localTask.dailyLogs, remoteMatch.dailyLogs)
+      if (combinedLogs != localTask.dailyLogs) {
+        mergedTaskUpserts += UpsertTarget(
+          item = localTask.copy(dailyLogs = combinedLogs),
+          existsLocally = true,
+        )
+      }
+    }
+
+    val preservedUpsertMap = mergedTaskUpserts.associateBy { it.item.id }
     val taskPlan = rawTaskPlan.copy(
-      upsertsFromRemote = preservedUpserts,
+      upsertsFromRemote = mergedTaskUpserts,
       mergedItems = rawTaskPlan.mergedItems.map { item ->
         preservedUpsertMap[item.id]?.item ?: item
       },
@@ -190,16 +279,24 @@ object SyncMergeEngine {
       idSelector = { it.id },
       updatedAtSelector = { item ->
         item.updatedAt?.toDate()?.time
-          ?: item.createdAt?.toDate()?.time
           ?: localTimestampFallbacks[item.id]
+          ?: item.createdAt?.toDate()?.time
           ?: 0L
       },
     )
     val localBlocksById = localBlocks.associateBy { it.id }
     val preservedBlockUpserts = rawBlockPlan.upsertsFromRemote.map { target ->
       val localMatch = localBlocksById[target.item.id]
-      if (localMatch != null && target.item.linkedSubtaskId.isNullOrBlank() && !localMatch.linkedSubtaskId.isNullOrBlank()) {
-        target.copy(item = target.item.copy(linkedSubtaskId = localMatch.linkedSubtaskId))
+      if (localMatch != null) {
+        val keepSubtaskId = if (target.item.linkedSubtaskId.isNullOrBlank() && !localMatch.linkedSubtaskId.isNullOrBlank()) {
+          localMatch.linkedSubtaskId
+        } else target.item.linkedSubtaskId
+        val keepAimId = if (target.item.aimId.isNullOrBlank() && !localMatch.aimId.isNullOrBlank()) {
+          localMatch.aimId
+        } else target.item.aimId
+        if (keepSubtaskId != target.item.linkedSubtaskId || keepAimId != target.item.aimId) {
+          target.copy(item = target.item.copy(linkedSubtaskId = keepSubtaskId, aimId = keepAimId))
+        } else target
       } else {
         target
       }
@@ -210,7 +307,7 @@ object SyncMergeEngine {
       mergedItems = rawBlockPlan.mergedItems.map { preservedBlockMap[it.id]?.item ?: it },
     )
 
-    val journalPlan = mergeDomain(
+    val rawJournalPlan = mergeDomain(
       localItems = localJournalEntries,
       remoteItems = remotePayload.journalEntries,
       localTombstones = localTombstones.deletedJournalEntries,
@@ -218,13 +315,38 @@ object SyncMergeEngine {
       idSelector = { it.id },
       updatedAtSelector = { item ->
         item.updatedAt?.toDate()?.time
-          ?: item.createdAt?.toDate()?.time
           ?: localTimestampFallbacks[item.id]
+          ?: item.createdAt?.toDate()?.time
           ?: 0L
       },
     )
+    val localJournalsById = localJournalEntries.associateBy { it.id }
+    val preservedJournalUpserts = rawJournalPlan.upsertsFromRemote.map { target ->
+      val localMatch = localJournalsById[target.item.id]
+      if (localMatch != null) {
+        val keepAimId = if (target.item.aimId.isNullOrBlank() && !localMatch.aimId.isNullOrBlank()) {
+          localMatch.aimId
+        } else target.item.aimId
+        val keepMilestoneId = if (
+          target.item.milestoneId.isNullOrBlank() &&
+          !localMatch.milestoneId.isNullOrBlank() &&
+          !keepAimId.isNullOrBlank() && keepAimId == localMatch.aimId
+        ) {
+          localMatch.milestoneId
+        } else target.item.milestoneId
+        val keepProgress = target.item.progressPercent ?: if (keepMilestoneId == localMatch.milestoneId) localMatch.progressPercent else null
+        if (keepAimId != target.item.aimId || keepMilestoneId != target.item.milestoneId || keepProgress != target.item.progressPercent) {
+          target.copy(item = target.item.copy(aimId = keepAimId, milestoneId = keepMilestoneId, progressPercent = keepProgress))
+        } else target
+      } else target
+    }
+    val preservedJournalMap = preservedJournalUpserts.associateBy { it.item.id }
+    val journalPlan = rawJournalPlan.copy(
+      upsertsFromRemote = preservedJournalUpserts,
+      mergedItems = rawJournalPlan.mergedItems.map { preservedJournalMap[it.id]?.item ?: it },
+    )
 
-    val aimPlan = mergeDomain(
+    val rawAimPlan = mergeDomain(
       localItems = localAims,
       remoteItems = remotePayload.aims,
       localTombstones = localTombstones.deletedAims,
@@ -232,10 +354,33 @@ object SyncMergeEngine {
       idSelector = { it.id },
       updatedAtSelector = { item ->
         item.updatedAt?.toDate()?.time
-          ?: item.createdAt?.toDate()?.time
           ?: localTimestampFallbacks[item.id]
+          ?: item.createdAt?.toDate()?.time
           ?: 0L
       },
+    )
+    val localAimsById = localAims.associateBy { it.id }
+    val preservedAimUpserts = rawAimPlan.upsertsFromRemote.map { target ->
+      val localMatch = localAimsById[target.item.id]
+      if (localMatch != null && localMatch.milestones.isNotEmpty() && target.item.milestones.isNotEmpty()) {
+        val localMsById = localMatch.milestones.associateBy { it.id }
+        val mergedMilestones = target.item.milestones.map { remoteMs ->
+          val localMs = localMsById[remoteMs.id] ?: return@map remoteMs
+          remoteMs.copy(
+            notes = remoteMs.notes.ifBlank { localMs.notes },
+            targetDateKey = remoteMs.targetDateKey ?: localMs.targetDateKey,
+            completedAtMillis = if (remoteMs.completed) (remoteMs.completedAtMillis ?: localMs.completedAtMillis) else null,
+          )
+        }
+        if (mergedMilestones != target.item.milestones) {
+          target.copy(item = target.item.copy(milestones = mergedMilestones))
+        } else target
+      } else target
+    }
+    val preservedAimMap = preservedAimUpserts.associateBy { it.item.id }
+    val aimPlan = rawAimPlan.copy(
+      upsertsFromRemote = preservedAimUpserts,
+      mergedItems = rawAimPlan.mergedItems.map { preservedAimMap[it.id]?.item ?: it },
     )
 
     val ledgerPlan = mergeDomain(
@@ -246,8 +391,8 @@ object SyncMergeEngine {
       idSelector = { it.id },
       updatedAtSelector = { item ->
         item.updatedAt?.toDate()?.time
-          ?: item.createdAt?.toDate()?.time
           ?: localTimestampFallbacks[item.id]
+          ?: item.createdAt?.toDate()?.time
           ?: 0L
       },
     )

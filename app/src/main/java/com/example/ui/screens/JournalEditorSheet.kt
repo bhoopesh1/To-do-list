@@ -62,10 +62,18 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.TrackChanges
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.data.model.AimItem
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.JournalMood
 import com.example.data.model.JournalPrompts
 import com.example.data.model.TimeBlockFormatters
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -73,6 +81,10 @@ fun JournalEditorSheet(
   editingEntry: JournalEntryItem?,
   initialDayKey: String,
   initialPrompt: String?,
+  availableAims: List<AimItem> = emptyList(),
+  initialAimId: String? = null,
+  initialMilestoneId: String? = null,
+  initialProgressPercent: Int? = null,
   onDismiss: () -> Unit,
   onSave: (
     dayKey: String,
@@ -85,6 +97,9 @@ fun JournalEditorSheet(
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String?,
+    milestoneId: String?,
+    progressPercent: Int?,
   ) -> Unit,
   onDelete: ((JournalEntryItem) -> Unit)? = null,
 ) {
@@ -116,6 +131,24 @@ fun JournalEditorSheet(
   var selectedTags by remember(editingEntry?.id) { mutableStateOf(editingEntry?.tags.orEmpty()) }
   var customTagInput by remember { mutableStateOf("") }
   var pinned by remember(editingEntry?.id) { mutableStateOf(editingEntry?.pinned ?: false) }
+  var selectedAimId by remember(editingEntry?.id, initialAimId) {
+    mutableStateOf(editingEntry?.aimId ?: initialAimId)
+  }
+  var selectedMilestoneId by remember(editingEntry?.id, initialMilestoneId) {
+    mutableStateOf(
+      if ((editingEntry?.aimId ?: initialAimId) != null) {
+        editingEntry?.milestoneId ?: initialMilestoneId
+      } else {
+        null
+      },
+    )
+  }
+  var includeProgress by remember(editingEntry?.id, initialProgressPercent) {
+    mutableStateOf((editingEntry?.progressPercent ?: initialProgressPercent) != null)
+  }
+  var progressSlider by remember(editingEntry?.id, initialProgressPercent) {
+    mutableFloatStateOf((editingEntry?.progressPercent ?: initialProgressPercent ?: 0).toFloat())
+  }
 
   val titleError = title.trim().isEmpty()
   val wordCount = remember(title, content, gratitude, promptAnswer) {
@@ -519,6 +552,102 @@ fun JournalEditorSheet(
         }
       }
 
+      // Optional Aim / Milestone Link & Progress %
+      if (availableAims.isNotEmpty()) {
+        val selectedAim = remember(availableAims, selectedAimId) {
+          availableAims.firstOrNull { it.id == selectedAimId }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Link to Aim / Milestone (optional)",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+          ) {
+            FilterChip(
+              selected = selectedAimId.isNullOrBlank(),
+              onClick = {
+                selectedAimId = null
+                selectedMilestoneId = null
+              },
+              label = { Text("None", maxLines = 1) },
+            )
+            availableAims.forEach { aim ->
+              FilterChip(
+                selected = selectedAimId == aim.id,
+                onClick = {
+                  val next = if (selectedAimId == aim.id) null else aim.id
+                  selectedAimId = next
+                  if (next == null || aim.milestones.none { it.id == selectedMilestoneId }) {
+                    selectedMilestoneId = null
+                  }
+                },
+                leadingIcon = {
+                  Icon(Icons.Outlined.TrackChanges, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                label = { Text(aim.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              )
+            }
+          }
+          if (selectedAim != null && selectedAim.milestones.isNotEmpty()) {
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            ) {
+              FilterChip(
+                selected = selectedMilestoneId.isNullOrBlank(),
+                onClick = { selectedMilestoneId = null },
+                label = { Text("Aim only", maxLines = 1) },
+              )
+              selectedAim.milestones.forEach { ms ->
+                FilterChip(
+                  selected = selectedMilestoneId == ms.id,
+                  onClick = {
+                    selectedMilestoneId = if (selectedMilestoneId == ms.id) null else ms.id
+                  },
+                  leadingIcon = {
+                    Icon(Icons.Outlined.Flag, contentDescription = null, modifier = Modifier.size(15.dp))
+                  },
+                  label = { Text(ms.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+              }
+            }
+          }
+          if (!selectedMilestoneId.isNullOrBlank()) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = if (includeProgress) "Milestone progress: ${progressSlider.roundToInt()}%" else "Log progress %",
+                style = MaterialTheme.typography.labelLarge,
+              )
+              Switch(
+                checked = includeProgress,
+                onCheckedChange = { includeProgress = it },
+                modifier = Modifier.testTag("journal_editor_progress_switch"),
+              )
+            }
+            if (includeProgress) {
+              Slider(
+                value = progressSlider,
+                onValueChange = { progressSlider = it },
+                valueRange = 0f..100f,
+                modifier = Modifier.testTag("journal_editor_progress_slider"),
+              )
+            }
+          }
+        }
+      }
+
       // Action Buttons
       Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -547,6 +676,13 @@ fun JournalEditorSheet(
                 promptAnswer,
                 selectedTags,
                 pinned,
+                selectedAimId,
+                if (selectedAimId.isNullOrBlank()) null else selectedMilestoneId,
+                if (!selectedMilestoneId.isNullOrBlank() && includeProgress) {
+                  progressSlider.roundToInt().coerceIn(0, 100)
+                } else {
+                  null
+                },
               )
             }
           },

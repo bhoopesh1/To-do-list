@@ -89,6 +89,9 @@ class JournalRepository(
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String? = null,
+    milestoneId: String? = null,
+    progressPercent: Int? = null,
   ): Result<String> {
     var docPath = "users/$userId/journalEntries"
     return try {
@@ -109,21 +112,27 @@ class JournalRepository(
       val docRef = db.collection("users").document(userId).collection("journalEntries").document()
       docPath = docRef.path
 
-      val payload = mapOf<String, Any>(
-        "userId" to userId,
-        "dayKey" to sanitized.dayKey,
-        "title" to sanitized.title,
-        "content" to sanitized.content,
-        "mood" to mood.name,
-        "energyLevel" to sanitized.energyLevel,
-        "gratitude" to sanitized.gratitude,
-        "promptQuestion" to sanitized.promptQuestion,
-        "promptAnswer" to sanitized.promptAnswer,
-        "tags" to sanitized.tags,
-        "pinned" to pinned,
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp(),
-      )
+      val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanMilestoneId = milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val safeProgress = progressPercent?.coerceIn(0, 100)
+      val payload = buildMap<String, Any> {
+        put("userId", userId)
+        put("dayKey", sanitized.dayKey)
+        put("title", sanitized.title)
+        put("content", sanitized.content)
+        put("mood", mood.name)
+        put("energyLevel", sanitized.energyLevel)
+        put("gratitude", sanitized.gratitude)
+        put("promptQuestion", sanitized.promptQuestion)
+        put("promptAnswer", sanitized.promptAnswer)
+        put("tags", sanitized.tags)
+        put("pinned", pinned)
+        if (cleanAimId != null) put("aimId", cleanAimId)
+        if (cleanMilestoneId != null) put("milestoneId", cleanMilestoneId)
+        if (safeProgress != null) put("progressPercent", safeProgress)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+      }
 
       val writeTask = docRef.set(payload).addOnFailureListener { e ->
         handleFirestoreError(e, OperationType.CREATE, docPath)
@@ -151,6 +160,9 @@ class JournalRepository(
     promptAnswer: String,
     tags: List<String>,
     pinned: Boolean,
+    aimId: String? = null,
+    milestoneId: String? = null,
+    progressPercent: Int? = null,
   ): Result<Unit> {
     var docPath = "users/$userId/journalEntries/$entryId"
     return try {
@@ -172,19 +184,25 @@ class JournalRepository(
       val docRef = db.collection("users").document(userId).collection("journalEntries").document(entryId)
       docPath = docRef.path
 
-      val updates = mapOf<String, Any>(
-        "dayKey" to sanitized.dayKey,
-        "title" to sanitized.title,
-        "content" to sanitized.content,
-        "mood" to mood.name,
-        "energyLevel" to sanitized.energyLevel,
-        "gratitude" to sanitized.gratitude,
-        "promptQuestion" to sanitized.promptQuestion,
-        "promptAnswer" to sanitized.promptAnswer,
-        "tags" to sanitized.tags,
-        "pinned" to pinned,
-        "updatedAt" to FieldValue.serverTimestamp(),
-      )
+      val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanMilestoneId = milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val safeProgress = progressPercent?.coerceIn(0, 100)
+      val updates = buildMap<String, Any> {
+        put("dayKey", sanitized.dayKey)
+        put("title", sanitized.title)
+        put("content", sanitized.content)
+        put("mood", mood.name)
+        put("energyLevel", sanitized.energyLevel)
+        put("gratitude", sanitized.gratitude)
+        put("promptQuestion", sanitized.promptQuestion)
+        put("promptAnswer", sanitized.promptAnswer)
+        put("tags", sanitized.tags)
+        put("pinned", pinned)
+        put("aimId", cleanAimId ?: FieldValue.delete())
+        put("milestoneId", cleanMilestoneId ?: FieldValue.delete())
+        put("progressPercent", safeProgress ?: FieldValue.delete())
+        put("updatedAt", FieldValue.serverTimestamp())
+      }
 
       val writeTask = docRef.update(updates).addOnFailureListener { e ->
         handleFirestoreError(e, OperationType.UPDATE, docPath)
@@ -276,6 +294,9 @@ class JournalRepository(
         promptAnswer = entry.promptAnswer.trim().take(JournalEntryItem.MAX_PROMPT_ANSWER_LENGTH),
         tags = entry.tags,
         pinned = entry.pinned,
+        aimId = entry.aimId,
+        milestoneId = entry.milestoneId,
+        progressPercent = entry.progressPercent,
       )
       if (updateResult.isSuccess) return updateResult
       val err = updateResult.exceptionOrNull() as? FirebaseFirestoreException
@@ -299,21 +320,27 @@ class JournalRepository(
       )
       val docRef = db.collection("users").document(userId).collection("journalEntries").document(safeId)
       docPath = docRef.path
-      val payload = mapOf<String, Any>(
-        "userId" to userId,
-        "dayKey" to sanitized.dayKey,
-        "title" to sanitized.title,
-        "content" to sanitized.content,
-        "mood" to entry.moodTier.name,
-        "energyLevel" to sanitized.energyLevel,
-        "gratitude" to sanitized.gratitude,
-        "promptQuestion" to sanitized.promptQuestion,
-        "promptAnswer" to sanitized.promptAnswer,
-        "tags" to sanitized.tags,
-        "pinned" to entry.pinned,
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp(),
-      )
+      val cleanAimId = entry.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val cleanMilestoneId = entry.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val safeProgress = entry.progressPercent?.coerceIn(0, 100)
+      val payload = buildMap<String, Any> {
+        put("userId", userId)
+        put("dayKey", sanitized.dayKey)
+        put("title", sanitized.title)
+        put("content", sanitized.content)
+        put("mood", entry.moodTier.name)
+        put("energyLevel", sanitized.energyLevel)
+        put("gratitude", sanitized.gratitude)
+        put("promptQuestion", sanitized.promptQuestion)
+        put("promptAnswer", sanitized.promptAnswer)
+        put("tags", sanitized.tags)
+        put("pinned", entry.pinned)
+        if (cleanAimId != null) put("aimId", cleanAimId)
+        if (cleanMilestoneId != null) put("milestoneId", cleanMilestoneId)
+        if (safeProgress != null) put("progressPercent", safeProgress)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+      }
       val writeTask = docRef.set(payload).addOnFailureListener { e ->
         handleFirestoreError(e, OperationType.CREATE, docPath)
       }

@@ -30,6 +30,10 @@
           "type": "string",
           "description": "Optional linked Aim ID connecting this task to a long-term goal."
         },
+        "milestoneId": {
+          "type": "string",
+          "description": "Optional linked Aim milestone ID connecting this task to a specific milestone."
+        },
         "dueAtMillis": {
           "type": "integer",
           "description": "Optional UTC epoch milliseconds for task deadline date and time."
@@ -243,6 +247,18 @@
           "type": "boolean",
           "description": "Whether the entry is pinned for quick revisit."
         },
+        "aimId": {
+          "type": "string",
+          "description": "Optional linked Aim ID for milestone progress logs."
+        },
+        "milestoneId": {
+          "type": "string",
+          "description": "Optional linked Aim milestone ID for milestone progress logs."
+        },
+        "progressPercent": {
+          "type": "integer",
+          "description": "Optional self-reported milestone progress percentage (0-100)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -311,7 +327,7 @@
         },
         "milestones": {
           "type": "array",
-          "description": "Optional ordered list of up to 30 milestone items ({id, title, completed})."
+          "description": "Optional ordered list of up to 30 milestone items ({id, title, completed, plus optional notes (0-600 chars), targetDateKey, completedAtMillis})."
         },
         "completedAtMillis": {
           "type": "integer",
@@ -390,6 +406,41 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WeeklyProgressSnapshot": {
+      "title": "WeeklyProgressSnapshot",
+      "description": "An archived Sunday-to-Saturday weekly progress snapshot containing completion metrics, archived standard tasks, daily task summaries, time blocks, and journal reflections.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of the authenticated owner." },
+        "weekStartKey": { "type": "string", "description": "Sunday start date YYYY-MM-DD." },
+        "weekEndKey": { "type": "string", "description": "Saturday end date YYYY-MM-DD." },
+        "createdAtMillis": { "type": "integer", "description": "Client creation epoch milliseconds." },
+        "completionRate": { "type": "integer", "description": "Weekly completion percentage (0-100)." },
+        "stats": { "type": "object", "description": "Aggregate counts for completedTasksCount, overdueTasksCount, dailyTasksCount, dailyCheckInsCount, blocksTotalCount, blocksCompletedCount, focusedMinutes, and reflectionsCount." },
+        "completedTasks": { "type": "array", "description": "Up to 200 archived completed standard tasks." },
+        "overdueTasks": { "type": "array", "description": "Up to 200 archived overdue standard tasks." },
+        "dailySummary": { "type": "array", "description": "Up to 100 daily task summaries with streaks and notes." },
+        "timeBlocks": { "type": "array", "description": "Up to 200 weekly time block summaries." },
+        "reflections": { "type": "array", "description": "Up to 50 weekly journal reflection summaries." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "weekStartKey",
+        "weekEndKey",
+        "createdAtMillis",
+        "completionRate",
+        "stats",
+        "completedTasks",
+        "overdueTasks",
+        "dailySummary",
+        "timeBlocks",
+        "reflections",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -422,6 +473,12 @@
         "$ref": "#/entities/LedgerEntry"
       },
       "description": "User-scoped lending, borrowing, leasing, and renting ledger entries isolated to the owning Google Sign-In UID."
+    },
+    "/users/{userId}/weeklySnapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "#/entities/WeeklyProgressSnapshot"
+      },
+      "description": "User-scoped weekly progress snapshot archives isolated to the owning Google Sign-In UID."
     }
   }
 }

@@ -321,4 +321,10 @@ class PreferencesViewModel(
       preferencesRepository.setDefaultCurrencySymbol(symbol)
     }
   }
+
+  fun setLastRefreshedWeekEndKey(weekEndKey: String) {
+    viewModelScope.launch {
+      preferencesRepository.setLastRefreshedWeekEndKey(weekEndKey)
+    }
+  }
 }

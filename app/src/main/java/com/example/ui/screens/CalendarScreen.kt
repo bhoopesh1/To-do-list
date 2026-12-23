@@ -80,9 +80,18 @@ import com.example.data.model.LedgerMathCalculator
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
-import com.example.data.model.TimeBlockFormatters
-import com.example.data.model.UiState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.ViewDay
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.ImeAction
+import com.example.data.model.JournalEntryItem
+import com.example.data.model.TimeBlockFormatters
+import com.example.data.model.TimeBlockItem
+import com.example.data.model.UiState
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialTaskCard
 import com.example.ui.components.SubtaskReminderPickerDialog
@@ -129,7 +138,16 @@ private val CalendarDayKeySaver: Saver<CalendarDayKey, IntArray> = Saver(
   restore = { CalendarDayKey(it[0], it[1], it[2]) },
 )
 
-private val WEEKDAY_SHORT_LABELS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+private val WEEKDAY_SHORT_LABELS = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+private enum class CalendarLayerFilter(val label: String) {
+  TASKS("Tasks"),
+  DAILY("Daily"),
+  SUBTASKS("Subtasks"),
+  BLOCKS("Blocks"),
+  JOURNAL("Journal"),
+  LENDING("Lending"),
+}
 
 @Composable
 fun CalendarScreen(
@@ -139,8 +157,13 @@ fun CalendarScreen(
   unscheduledActiveTasks: List<TaskItem>,
   aimsById: Map<String, AimItem> = emptyMap(),
   ledgerEntries: List<LedgerEntryItem> = emptyList(),
+  blocks: List<TimeBlockItem> = emptyList(),
+  journalEntries: List<JournalEntryItem> = emptyList(),
   defaultCurrencySymbol: String = "",
   onOpenLedgerEntry: (String) -> Unit = {},
+  onOpenBlock: (TimeBlockItem) -> Unit = {},
+  onOpenJournalEntry: (String) -> Unit = {},
+  onQuickAddTaskForDay: ((String, Long) -> Unit)? = null,
   onRefreshToday: () -> Unit,
   isOnline: Boolean,
   hasPendingWrites: Boolean,
@@ -160,9 +183,55 @@ fun CalendarScreen(
   var selectedDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
   var anchorDay by rememberSaveable(stateSaver = CalendarDayKeySaver) { mutableStateOf(todayKey) }
   var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
+  var showTasksLayer by rememberSaveable { mutableStateOf(true) }
+  var showDailyLayer by rememberSaveable { mutableStateOf(true) }
+  var showSubtasksLayer by rememberSaveable { mutableStateOf(true) }
+  var showBlocksLayer by rememberSaveable { mutableStateOf(true) }
+  var showJournalLayer by rememberSaveable { mutableStateOf(true) }
+  var showLendingLayer by rememberSaveable { mutableStateOf(true) }
+  var showFutureDaily by rememberSaveable { mutableStateOf(false) }
 
-  val ledgerEventsByDay = remember(ledgerEntries, anchorDay) {
-    if (ledgerEntries.isEmpty()) {
+  val effectiveTasksIndex = remember(tasksState, tasksIndex, todayKey, showFutureDaily, showTasksLayer, showDailyLayer, showSubtasksLayer) {
+    val baseIndex = if (showFutureDaily && tasksState is UiState.Success) {
+      buildCalendarTasksIndex(tasksState.data, todayKey, includeDailyFuture = true)
+    } else {
+      tasksIndex
+    }
+    if (showTasksLayer && showDailyLayer && showSubtasksLayer) {
+      baseIndex
+    } else {
+      val filteredByDay = baseIndex.byDay.mapValues { (dayKey, summary) ->
+        val dayIso = dayKey.toIsoKey()
+        val kept = summary.tasks.filter { task ->
+          when {
+            task.isGeneral -> showDailyLayer
+            task.subtasks.isNotEmpty() -> showTasksLayer || showSubtasksLayer
+            else -> showTasksLayer
+          }
+        }
+        val activeCount = kept.count { !TaskMetricsCalculator.isTaskCompletedForDay(it, dayIso) }
+        val highestPriority = kept
+          .filter { !TaskMetricsCalculator.isTaskCompletedForDay(it, dayIso) }
+          .map { TaskMetricsCalculator.resolveEffectiveTaskPriority(it) }
+          .minByOrNull { it.sortRank }
+        CalendarDaySummary(tasks = kept, activeCount = activeCount, highestActivePriority = highestPriority)
+      }.filterValues { it.tasks.isNotEmpty() }
+      CalendarTasksIndex(byDay = filteredByDay)
+    }
+  }
+
+  val blocksByDay = remember(blocks, showBlocksLayer) {
+    if (!showBlocksLayer || blocks.isEmpty()) emptyMap()
+    else blocks.groupBy { it.dayKey }.mapValues { (_, list) -> list.sortedBy { it.startMinuteOfDay } }
+  }
+
+  val journalsByDay = remember(journalEntries, showJournalLayer) {
+    if (!showJournalLayer || journalEntries.isEmpty()) emptyMap()
+    else journalEntries.groupBy { it.dayKey }
+  }
+
+  val ledgerEventsByDay = remember(ledgerEntries, anchorDay, showLendingLayer) {
+    if (!showLendingLayer || ledgerEntries.isEmpty()) {
       emptyMap()
     } else {
       val start = anchorDay.shiftDays(-400)
@@ -379,6 +448,59 @@ fun CalendarScreen(
           }
         }
       }
+
+      Spacer(modifier = Modifier.height(6.dp))
+
+      // Layer Filter Strip + Future Daily Toggle
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+      ) {
+        FilterChip(
+          selected = showTasksLayer,
+          onClick = { showTasksLayer = !showTasksLayer },
+          label = { Text(CalendarLayerFilter.TASKS.label, maxLines = 1) },
+          modifier = Modifier.testTag("calendar_filter_tasks"),
+        )
+        FilterChip(
+          selected = showDailyLayer,
+          onClick = { showDailyLayer = !showDailyLayer },
+          label = { Text(CalendarLayerFilter.DAILY.label, maxLines = 1) },
+          modifier = Modifier.testTag("calendar_filter_daily"),
+        )
+        FilterChip(
+          selected = showSubtasksLayer,
+          onClick = { showSubtasksLayer = !showSubtasksLayer },
+          label = { Text(CalendarLayerFilter.SUBTASKS.label, maxLines = 1) },
+          modifier = Modifier.testTag("calendar_filter_subtasks"),
+        )
+        FilterChip(
+          selected = showBlocksLayer,
+          onClick = { showBlocksLayer = !showBlocksLayer },
+          label = { Text(CalendarLayerFilter.BLOCKS.label, maxLines = 1) },
+          modifier = Modifier.testTag("calendar_filter_blocks"),
+        )
+        FilterChip(
+          selected = showJournalLayer,
+          onClick = { showJournalLayer = !showJournalLayer },
+          label = { Text(CalendarLayerFilter.JOURNAL.label, maxLines = 1) },
+          modifier = Modifier.testTag("calendar_filter_journal"),
+        )
+        FilterChip(
+          selected = showLendingLayer,
+          onClick = { showLendingLayer = !showLendingLayer },
+          label = { Text(CalendarLayerFilter.LENDING.label, maxLines = 1) },
+          modifier = Modifier.testTag("calendar_filter_lending"),
+        )
+        FilterChip(
+          selected = showFutureDaily,
+          onClick = { showFutureDaily = !showFutureDaily },
+          label = { Text("Show future daily", maxLines = 1) },
+          modifier = Modifier.testTag("calendar_filter_future_daily"),
+        )
+      }
     }
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -421,7 +543,7 @@ fun CalendarScreen(
             CalendarRange.ONE_DAY -> OneDayTimelineView(
               day = selectedDay,
               todayKey = todayKey,
-              dayTasks = tasksIndex.tasksFor(selectedDay),
+              dayTasks = effectiveTasksIndex.tasksFor(selectedDay),
               dayLedgerEvents = ledgerEventsByDay[selectedDay.toIsoKey()].orEmpty(),
               defaultCurrencySymbol = defaultCurrencySymbol,
               onOpenLedgerEntry = onOpenLedgerEntry,
@@ -443,7 +565,7 @@ fun CalendarScreen(
               days = remember(anchorDay) { listOf(anchorDay, anchorDay.shiftDays(1), anchorDay.shiftDays(2)) },
               todayKey = todayKey,
               selectedDay = selectedDay,
-              tasksIndex = tasksIndex,
+              tasksIndex = effectiveTasksIndex,
               ledgerEventsByDay = ledgerEventsByDay,
               defaultCurrencySymbol = defaultCurrencySymbol,
               onOpenLedgerEntry = onOpenLedgerEntry,
@@ -457,10 +579,15 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksIndex = tasksIndex,
+              tasksIndex = effectiveTasksIndex,
               ledgerEventsByDay = ledgerEventsByDay,
+              blocksByDay = blocksByDay,
+              journalsByDay = journalsByDay,
               defaultCurrencySymbol = defaultCurrencySymbol,
               onOpenLedgerEntry = onOpenLedgerEntry,
+              onOpenBlock = onOpenBlock,
+              onOpenJournalEntry = onOpenJournalEntry,
+              onQuickAddTaskForDay = onQuickAddTaskForDay,
               aimsById = aimsById,
               onSelectDay = {
                 selectedDay = it
@@ -484,10 +611,15 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksIndex = tasksIndex,
+              tasksIndex = effectiveTasksIndex,
               ledgerEventsByDay = ledgerEventsByDay,
+              blocksByDay = blocksByDay,
+              journalsByDay = journalsByDay,
               defaultCurrencySymbol = defaultCurrencySymbol,
               onOpenLedgerEntry = onOpenLedgerEntry,
+              onOpenBlock = onOpenBlock,
+              onOpenJournalEntry = onOpenJournalEntry,
+              onQuickAddTaskForDay = onQuickAddTaskForDay,
               aimsById = aimsById,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
@@ -507,10 +639,15 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksIndex = tasksIndex,
+              tasksIndex = effectiveTasksIndex,
               ledgerEventsByDay = ledgerEventsByDay,
+              blocksByDay = blocksByDay,
+              journalsByDay = journalsByDay,
               defaultCurrencySymbol = defaultCurrencySymbol,
               onOpenLedgerEntry = onOpenLedgerEntry,
+              onOpenBlock = onOpenBlock,
+              onOpenJournalEntry = onOpenJournalEntry,
+              onQuickAddTaskForDay = onQuickAddTaskForDay,
               aimsById = aimsById,
               onSelectDay = { selectedDay = it },
               onToggleTaskComplete = onToggleTaskComplete,
@@ -530,7 +667,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksIndex = tasksIndex,
+              tasksIndex = effectiveTasksIndex,
               onSelectDay = { selectedDay = it },
               onOpenMonth = { monthDay ->
                 anchorDay = monthDay
@@ -552,7 +689,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksIndex = tasksIndex,
+              tasksIndex = effectiveTasksIndex,
               onSelectDay = { selectedDay = it },
               onOpenMonth = { monthDay ->
                 anchorDay = monthDay
@@ -574,7 +711,7 @@ fun CalendarScreen(
               anchorDay = anchorDay,
               selectedDay = selectedDay,
               todayKey = todayKey,
-              tasksIndex = tasksIndex,
+              tasksIndex = effectiveTasksIndex,
               onSelectDay = { selectedDay = it },
               onOpenMonth = { monthDay ->
                 anchorDay = monthDay
@@ -1040,8 +1177,13 @@ private fun OneWeekCalendarView(
   todayKey: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
   ledgerEventsByDay: Map<String, List<LedgerCalendarEvent>> = emptyMap(),
+  blocksByDay: Map<String, List<TimeBlockItem>> = emptyMap(),
+  journalsByDay: Map<String, List<JournalEntryItem>> = emptyMap(),
   defaultCurrencySymbol: String = "",
   onOpenLedgerEntry: (String) -> Unit = {},
+  onOpenBlock: (TimeBlockItem) -> Unit = {},
+  onOpenJournalEntry: (String) -> Unit = {},
+  onQuickAddTaskForDay: ((String, Long) -> Unit)? = null,
   aimsById: Map<String, AimItem>,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
@@ -1099,8 +1241,13 @@ private fun OneWeekCalendarView(
           todayKey = todayKey,
           dayTasks = tasksIndex.tasksFor(selectedDay),
           dayLedgerEvents = ledgerEventsByDay[selectedDay.toIsoKey()].orEmpty(),
+          dayBlocks = blocksByDay[selectedDay.toIsoKey()].orEmpty(),
+          dayJournals = journalsByDay[selectedDay.toIsoKey()].orEmpty(),
           defaultCurrencySymbol = defaultCurrencySymbol,
           onOpenLedgerEntry = onOpenLedgerEntry,
+          onOpenBlock = onOpenBlock,
+          onOpenJournalEntry = onOpenJournalEntry,
+          onQuickAddTaskForDay = onQuickAddTaskForDay,
           aimsById = aimsById,
           onToggleTaskComplete = onToggleTaskComplete,
           onToggleSubtask = onToggleSubtask,
@@ -1127,8 +1274,13 @@ private fun TwoWeeksOrMonthGridView(
   todayKey: CalendarDayKey,
   tasksIndex: CalendarTasksIndex,
   ledgerEventsByDay: Map<String, List<LedgerCalendarEvent>> = emptyMap(),
+  blocksByDay: Map<String, List<TimeBlockItem>> = emptyMap(),
+  journalsByDay: Map<String, List<JournalEntryItem>> = emptyMap(),
   defaultCurrencySymbol: String = "",
   onOpenLedgerEntry: (String) -> Unit = {},
+  onOpenBlock: (TimeBlockItem) -> Unit = {},
+  onOpenJournalEntry: (String) -> Unit = {},
+  onQuickAddTaskForDay: ((String, Long) -> Unit)? = null,
   aimsById: Map<String, AimItem>,
   onSelectDay: (CalendarDayKey) -> Unit,
   onToggleTaskComplete: (TaskItem) -> Unit,
@@ -1190,8 +1342,13 @@ private fun TwoWeeksOrMonthGridView(
             todayKey = todayKey,
             dayTasks = tasksIndex.tasksFor(selectedDay),
             dayLedgerEvents = ledgerEventsByDay[selectedDay.toIsoKey()].orEmpty(),
+            dayBlocks = blocksByDay[selectedDay.toIsoKey()].orEmpty(),
+            dayJournals = journalsByDay[selectedDay.toIsoKey()].orEmpty(),
             defaultCurrencySymbol = defaultCurrencySymbol,
             onOpenLedgerEntry = onOpenLedgerEntry,
+            onOpenBlock = onOpenBlock,
+            onOpenJournalEntry = onOpenJournalEntry,
+            onQuickAddTaskForDay = onQuickAddTaskForDay,
             aimsById = aimsById,
             onToggleTaskComplete = onToggleTaskComplete,
             onToggleSubtask = onToggleSubtask,
@@ -1230,8 +1387,13 @@ private fun TwoWeeksOrMonthGridView(
           todayKey = todayKey,
           dayTasks = tasksIndex.tasksFor(selectedDay),
           dayLedgerEvents = ledgerEventsByDay[selectedDay.toIsoKey()].orEmpty(),
+          dayBlocks = blocksByDay[selectedDay.toIsoKey()].orEmpty(),
+          dayJournals = journalsByDay[selectedDay.toIsoKey()].orEmpty(),
           defaultCurrencySymbol = defaultCurrencySymbol,
           onOpenLedgerEntry = onOpenLedgerEntry,
+          onOpenBlock = onOpenBlock,
+          onOpenJournalEntry = onOpenJournalEntry,
+          onQuickAddTaskForDay = onQuickAddTaskForDay,
           aimsById = aimsById,
           onToggleTaskComplete = onToggleTaskComplete,
           onToggleSubtask = onToggleSubtask,
@@ -1402,8 +1564,13 @@ private fun SelectedDayAgendaPane(
   todayKey: CalendarDayKey,
   dayTasks: List<TaskItem>,
   dayLedgerEvents: List<LedgerCalendarEvent> = emptyList(),
+  dayBlocks: List<TimeBlockItem> = emptyList(),
+  dayJournals: List<JournalEntryItem> = emptyList(),
   defaultCurrencySymbol: String = "",
   onOpenLedgerEntry: (String) -> Unit = {},
+  onOpenBlock: (TimeBlockItem) -> Unit = {},
+  onOpenJournalEntry: (String) -> Unit = {},
+  onQuickAddTaskForDay: ((String, Long) -> Unit)? = null,
   aimsById: Map<String, AimItem>,
   onToggleTaskComplete: (TaskItem) -> Unit,
   onToggleSubtask: ((TaskItem, String) -> Unit)? = null,
@@ -1415,11 +1582,13 @@ private fun SelectedDayAgendaPane(
   onAddTask: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  var quickAddText by remember(selectedDay) { mutableStateOf("") }
   val headerTitle = remember(selectedDay, todayKey) {
     val fmt = FMT_DAY_HEADER_FULL.get() ?: SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
     val base = fmt.format(Date(selectedDay.toMillis()))
     if (selectedDay == todayKey) "Today · $base" else base
   }
+  val hasAnyItems = dayTasks.isNotEmpty() || dayLedgerEvents.isNotEmpty() || dayBlocks.isNotEmpty() || dayJournals.isNotEmpty()
 
   Column(modifier = modifier) {
     Row(
@@ -1437,14 +1606,14 @@ private fun SelectedDayAgendaPane(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        val summaryText = when {
-          dayTasks.isEmpty() && dayLedgerEvents.isEmpty() -> "No tasks scheduled"
-          dayLedgerEvents.isEmpty() -> "${dayTasks.size} scheduled"
-          dayTasks.isEmpty() -> "${dayLedgerEvents.size} ledger ${if (dayLedgerEvents.size == 1) "event" else "events"}"
-          else -> "${dayTasks.size} scheduled · ${dayLedgerEvents.size} ledger"
+        val summaryParts = buildList {
+          if (dayTasks.isNotEmpty()) add("${dayTasks.size} tasks")
+          if (dayBlocks.isNotEmpty()) add("${dayBlocks.size} blocks")
+          if (dayJournals.isNotEmpty()) add("${dayJournals.size} notes")
+          if (dayLedgerEvents.isNotEmpty()) add("${dayLedgerEvents.size} ledger")
         }
         Text(
-          text = summaryText,
+          text = if (summaryParts.isEmpty()) "No items scheduled" else summaryParts.joinToString(" · "),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1462,7 +1631,52 @@ private fun SelectedDayAgendaPane(
       }
     }
 
-    if (dayTasks.isEmpty() && dayLedgerEvents.isEmpty()) {
+    if (onQuickAddTaskForDay != null) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 4.dp),
+      ) {
+        OutlinedTextField(
+          value = quickAddText,
+          onValueChange = { quickAddText = it },
+          placeholder = { Text("Quick add task for this day…") },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+          keyboardActions = KeyboardActions(
+            onDone = {
+              val clean = quickAddText.trim()
+              if (clean.isNotEmpty()) {
+                onQuickAddTaskForDay(clean, selectedDay.toMillis(hour = 9, minute = 0))
+                quickAddText = ""
+              }
+            },
+          ),
+          modifier = Modifier
+            .weight(1f)
+            .testTag("calendar_quick_add_input"),
+        )
+        OutlinedButton(
+          onClick = {
+            val clean = quickAddText.trim()
+            if (clean.isNotEmpty()) {
+              onQuickAddTaskForDay(clean, selectedDay.toMillis(hour = 9, minute = 0))
+              quickAddText = ""
+            }
+          },
+          enabled = quickAddText.isNotBlank(),
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("calendar_quick_add_button"),
+        ) {
+          Icon(Icons.Rounded.Add, contentDescription = "Add task", modifier = Modifier.size(18.dp))
+        }
+      }
+    }
+
+    if (!hasAnyItems) {
       Box(
         modifier = Modifier
           .fillMaxWidth()
@@ -1484,6 +1698,85 @@ private fun SelectedDayAgendaPane(
           .fillMaxWidth()
           .weight(1f),
       ) {
+        items(
+          items = dayBlocks,
+          key = { "blk_${it.id}" },
+          contentType = { "time_block" },
+        ) { block ->
+          Surface(
+            onClick = { onOpenBlock(block) },
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("calendar_block_${block.id}"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+              Icon(Icons.Outlined.ViewDay, contentDescription = null, modifier = Modifier.size(18.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = block.title,
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = "${TimeBlockFormatters.formatRange(block.startMinuteOfDay, block.durationMinutes)} · ${block.category}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                )
+              }
+            }
+          }
+        }
+        items(
+          items = dayJournals,
+          key = { "jrn_${it.id}" },
+          contentType = { "journal_entry" },
+        ) { entry ->
+          Surface(
+            onClick = { onOpenJournalEntry(entry.id) },
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("calendar_journal_${entry.id}"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+              Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = entry.title,
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = listOfNotNull(
+                    entry.moodTier.label,
+                    entry.progressPercent?.let { "$it% progress" },
+                  ).joinToString(" · "),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                )
+              }
+            }
+          }
+        }
         items(
           items = dayLedgerEvents,
           key = { it.key },
@@ -1791,10 +2084,12 @@ private fun CompactSchedulePill(
 internal fun buildCalendarTasksIndex(
   allTasks: List<TaskItem>,
   todayKey: CalendarDayKey,
+  includeDailyFuture: Boolean = false,
 ): CalendarTasksIndex {
   val grouped = HashMap<CalendarDayKey, MutableList<TaskItem>>()
   val cal = Calendar.getInstance()
-  val horizonKey = todayKey.shiftDays(60)
+  val dailyHorizonKey = todayKey.shiftDays(60)
+  val repeatHorizonKey = todayKey.shiftDays(14)
 
   allTasks.forEach { task ->
     val due = task.dueAtMillis
@@ -1805,26 +2100,43 @@ internal fun buildCalendarTasksIndex(
     }
 
     if (task.isGeneral) {
-      var cursor = todayKey
-      var guard = 0
-      while (guard <= 60) {
-        val list = grouped.getOrPut(cursor) { mutableListOf() }
-        if (list.none { it.id == task.id }) list.add(task)
-        if (cursor == horizonKey) break
-        cursor = cursor.shiftDays(1)
-        guard++
+      // Always include today and any day with recorded progress/notes.
+      val todayList = grouped.getOrPut(todayKey) { mutableListOf() }
+      if (todayList.none { it.id == task.id }) todayList.add(task)
+
+      task.dailyLogs.forEach { log ->
+        if (log.completed || log.note.isNotBlank()) {
+          val parsed = TimeBlockFormatters.parseDayKey(log.dayKey)
+          if (parsed != null) {
+            val logKey = CalendarDayKey(parsed.first, parsed.second, parsed.third)
+            val list = grouped.getOrPut(logKey) { mutableListOf() }
+            if (list.none { it.id == task.id }) list.add(task)
+          }
+        }
+      }
+
+      if (includeDailyFuture) {
+        var cursor = todayKey.shiftDays(1)
+        var guard = 0
+        while (guard < 60) {
+          val list = grouped.getOrPut(cursor) { mutableListOf() }
+          if (list.none { it.id == task.id }) list.add(task)
+          if (cursor == dailyHorizonKey) break
+          cursor = cursor.shiftDays(1)
+          guard++
+        }
       }
     } else if ((task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed) {
       val endKey = when {
         deadlineKey != null && deadlineKey < todayKey -> null
-        deadlineKey != null && deadlineKey < horizonKey -> deadlineKey
-        else -> horizonKey
+        deadlineKey != null && deadlineKey < repeatHorizonKey -> deadlineKey
+        else -> repeatHorizonKey
       }
 
       if (endKey != null) {
         var cursor = todayKey
         var guard = 0
-        while (guard <= 60) {
+        while (guard <= 14) {
           val list = grouped.getOrPut(cursor) { mutableListOf() }
           if (list.none { it.id == task.id }) list.add(task)
           if (cursor == endKey) break
@@ -1861,14 +2173,14 @@ internal fun buildCalendarTasksIndex(
 }
 
 private fun buildWeekDays(anchor: CalendarDayKey): List<CalendarDayKey> {
-  val offsetToMonday = anchor.weekdayMondayFirst()
-  val monday = anchor.shiftDays(-offsetToMonday)
-  return (0 until 7).map { monday.shiftDays(it) }
+  val offsetToSunday = anchor.weekdaySundayFirst()
+  val sunday = anchor.shiftDays(-offsetToSunday)
+  return (0 until 7).map { sunday.shiftDays(it) }
 }
 
 private fun buildMonthGridDays(year: Int, month: Int): List<CalendarDayKey> {
   val firstMonthDay = CalendarDayKey(year, month, 1)
-  val leadingBlanks = firstMonthDay.weekdayMondayFirst()
+  val leadingBlanks = firstMonthDay.weekdaySundayFirst()
   val daysInMonth = CalendarDayKey.daysInMonth(year, month)
   val totalCells = ((leadingBlanks + daysInMonth + 6) / 7) * 7
   val gridStart = firstMonthDay.shiftDays(-leadingBlanks)

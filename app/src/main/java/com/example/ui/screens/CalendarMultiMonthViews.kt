@@ -100,6 +100,13 @@ data class CalendarDayKey(
     return if (mod < 0L) (mod + 7L).toInt() else mod.toInt()
   }
 
+  /** Sunday = 0 .. Saturday = 6. */
+  fun weekdaySundayFirst(): Int {
+    // 1970-01-01 (epochDay 0) was a Thursday (index 4 in Sun=0..Sat=6).
+    val mod = (epochDay() + 4L) % 7L
+    return if (mod < 0L) (mod + 7L).toInt() else mod.toInt()
+  }
+
   fun toMillis(hour: Int = 9, minute: Int = 0): Long {
     return (REUSABLE_KEY_CALENDAR.get() ?: Calendar.getInstance()).apply {
       set(year, month, dayOfMonth, hour, minute, 0)
@@ -183,7 +190,7 @@ private data class MiniMonthSpec(
   val daysInMonth: Int,
 )
 
-private val WEEKDAY_INITIALS = listOf("M", "T", "W", "T", "F", "S", "S")
+private val WEEKDAY_INITIALS = listOf("S", "M", "T", "W", "T", "F", "S")
 
 @Composable
 fun MultiMonthOverviewGrid(
@@ -213,7 +220,7 @@ fun MultiMonthOverviewGrid(
       val firstOfMonth = startKey.shiftMonths(offset)
       val y = firstOfMonth.year
       val m = firstOfMonth.month
-      val blanks = firstOfMonth.weekdayMondayFirst()
+      val blanks = firstOfMonth.weekdaySundayFirst()
       val days = CalendarDayKey.daysInMonth(y, m)
       val title = if (monthCount <= 3) {
         "${fullMonthNames[m]} $y"

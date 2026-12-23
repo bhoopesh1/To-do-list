@@ -189,22 +189,24 @@ class TaskPlannerViewModel(
   val availableCategories: StateFlow<List<String>> = tasksUiState
     .map { state ->
       val dynamicCategories = (state as? UiState.Success)?.data
+        ?.filterNot { it.isGeneral }
         ?.map { it.category.trim() }
         ?.filter { it.isNotEmpty() }
         .orEmpty()
-      (TaskItem.DEFAULT_CATEGORIES + dynamicCategories).distinct()
+      val base = TaskItem.DEFAULT_CATEGORIES.filterNot { it.equals("Daily", ignoreCase = true) }
+      (base + dynamicCategories).distinct()
     }
     .flowOn(Dispatchers.Default)
     .stateIn(
       scope = viewModelScope,
       started = SharingStarted.Lazily,
-      initialValue = TaskItem.DEFAULT_CATEGORIES,
+      initialValue = TaskItem.DEFAULT_CATEGORIES.filterNot { it.equals("Daily", ignoreCase = true) },
     )
 
   val scopeCounts: StateFlow<Map<TaskFilterScope, Int>> = tasksUiState
     .map { state ->
       val allTasks = (state as? UiState.Success)?.data.orEmpty()
-      TaskMetricsCalculator.computeScopeCounts(allTasks)
+      TaskMetricsCalculator.computeScopeCounts(allTasks, excludeGeneral = true)
     }
     .flowOn(Dispatchers.Default)
     .stateIn(
@@ -249,6 +251,7 @@ class TaskPlannerViewModel(
       selectedCategory = criteria.category,
       searchQuery = criteria.query,
       selectedAimId = criteria.aimId,
+      excludeGeneral = true,
     )
   }
     .flowOn(Dispatchers.Default)
@@ -352,18 +355,19 @@ class TaskPlannerViewModel(
     val cleanTitle = rawTitle.trim().take(TaskItem.MAX_TITLE_LENGTH)
     if (cleanTitle.isEmpty()) return
 
-    val creatingGeneral = _filterScope.value == TaskFilterScope.GENERAL
     val targetPriority = _selectedPriority.value ?: TaskPriority.MEDIUM
-    val targetCategory = _selectedCategory.value
-      ?: if (creatingGeneral) "General" else TaskItem.DEFAULT_CATEGORIES.first()
+    val targetCategory = _selectedCategory.value ?: "Personal"
     val targetAimId = _selectedAimId.value
-    val dueAtMillis = if (!creatingGeneral && _filterScope.value == TaskFilterScope.UPCOMING) {
+    val dueAtMillis = if (_filterScope.value == TaskFilterScope.UPCOMING) {
       TaskMetricsCalculator.endOfDayMillis() + 9L * 3_600_000L + 1L
     } else {
       null
     }
 
-    if (_filterScope.value == TaskFilterScope.COMPLETED || _filterScope.value == TaskFilterScope.OVERDUE) {
+    if (_filterScope.value == TaskFilterScope.COMPLETED ||
+      _filterScope.value == TaskFilterScope.OVERDUE ||
+      _filterScope.value == TaskFilterScope.GENERAL
+    ) {
       _filterScope.value = TaskFilterScope.TODAY
     }
     if (_searchQuery.value.isNotBlank()) {
@@ -380,8 +384,8 @@ class TaskPlannerViewModel(
       reminderEnabled = false,
       dailyReminderEnabled = false,
       aimId = targetAimId,
-      taskType = if (creatingGeneral) TaskType.GENERAL else TaskType.STANDARD,
-      priorityBySubtasks = creatingGeneral,
+      taskType = TaskType.STANDARD,
+      priorityBySubtasks = false,
       dailyLogs = emptyList(),
     )
   }
@@ -403,6 +407,7 @@ class TaskPlannerViewModel(
     dailyReminderRandomEndHour: Int = 21,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
+    milestoneId: String? = editingTask?.milestoneId,
     taskType: TaskType = editingTask?.taskTypeEnum ?: TaskType.STANDARD,
     priorityBySubtasks: Boolean = editingTask?.priorityBySubtasks ?: false,
     dailyLogs: List<DailyTaskLogEntry>? = null,
@@ -414,6 +419,9 @@ class TaskPlannerViewModel(
       return
     }
     val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanMilestoneId = if (cleanAimId != null) {
+      milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+    } else null
     val safeRandomCount = dailyReminderRandomCount.coerceIn(
       TaskItem.MIN_RANDOM_DAILY_COUNT,
       TaskItem.MAX_RANDOM_DAILY_COUNT,
@@ -450,6 +458,7 @@ class TaskPlannerViewModel(
           dailyReminderRandomEndHour = safeRandomEndHour,
           subtasks = subtasks,
           aimId = cleanAimId,
+          milestoneId = cleanMilestoneId,
           taskType = taskType,
           priorityBySubtasks = priorityBySubtasks,
           dailyLogs = dailyLogs ?: emptyList(),
@@ -477,6 +486,7 @@ class TaskPlannerViewModel(
           existingCompletedAtMillis = editingTask.completedAtMillis,
           subtasks = subtasks,
           aimId = cleanAimId,
+          milestoneId = cleanMilestoneId,
           taskType = taskType,
           priorityBySubtasks = priorityBySubtasks,
           dailyLogs = dailyLogs ?: editingTask.dailyLogs,
@@ -504,6 +514,7 @@ class TaskPlannerViewModel(
               priority = effectivePriority.name,
               category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
               aimId = cleanAimId,
+              milestoneId = cleanMilestoneId,
               dueAtMillis = resolvedDue,
               reminderEnabled = resolvedReminder && resolvedDue != null,
               dailyReminderEnabled = dailyReminderEnabled,
@@ -809,6 +820,44 @@ class TaskPlannerViewModel(
     }
   }
 
+  suspend fun deleteTasksBatch(taskIds: List<String>, allTasks: List<TaskItem>): Result<Unit> {
+    val removeSet = taskIds.filter { it.isNotBlank() }.toSet()
+    if (removeSet.isEmpty()) return Result.success(Unit)
+    allTasks.filter { it.id in removeSet }.forEach { t ->
+      reminderSyncBridge.cancelTaskReminder(t.id, t.subtasks.map { it.id })
+    }
+    if (_selectedTaskId.value in removeSet) {
+      _selectedTaskId.value = null
+    }
+    val res = dataSource.deleteTasksBatch(removeSet.toList())
+    if (res.isSuccess) {
+      tombstoneStore?.recordTaskDeletionsBatch(removeSet.toList())
+    }
+    return res
+  }
+
+  fun restoreArchivedTask(archived: com.example.data.model.WeeklyArchivedTask) {
+    viewModelScope.launch {
+      dataSource.createTask(
+        title = archived.title,
+        notes = archived.notes,
+        priority = archived.priorityTier,
+        category = archived.category.ifBlank { "Personal" },
+        dueAtMillis = TaskMetricsCalculator.endOfDayMillis(),
+        reminderEnabled = false,
+        subtasks = archived.subtasks.map { it.copy(completed = false, completedAtMillis = null) },
+        aimId = archived.aimId,
+        taskType = TaskType.STANDARD,
+        priorityBySubtasks = false,
+        dailyLogs = emptyList(),
+      ).onSuccess {
+        _events.tryEmit(PlannerEvent.ShowMessage("Restored \"${archived.title}\" to Today"))
+      }.onFailure { err ->
+        _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to restore task."))
+      }
+    }
+  }
+
   fun restoreDeletedTask(task: TaskItem) {
     viewModelScope.launch {
       dataSource.createTask(
@@ -827,6 +876,7 @@ class TaskPlannerViewModel(
         dailyReminderRandomEndHour = task.dailyReminderRandomEndHour,
         subtasks = task.subtasks,
         aimId = task.aimId,
+        milestoneId = task.milestoneId,
         taskType = task.taskTypeEnum,
         priorityBySubtasks = task.priorityBySubtasks,
         dailyLogs = task.dailyLogs,
@@ -834,6 +884,36 @@ class TaskPlannerViewModel(
         _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to restore task."))
       }
     }
+  }
+
+  fun setTaskMilestone(task: TaskItem, aimId: String?, milestoneId: String?) {
+    val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanMilestoneId = if (cleanAimId != null) {
+      milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+    } else null
+    if (task.aimId == cleanAimId && task.milestoneId == cleanMilestoneId) return
+    saveTask(
+      editingTask = task,
+      title = task.title,
+      notes = task.notes,
+      priority = task.priorityTier,
+      category = task.category,
+      dueAtMillis = task.dueAtMillis,
+      reminderEnabled = task.reminderEnabled,
+      dailyReminderEnabled = task.dailyReminderEnabled,
+      dailyReminderHour = task.dailyReminderHour,
+      dailyReminderMinute = task.dailyReminderMinute,
+      dailyReminderRandomEnabled = task.dailyReminderRandomEnabled,
+      dailyReminderRandomCount = task.dailyReminderRandomCount,
+      dailyReminderRandomStartHour = task.dailyReminderRandomStartHour,
+      dailyReminderRandomEndHour = task.dailyReminderRandomEndHour,
+      subtasks = task.subtasks,
+      aimId = cleanAimId,
+      milestoneId = cleanMilestoneId,
+      taskType = task.taskTypeEnum,
+      priorityBySubtasks = task.priorityBySubtasks,
+      dailyLogs = task.dailyLogs,
+    )
   }
 
   private companion object {

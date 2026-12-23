@@ -1683,4 +1683,303 @@ class CadenceLogicTest {
     assertTrue(byDay[todayKey]?.any { it.subtask.id == "sub-rec" } == true)
     assertTrue(byDay[tomorrowKey]?.any { it.subtask.id == "sub-rec" } == true)
   }
+
+  @Test
+  fun weeklySnapshotAndSundayFirstWeekMath_matchDesktop5be685b() {
+    // 2026-12-22 is Tuesday; Sun-Sat week is 2026-12-20 .. 2026-12-26
+    // Last completed Sun-Sat week is 2026-12-13 .. 2026-12-19
+    val cal = Calendar.getInstance().apply {
+      set(2026, Calendar.DECEMBER, 22, 10, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val tuesdayMillis = cal.timeInMillis
+    val tuesdayKey = com.example.ui.screens.CalendarDayKey(2026, Calendar.DECEMBER, 22)
+    assertEquals(2, tuesdayKey.weekdaySundayFirst())
+    assertEquals(0, com.example.ui.screens.CalendarDayKey(2026, Calendar.DECEMBER, 20).weekdaySundayFirst())
+    assertEquals(6, com.example.ui.screens.CalendarDayKey(2026, Calendar.DECEMBER, 26).weekdaySundayFirst())
+
+    assertEquals("2026-12-20", TaskMetricsCalculator.getWeekStartSundayKey("2026-12-22"))
+    assertEquals("2026-12-26", TaskMetricsCalculator.getWeekEndSaturdayKey("2026-12-22"))
+    val lastRange = TaskMetricsCalculator.getLastCompletedWeekRange(tuesdayMillis)
+    assertEquals("2026-12-13", lastRange.weekStartKey)
+    assertEquals("2026-12-19", lastRange.weekEndKey)
+    assertTrue(TaskMetricsCalculator.formatWeekRangeLabel(lastRange.weekStartKey, lastRange.weekEndKey).contains("Dec"))
+
+    // Category display normalizes legacy "General" to "Daily"
+    assertEquals(
+      "Daily",
+      TaskMetricsCalculator.formatTaskCategoryDisplay("General", com.example.data.model.TaskType.GENERAL.name),
+    )
+
+    // todayTotal == 0 -> 0% completion rate
+    val emptyMetrics = TaskMetricsCalculator.computeDashboardMetrics(emptyList(), tuesdayMillis)
+    assertEquals(0, emptyMetrics.todayPercentage)
+
+    // Build snapshot for 2026-12-13 .. 2026-12-19
+    val doneLastWeekCal = Calendar.getInstance().apply {
+      set(2026, Calendar.DECEMBER, 15, 14, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val doneTask = TaskItem(
+      id = "t-done-wk",
+      title = "Finish report",
+      category = "Work",
+      completed = true,
+      completedAtMillis = doneLastWeekCal.timeInMillis,
+    )
+    val overdueTask = TaskItem(
+      id = "t-over-wk",
+      title = "Renew license",
+      category = "Admin",
+      completed = false,
+      dueAtMillis = doneLastWeekCal.timeInMillis,
+    )
+    val dailyTask = TaskItem(
+      id = "t-daily-wk",
+      title = "Walk",
+      taskType = com.example.data.model.TaskType.GENERAL.name,
+      category = "Daily",
+      dailyLogs = listOf(
+        com.example.data.model.DailyTaskLogEntry(dayKey = "2026-12-13", completed = true, note = "30m"),
+        com.example.data.model.DailyTaskLogEntry(dayKey = "2026-12-14", completed = true),
+      ),
+    )
+    val block = com.example.data.model.TimeBlockItem(
+      id = "b-wk",
+      title = "Deep Work",
+      dayKey = "2026-12-15",
+      startMinuteOfDay = 540,
+      durationMinutes = 90,
+      completed = true,
+    )
+    val journal = com.example.data.model.JournalEntryItem(
+      id = "j-wk",
+      dayKey = "2026-12-16",
+      title = "Good rhythm",
+      content = "Steady progress",
+    )
+
+    val result = TaskMetricsCalculator.buildWeeklyProgressSnapshot(
+      tasks = listOf(doneTask, overdueTask, dailyTask),
+      blocks = listOf(block),
+      journalEntries = listOf(journal),
+      weekStartKey = lastRange.weekStartKey,
+      weekEndKey = lastRange.weekEndKey,
+      userId = "u1",
+      nowMillis = tuesdayMillis,
+    )
+    assertTrue(result.hasMeaningfulData)
+    assertEquals(1, result.snapshot.stats.completedTasksCount)
+    assertEquals(1, result.snapshot.stats.overdueTasksCount)
+    assertEquals(2, result.snapshot.stats.dailyCheckInsCount)
+    assertEquals(90, result.snapshot.stats.focusedMinutes)
+    assertEquals(1, result.snapshot.stats.reflectionsCount)
+    assertTrue("t-done-wk" in result.archivedTaskIds)
+    assertTrue("t-over-wk" in result.archivedTaskIds)
+    assertTrue("t-daily-wk" !in result.archivedTaskIds)
+
+    val md = TaskMetricsCalculator.formatWeeklySnapshotMarkdown(result.snapshot)
+    assertTrue(md.contains("Finish report"))
+    assertTrue(md.contains("Renew license"))
+    assertTrue(md.contains("Walk"))
+
+    // Calendar tasks index: daily future omitted by default, repeats capped at 14 days
+    val todayKey = com.example.ui.screens.CalendarDayKey(2026, Calendar.DECEMBER, 22)
+    val repeatTask = TaskItem(
+      id = "t-rep",
+      title = "Standup",
+      dailyReminderEnabled = true,
+      completed = false,
+    )
+    val indexDefault = com.example.ui.screens.buildCalendarTasksIndex(listOf(dailyTask, repeatTask), todayKey, includeDailyFuture = false)
+    assertTrue(indexDefault.tasksFor(todayKey).any { it.id == "t-daily-wk" })
+    assertTrue(indexDefault.tasksFor(todayKey.shiftDays(3)).none { it.id == "t-daily-wk" })
+    assertTrue(indexDefault.tasksFor(com.example.ui.screens.CalendarDayKey(2026, Calendar.DECEMBER, 13)).any { it.id == "t-daily-wk" })
+    assertTrue(indexDefault.tasksFor(todayKey.shiftDays(14)).any { it.id == "t-rep" })
+    assertTrue(indexDefault.tasksFor(todayKey.shiftDays(15)).none { it.id == "t-rep" })
+
+    val indexFuture = com.example.ui.screens.buildCalendarTasksIndex(listOf(dailyTask), todayKey, includeDailyFuture = true)
+    assertTrue(indexFuture.tasksFor(todayKey.shiftDays(3)).any { it.id == "t-daily-wk" })
+  }
+
+  @Test
+  fun nextAvailableStartMinute_clampsToDayStartMinute() {
+    val free = com.example.data.model.TimeBlockTimelineLayout.nextAvailableStartMinute(
+      dayBlocks = emptyList(),
+      preferredStartMinute = 300, // 5:00 AM
+      durationMinutes = 60,
+      dayStartMinute = 480,       // 8:00 AM
+    )
+    assertEquals(480, free)
+  }
+
+  @Test
+  fun milestoneCalculator_andSyncMergeEngine_matchDesktop87bc8a7() {
+    val cal = Calendar.getInstance().apply {
+      set(2026, Calendar.DECEMBER, 22, 10, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val now = cal.timeInMillis
+    val m1 = com.example.data.model.AimMilestoneItem(
+      id = "m1",
+      title = "Design",
+      completed = true,
+      notes = "Wireframes signed off",
+      targetDateKey = "2026-12-10",
+      completedAtMillis = now - 86_400_000L * 2,
+    )
+    val m2 = com.example.data.model.AimMilestoneItem(
+      id = "m2",
+      title = "Build",
+      completed = false,
+      targetDateKey = "2026-12-30",
+    )
+    val aim = com.example.data.model.AimItem(
+      id = "aim-1",
+      title = "App v2",
+      milestones = listOf(m1, m2),
+    )
+
+    // Task linked to both aim-1 and m2 must NOT be double-counted in AimProgressMetrics
+    val tasks = listOf(
+      TaskItem(
+        id = "t-m2",
+        title = "Implement screens",
+        aimId = "aim-1",
+        milestoneId = "m2",
+        completed = false,
+        subtasks = listOf(
+          com.example.data.model.SubtaskItem("s1", "Home", completed = true),
+          com.example.data.model.SubtaskItem("s2", "Settings", completed = false),
+        ),
+      ),
+      TaskItem(
+        id = "t-aim-only",
+        title = "Write release notes",
+        aimId = "aim-1",
+        milestoneId = null,
+        completed = true,
+        completedAtMillis = now - 3_600_000L,
+      ),
+    )
+    val blocks = listOf(
+      com.example.data.model.TimeBlockItem(
+        id = "b1",
+        title = "Coding",
+        dayKey = "2026-12-22",
+        startMinuteOfDay = 540,
+        durationMinutes = 60,
+        linkedTaskId = "t-m2",
+        completed = true,
+      ),
+    )
+    val journals = listOf(
+      com.example.data.model.JournalEntryItem(
+        id = "j1",
+        dayKey = "2026-12-21",
+        title = "UI halfway done",
+        content = "Good momentum",
+        aimId = "aim-1",
+        milestoneId = "m2",
+        progressPercent = 50,
+      ),
+    )
+
+    val m2Progress = com.example.viewmodel.MilestoneCalculator.computeMilestoneProgress(
+      milestone = m2,
+      tasks = tasks,
+      blocks = blocks,
+      journalEntries = journals,
+      nowMillis = now,
+    )
+    assertEquals(1, m2Progress.totalTasks)
+    assertEquals(1, m2Progress.doneSubtasks)
+    assertEquals(2, m2Progress.totalSubtasks)
+    assertEquals(60, m2Progress.completedMinutes)
+    assertEquals(1, m2Progress.logCount)
+    assertEquals(50, m2Progress.latestProgressPercent)
+    assertEquals(50, m2Progress.progressPercent)
+
+    val aimProgress = com.example.viewmodel.MilestoneCalculator.computeAimProgressWithMilestones(
+      aim = aim,
+      tasks = tasks,
+      blocks = blocks,
+      journalEntries = journals,
+      nowMillis = now,
+    )
+    assertEquals(1, aimProgress.doneMilestones)
+    assertEquals(2, aimProgress.totalMilestones)
+    assertEquals(1, aimProgress.completedTasks)
+    assertEquals(1, aimProgress.activeTasks)
+    assertEquals(60, aimProgress.completedMinutes)
+
+    val timeline = com.example.viewmodel.MilestoneCalculator.buildMilestoneTimeline(
+      milestone = m1,
+      tasks = tasks,
+      journalEntries = journals,
+    )
+    assertTrue(timeline.any { it.kind == com.example.viewmodel.MilestoneTimelineEventKind.MILESTONE_DONE })
+
+    val timelineM2 = com.example.viewmodel.MilestoneCalculator.buildMilestoneTimeline(
+      milestone = m2,
+      tasks = tasks,
+      journalEntries = journals,
+    )
+    assertTrue(timelineM2.any { it.kind == com.example.viewmodel.MilestoneTimelineEventKind.JOURNAL })
+
+    // SyncMergeEngine preserves local milestone metadata, task.milestoneId, and journal progressPercent
+    val tOld = com.google.firebase.Timestamp(java.util.Date(1_000_000L))
+    val tNew = com.google.firebase.Timestamp(java.util.Date(2_000_000L))
+    val localTask = TaskItem(id = "t-sync", title = "Sync me", aimId = "aim-1", milestoneId = "m2", updatedAt = tOld)
+    val remoteTask = TaskItem(id = "t-sync", title = "Sync me v2", aimId = "aim-1", milestoneId = null, updatedAt = tNew)
+    val localJournal = com.example.data.model.JournalEntryItem(
+      id = "j-sync",
+      dayKey = "2026-12-22",
+      title = "Log",
+      aimId = "aim-1",
+      milestoneId = "m2",
+      progressPercent = 40,
+      updatedAt = tOld,
+    )
+    val remoteJournal = com.example.data.model.JournalEntryItem(
+      id = "j-sync",
+      dayKey = "2026-12-22",
+      title = "Log v2",
+      aimId = null,
+      milestoneId = null,
+      progressPercent = null,
+      updatedAt = tNew,
+    )
+    val remoteAim = aim.copy(
+      milestones = listOf(
+        com.example.data.model.AimMilestoneItem(id = "m1", title = "Design", completed = true, notes = "", targetDateKey = null, completedAtMillis = null),
+        com.example.data.model.AimMilestoneItem(id = "m2", title = "Build", completed = false, notes = "", targetDateKey = null, completedAtMillis = null),
+      ),
+      updatedAt = tNew,
+    )
+
+    val plan = com.example.sync.SyncMergeEngine.computeMergePlan(
+      localTasks = listOf(localTask),
+      localBlocks = emptyList(),
+      localJournalEntries = listOf(localJournal),
+      localAims = listOf(aim.copy(updatedAt = tOld)),
+      localTombstones = com.example.sync.TombstoneSnapshot(),
+      remotePayload = com.example.sync.SyncPayloadDto(
+        tasks = listOf(remoteTask),
+        journalEntries = listOf(remoteJournal),
+        aims = listOf(remoteAim),
+      ),
+    )
+
+    assertEquals("m2", plan.tasks.upsertsFromRemote.single().item.milestoneId)
+    val mergedJ = plan.journalEntries.upsertsFromRemote.single().item
+    assertEquals("aim-1", mergedJ.aimId)
+    assertEquals("m2", mergedJ.milestoneId)
+    assertEquals(40, mergedJ.progressPercent)
+    val mergedM1 = plan.aims.upsertsFromRemote.single().item.milestones.first { it.id == "m1" }
+    assertEquals("Wireframes signed off", mergedM1.notes)
+    assertEquals("2026-12-10", mergedM1.targetDateKey)
+    assertEquals(m1.completedAtMillis, mergedM1.completedAtMillis)
+  }
 }
+

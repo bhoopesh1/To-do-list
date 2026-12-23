@@ -37,6 +37,7 @@ interface TaskDataSource {
     dailyReminderRandomEndHour: Int = 21,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
+    milestoneId: String? = null,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry> = emptyList(),
@@ -61,6 +62,7 @@ interface TaskDataSource {
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
+    milestoneId: String? = null,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>? = null,
@@ -80,6 +82,8 @@ interface TaskDataSource {
   suspend fun toggleTaskCompletion(taskId: String, completed: Boolean): Result<Unit>
 
   suspend fun deleteTask(taskId: String): Result<Unit>
+
+  suspend fun deleteTasksBatch(taskIds: List<String>): Result<Unit>
 
   suspend fun upsertTaskFromSync(task: TaskItem, existsLocally: Boolean): Result<Unit>
 }
@@ -106,6 +110,7 @@ class FirestoreTaskDataSource(
     dailyReminderRandomEndHour: Int,
     subtasks: List<SubtaskItem>,
     aimId: String?,
+    milestoneId: String?,
     taskType: com.example.data.model.TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>,
@@ -126,6 +131,7 @@ class FirestoreTaskDataSource(
     dailyReminderRandomEndHour = dailyReminderRandomEndHour,
     subtasks = subtasks,
     aimId = aimId,
+    milestoneId = milestoneId,
     taskType = taskType,
     priorityBySubtasks = priorityBySubtasks,
     dailyLogs = dailyLogs,
@@ -150,6 +156,7 @@ class FirestoreTaskDataSource(
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem>,
     aimId: String?,
+    milestoneId: String?,
     taskType: com.example.data.model.TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>?,
@@ -173,6 +180,7 @@ class FirestoreTaskDataSource(
     existingCompletedAtMillis = existingCompletedAtMillis,
     subtasks = subtasks,
     aimId = aimId,
+    milestoneId = milestoneId,
     taskType = taskType,
     priorityBySubtasks = priorityBySubtasks,
     dailyLogs = dailyLogs,
@@ -203,6 +211,9 @@ class FirestoreTaskDataSource(
 
   override suspend fun deleteTask(taskId: String): Result<Unit> =
     repository.deleteTask(userId = userId, taskId = taskId)
+
+  override suspend fun deleteTasksBatch(taskIds: List<String>): Result<Unit> =
+    repository.deleteTasksBatch(userId = userId, taskIds = taskIds)
 
   override suspend fun upsertTaskFromSync(task: TaskItem, existsLocally: Boolean): Result<Unit> =
     repository.upsertTaskFromSync(userId = userId, task = task, existsLocally = existsLocally)
@@ -411,6 +422,9 @@ private class SharedGuestTaskStore(private val storageFile: File) {
               aimId = if (obj.has("aimId") && !obj.isNull("aimId")) {
                 obj.optString("aimId").trim().takeIf { it.isNotEmpty() }?.take(128)
               } else null,
+              milestoneId = if (obj.has("milestoneId") && !obj.isNull("milestoneId")) {
+                obj.optString("milestoneId").trim().takeIf { it.isNotEmpty() }?.take(64)
+              } else null,
               dueAtMillis = if (obj.has("dueAtMillis") && !obj.isNull("dueAtMillis")) {
                 obj.optLong("dueAtMillis")
               } else null,
@@ -452,6 +466,7 @@ private class SharedGuestTaskStore(private val storageFile: File) {
         put("priority", task.priority)
         put("category", task.category)
         if (!task.aimId.isNullOrBlank()) put("aimId", task.aimId)
+        if (!task.milestoneId.isNullOrBlank()) put("milestoneId", task.milestoneId)
         if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
         put("reminderEnabled", task.reminderEnabled)
         put("dailyReminderEnabled", task.dailyReminderEnabled)
@@ -656,6 +671,7 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     dailyReminderRandomEndHour: Int,
     subtasks: List<SubtaskItem>,
     aimId: String?,
+    milestoneId: String?,
     taskType: com.example.data.model.TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>,
@@ -664,6 +680,9 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     val cleanNotes = notes.trim()
     val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
     val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanMilestoneId = if (cleanAimId != null) {
+      milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+    } else null
     val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
     val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
     val safeRandomCount = dailyReminderRandomCount.coerceIn(
@@ -693,6 +712,7 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
       priority = priority.name,
       category = cleanCategory,
       aimId = cleanAimId,
+      milestoneId = cleanMilestoneId,
       dueAtMillis = dueAtMillis,
       reminderEnabled = reminderEnabled && dueAtMillis != null,
       dailyReminderEnabled = dailyReminderEnabled,
@@ -735,6 +755,7 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     existingCompletedAtMillis: Long?,
     subtasks: List<SubtaskItem>,
     aimId: String?,
+    milestoneId: String?,
     taskType: com.example.data.model.TaskType,
     priorityBySubtasks: Boolean,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>?,
@@ -743,6 +764,9 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     val cleanNotes = notes.trim()
     val cleanCategory = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() }
     val cleanAimId = aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    val cleanMilestoneId = if (cleanAimId != null) {
+      milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+    } else null
     val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
     val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
     val safeRandomCount = dailyReminderRandomCount.coerceIn(
@@ -773,6 +797,7 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
             priority = priority.name,
             category = cleanCategory,
             aimId = cleanAimId,
+            milestoneId = cleanMilestoneId,
             dueAtMillis = dueAtMillis,
             reminderEnabled = reminderEnabled && dueAtMillis != null && !completed,
             dailyReminderEnabled = dailyReminderEnabled,
@@ -858,6 +883,12 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     store.mutate { list -> list.filterNot { it.id == taskId } }
   }
 
+  override suspend fun deleteTasksBatch(taskIds: List<String>): Result<Unit> = runCatching {
+    val removeSet = taskIds.filter { it.isNotBlank() }.toSet()
+    if (removeSet.isEmpty()) return@runCatching
+    store.mutate { list -> list.filterNot { it.id in removeSet } }
+  }
+
   override suspend fun upsertTaskFromSync(task: TaskItem, existsLocally: Boolean): Result<Unit> = runCatching {
     val cleanId = task.id.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
       .ifBlank { "guest_${UUID.randomUUID()}" }
@@ -881,6 +912,9 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
         priority = task.priorityTier.name,
         category = cleanCategory,
         aimId = task.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+        milestoneId = if (!task.aimId.isNullOrBlank()) {
+          task.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+        } else null,
         dueAtMillis = safeDue,
         reminderEnabled = task.reminderEnabled && safeDue != null && !task.completed,
         dailyReminderEnabled = task.dailyReminderEnabled,

@@ -98,6 +98,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.example.data.model.AimItem
+import com.example.data.model.AimMilestoneItem
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.JournalMetrics
 import com.example.data.model.JournalMood
@@ -106,11 +108,28 @@ import com.example.data.model.LedgerEntryItem
 import com.example.data.model.LedgerEntryType
 import com.example.data.model.LedgerItemKind
 import com.example.data.model.LedgerStatus
+import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockFormatters
+import com.example.data.model.TimeBlockItem
 import com.example.data.model.UiState
+import com.example.data.model.WeeklyArchivedTask
+import com.example.data.model.WeeklyProgressSnapshot
 import com.example.ui.components.SyncStatusPill
 import com.example.viewmodel.LedgerFilterState
 import com.example.viewmodel.LedgerSummaryMetrics
+import androidx.compose.material.icons.outlined.Flag
+
+enum class JournalSubTab {
+  REFLECTIONS,
+  WEEKLY,
+  LEDGER,
+}
+
+private enum class JournalEntryScope(val label: String) {
+  ALL("All"),
+  DAILY("Daily"),
+  MILESTONES("Milestones"),
+}
 
 @Composable
 fun moodIcon(mood: JournalMood): ImageVector = when (mood) {
@@ -162,10 +181,30 @@ fun JournalScreen(
   activeLedgerCount: Int = 0,
   defaultCurrencySymbol: String = "",
   initialLedgerTab: Boolean = false,
+  initialSubTab: JournalSubTab? = null,
   onConsumeInitialLedgerTab: () -> Unit = {},
   onSubTabChange: (Boolean) -> Unit = {},
+  onSubTabChanged: (JournalSubTab) -> Unit = {},
   externalOpenLedgerEntryId: String? = null,
   onConsumeExternalOpenLedgerEntry: () -> Unit = {},
+  externalSelectEntryId: String? = null,
+  onConsumeExternalSelectEntry: () -> Unit = {},
+  weeklySnapshots: List<WeeklyProgressSnapshot> = emptyList(),
+  allTasks: List<TaskItem> = emptyList(),
+  allBlocks: List<TimeBlockItem> = emptyList(),
+  allJournalEntries: List<JournalEntryItem> = emptyList(),
+  currentUserId: String = "",
+  onRestoreArchivedTask: (WeeklyArchivedTask) -> Unit = {},
+  onDeleteWeeklySnapshot: (String) -> Unit = {},
+  onShowWeeklyMessage: (String) -> Unit = {},
+  onToggleDailyTaskComplete: (TaskItem, String) -> Unit = { _, _ -> },
+  onToggleDailySubtaskComplete: (TaskItem, String, String) -> Unit = { _, _, _ -> },
+  onToggleDailyChildComplete: (TaskItem, String, String, String) -> Unit = { _, _, _, _ -> },
+  onSaveDailyTaskNote: (TaskItem, String, String) -> Unit = { _, _, _ -> },
+  onEditDailyTask: (TaskItem) -> Unit = {},
+  onNewDailyTask: () -> Unit = {},
+  aims: List<AimItem> = emptyList(),
+  onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
   onLedgerToggleTypeFilter: (LedgerEntryType?) -> Unit = {},
   onLedgerToggleStatusFilter: (LedgerStatus?) -> Unit = {},
   onLedgerToggleKindFilter: (LedgerItemKind?) -> Unit = {},
@@ -179,15 +218,51 @@ fun JournalScreen(
   modifier: Modifier = Modifier,
 ) {
   val todayKey = remember { TimeBlockFormatters.dayKeyForMillis() }
-  var showLedgerTab by rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(initialLedgerTab, externalOpenLedgerEntryId) {
-    if (initialLedgerTab || !externalOpenLedgerEntryId.isNullOrBlank()) {
-      showLedgerTab = true
-      onConsumeInitialLedgerTab()
+  var activeSubTabName by rememberSaveable { mutableStateOf(JournalSubTab.REFLECTIONS.name) }
+  val activeSubTab = remember(activeSubTabName) {
+    JournalSubTab.entries.firstOrNull { it.name == activeSubTabName } ?: JournalSubTab.REFLECTIONS
+  }
+  var entryScopeName by rememberSaveable { mutableStateOf(JournalEntryScope.ALL.name) }
+  val entryScope = remember(entryScopeName) {
+    JournalEntryScope.entries.firstOrNull { it.name == entryScopeName } ?: JournalEntryScope.ALL
+  }
+
+  LaunchedEffect(initialSubTab, initialLedgerTab, externalOpenLedgerEntryId, externalSelectEntryId) {
+    when {
+      !externalSelectEntryId.isNullOrBlank() -> {
+        activeSubTabName = JournalSubTab.REFLECTIONS.name
+        entryScopeName = JournalEntryScope.ALL.name
+        val match = allJournalEntries.firstOrNull { it.id == externalSelectEntryId }
+          ?: filteredEntries.firstOrNull { it.id == externalSelectEntryId }
+        if (match != null) onSelectEntry(match)
+        onConsumeExternalSelectEntry()
+      }
+      initialSubTab != null -> {
+        activeSubTabName = initialSubTab.name
+        onConsumeInitialLedgerTab()
+      }
+      initialLedgerTab || !externalOpenLedgerEntryId.isNullOrBlank() -> {
+        activeSubTabName = JournalSubTab.LEDGER.name
+        onConsumeInitialLedgerTab()
+      }
     }
   }
-  LaunchedEffect(showLedgerTab) {
-    onSubTabChange(showLedgerTab)
+  LaunchedEffect(activeSubTab) {
+    onSubTabChange(activeSubTab == JournalSubTab.LEDGER)
+    onSubTabChanged(activeSubTab)
+  }
+
+  val dailyTasks = remember(allTasks) {
+    allTasks.filter { it.isGeneral }
+  }
+  val aimsById = remember(aims) { aims.associateBy { it.id } }
+
+  val scopedEntries = remember(filteredEntries, entryScope) {
+    when (entryScope) {
+      JournalEntryScope.ALL -> filteredEntries
+      JournalEntryScope.DAILY -> filteredEntries.filter { it.milestoneId.isNullOrBlank() }
+      JournalEntryScope.MILESTONES -> filteredEntries.filter { !it.milestoneId.isNullOrBlank() }
+    }
   }
 
   var promptOffset by rememberSaveable { mutableIntStateOf(0) }
@@ -198,20 +273,23 @@ fun JournalScreen(
   }
   val haptic = LocalHapticFeedback.current
 
-  val activeIndex = remember(filteredEntries, selectedEntry?.id) {
-    if (filteredEntries.isEmpty()) {
+  val activeIndex = remember(scopedEntries, selectedEntry?.id) {
+    if (scopedEntries.isEmpty()) {
       -1
     } else {
-      val idx = filteredEntries.indexOfFirst { it.id == selectedEntry?.id }
+      val idx = scopedEntries.indexOfFirst { it.id == selectedEntry?.id }
       if (idx >= 0) idx else 0
     }
   }
-  val activeEntry = filteredEntries.getOrNull(activeIndex)
-  val hasActiveFilters = searchQuery.isNotBlank() || selectedMoodFilter != null || pinnedOnly
+  val activeEntry = scopedEntries.getOrNull(activeIndex)
+  val hasActiveFilters = searchQuery.isNotBlank() ||
+    selectedMoodFilter != null ||
+    pinnedOnly ||
+    entryScope != JournalEntryScope.ALL
 
   val deleteAndAdvance: (JournalEntryItem) -> Unit = { entry ->
     if (entry.id == selectedEntry?.id) {
-      val nextTarget = filteredEntries.firstOrNull { it.id != entry.id }
+      val nextTarget = scopedEntries.firstOrNull { it.id != entry.id }
       if (nextTarget != null) {
         onSelectEntry(nextTarget)
       } else {
@@ -229,20 +307,32 @@ fun JournalScreen(
         .testTag("journal_subtab_row"),
     ) {
       SegmentedButton(
-        selected = !showLedgerTab,
-        onClick = { showLedgerTab = false },
-        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+        selected = activeSubTab == JournalSubTab.REFLECTIONS,
+        onClick = { activeSubTabName = JournalSubTab.REFLECTIONS.name },
+        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
         label = { Text("Reflections", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         modifier = Modifier
           .heightIn(min = 48.dp)
           .testTag("journal_tab_reflections"),
       )
       SegmentedButton(
-        selected = showLedgerTab,
-        onClick = { showLedgerTab = true },
-        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+        selected = activeSubTab == JournalSubTab.WEEKLY,
+        onClick = { activeSubTabName = JournalSubTab.WEEKLY.name },
+        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
         label = {
-          val label = if (activeLedgerCount > 0) "Lending ($activeLedgerCount)" else "Lending & Rentals"
+          val label = if (weeklySnapshots.isNotEmpty()) "Weekly (${weeklySnapshots.size})" else "Weekly"
+          Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("journal_tab_weekly"),
+      )
+      SegmentedButton(
+        selected = activeSubTab == JournalSubTab.LEDGER,
+        onClick = { activeSubTabName = JournalSubTab.LEDGER.name },
+        shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+        label = {
+          val label = if (activeLedgerCount > 0) "Lending ($activeLedgerCount)" else "Lending"
           Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         modifier = Modifier
@@ -251,30 +341,49 @@ fun JournalScreen(
       )
     }
 
-    if (showLedgerTab) {
-      LedgerSection(
-        ledgerState = ledgerState,
-        filteredEntries = filteredLedgerEntries,
-        summary = ledgerSummary,
-        filterState = ledgerFilterState,
-        defaultCurrencySymbol = defaultCurrencySymbol,
-        externalOpenEntryId = externalOpenLedgerEntryId,
-        onConsumeExternalOpenEntry = onConsumeExternalOpenLedgerEntry,
-        onToggleTypeFilter = onLedgerToggleTypeFilter,
-        onToggleStatusFilter = onLedgerToggleStatusFilter,
-        onToggleKindFilter = onLedgerToggleKindFilter,
-        onSearchQueryChange = onLedgerSearchQueryChange,
-        onClearFilters = onLedgerClearFilters,
-        onNewEntry = onNewLedgerEntry,
-        onEditEntry = onEditLedgerEntry,
-        onMarkReturned = onMarkLedgerReturned,
-        onReopenEntry = onReopenLedgerEntry,
-        onDeleteEntry = onDeleteLedgerEntry,
-        modifier = Modifier
-          .fillMaxWidth()
-          .weight(1f),
-      )
-    } else {
+    when (activeSubTab) {
+      JournalSubTab.LEDGER -> {
+        LedgerSection(
+          ledgerState = ledgerState,
+          filteredEntries = filteredLedgerEntries,
+          summary = ledgerSummary,
+          filterState = ledgerFilterState,
+          defaultCurrencySymbol = defaultCurrencySymbol,
+          externalOpenEntryId = externalOpenLedgerEntryId,
+          onConsumeExternalOpenEntry = onConsumeExternalOpenLedgerEntry,
+          onToggleTypeFilter = onLedgerToggleTypeFilter,
+          onToggleStatusFilter = onLedgerToggleStatusFilter,
+          onToggleKindFilter = onLedgerToggleKindFilter,
+          onSearchQueryChange = onLedgerSearchQueryChange,
+          onClearFilters = onLedgerClearFilters,
+          onNewEntry = onNewLedgerEntry,
+          onEditEntry = onEditLedgerEntry,
+          onMarkReturned = onMarkLedgerReturned,
+          onReopenEntry = onReopenLedgerEntry,
+          onDeleteEntry = onDeleteLedgerEntry,
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        )
+      }
+
+      JournalSubTab.WEEKLY -> {
+        WeeklyProgressSection(
+          snapshots = weeklySnapshots,
+          allTasks = allTasks,
+          allBlocks = allBlocks,
+          allJournalEntries = allJournalEntries,
+          currentUserId = currentUserId,
+          onRestoreArchivedTask = onRestoreArchivedTask,
+          onDeleteSnapshot = onDeleteWeeklySnapshot,
+          onShowMessage = onShowWeeklyMessage,
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        )
+      }
+
+      JournalSubTab.REFLECTIONS -> {
   BoxWithConstraints(
     modifier = Modifier
       .fillMaxWidth()
@@ -333,6 +442,26 @@ fun JournalScreen(
             )
           }
 
+          item(key = "daily_tasks_card", contentType = "daily_tasks") {
+            JournalDailyTasksCard(
+              dailyTasks = dailyTasks,
+              dayKey = todayKey,
+              onToggleTaskComplete = onToggleDailyTaskComplete,
+              onToggleSubtaskComplete = onToggleDailySubtaskComplete,
+              onToggleChildComplete = onToggleDailyChildComplete,
+              onSaveDailyNote = onSaveDailyTaskNote,
+              onEditTask = onEditDailyTask,
+              onNewDailyTask = onNewDailyTask,
+            )
+          }
+
+          item(key = "journal_scope_filters", contentType = "scope_filters") {
+            JournalScopeFilterRow(
+              selectedScope = entryScope,
+              onSelectScope = { entryScopeName = it.name },
+            )
+          }
+
           item(key = "journal_filters", contentType = "filters") {
             JournalFilterStrip(
               metrics = metrics,
@@ -358,13 +487,16 @@ fun JournalScreen(
                 .padding(top = 4.dp),
             ) {
               Text(
-                text = "PAGE INDEX (${filteredEntries.size})",
+                text = "PAGE INDEX (${scopedEntries.size})",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               if (hasActiveFilters) {
                 TextButton(
-                  onClick = onClearFilters,
+                  onClick = {
+                    entryScopeName = JournalEntryScope.ALL.name
+                    onClearFilters()
+                  },
                   contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                   Text("Clear filters")
@@ -373,9 +505,9 @@ fun JournalScreen(
             }
           }
 
-          if (entriesState is UiState.Success && filteredEntries.isNotEmpty()) {
+          if (entriesState is UiState.Success && scopedEntries.isNotEmpty()) {
             itemsIndexed(
-              items = filteredEntries,
+              items = scopedEntries,
               key = { _, entry -> entry.id },
               contentType = { _, _ -> "journal_page_index_row" },
             ) { index, entry ->
@@ -426,30 +558,40 @@ fun JournalScreen(
                   onStartWriting = { onNewEntry(todayKey, activePrompt) },
                 )
               } else if (activeEntry == null) {
-                JournalNoMatchesCard(onClearFilters = onClearFilters)
+                JournalNoMatchesCard(onClearFilters = {
+                  entryScopeName = JournalEntryScope.ALL.name
+                  onClearFilters()
+                })
               } else {
                 JournalPageNavigationBar(
                   activeIndex = activeIndex,
-                  totalPages = filteredEntries.size,
+                  totalPages = scopedEntries.size,
                   activeDayLabel = TimeBlockFormatters.formatDayTitle(activeEntry.dayKey, todayKey),
                   canNavigatePrev = activeIndex > 0,
-                  canNavigateNext = activeIndex < filteredEntries.lastIndex,
+                  canNavigateNext = activeIndex < scopedEntries.lastIndex,
                   onPrevPage = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    filteredEntries.getOrNull(activeIndex - 1)?.let(onSelectEntry)
+                    scopedEntries.getOrNull(activeIndex - 1)?.let(onSelectEntry)
                   },
                   onNextPage = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    filteredEntries.getOrNull(activeIndex + 1)?.let(onSelectEntry)
+                    scopedEntries.getOrNull(activeIndex + 1)?.let(onSelectEntry)
                   },
                   onIndicatorClick = null,
                 )
 
+                val linkedAim = activeEntry.aimId?.let { aimsById[it] }
+                val linkedMilestone = activeEntry.milestoneId?.let { msId ->
+                  linkedAim?.milestones?.firstOrNull { it.id == msId }
+                }
                 ActiveJournalPageCard(
                   entry = activeEntry,
                   pageNumber = activeIndex + 1,
-                  totalPages = filteredEntries.size,
+                  totalPages = scopedEntries.size,
                   todayKey = todayKey,
+                  linkedAim = linkedAim,
+                  linkedMilestone = linkedMilestone,
+                  onOpenMilestone = onOpenMilestone,
                   onTogglePinned = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onTogglePinned(activeEntry)
@@ -487,6 +629,22 @@ fun JournalScreen(
           isGuest = isGuest,
         )
 
+        JournalDailyTasksCard(
+          dailyTasks = dailyTasks,
+          dayKey = todayKey,
+          onToggleTaskComplete = onToggleDailyTaskComplete,
+          onToggleSubtaskComplete = onToggleDailySubtaskComplete,
+          onToggleChildComplete = onToggleDailyChildComplete,
+          onSaveDailyNote = onSaveDailyTaskNote,
+          onEditTask = onEditDailyTask,
+          onNewDailyTask = onNewDailyTask,
+        )
+
+        JournalScopeFilterRow(
+          selectedScope = entryScope,
+          onSelectScope = { entryScopeName = it.name },
+        )
+
         // Compact Utility Action Bar
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -503,7 +661,7 @@ fun JournalScreen(
             },
             label = {
               Text(
-                if (filteredEntries.isNotEmpty()) "Page Index (${filteredEntries.size})" else "Page Index",
+                if (scopedEntries.isNotEmpty()) "Page Index (${scopedEntries.size})" else "Page Index",
               )
             },
             leadingIcon = {
@@ -588,7 +746,7 @@ fun JournalScreen(
         }
 
         // Collapsible Page Index Sidebar Drawer (Compact)
-        AnimatedVisibility(visible = showCompactPageIndex && filteredEntries.isNotEmpty()) {
+        AnimatedVisibility(visible = showCompactPageIndex && scopedEntries.isNotEmpty()) {
           Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = MaterialTheme.shapes.large,
@@ -607,7 +765,7 @@ fun JournalScreen(
                 modifier = Modifier.fillMaxWidth(),
               ) {
                 Text(
-                  text = "PAGE INDEX (${filteredEntries.size})",
+                  text = "PAGE INDEX (${scopedEntries.size})",
                   style = MaterialTheme.typography.labelMedium,
                   color = MaterialTheme.colorScheme.primary,
                 )
@@ -626,7 +784,7 @@ fun JournalScreen(
                   .heightIn(max = 260.dp),
               ) {
                 itemsIndexed(
-                  items = filteredEntries,
+                  items = scopedEntries,
                   key = { _, entry -> entry.id },
                 ) { index, entry ->
                   JournalPageIndexRow(
@@ -721,21 +879,24 @@ fun JournalScreen(
                 onStartWriting = { onNewEntry(todayKey, activePrompt) },
               )
             } else if (activeEntry == null) {
-              JournalNoMatchesCard(onClearFilters = onClearFilters)
+              JournalNoMatchesCard(onClearFilters = {
+                entryScopeName = JournalEntryScope.ALL.name
+                onClearFilters()
+              })
             } else {
               JournalPageNavigationBar(
                 activeIndex = activeIndex,
-                totalPages = filteredEntries.size,
+                totalPages = scopedEntries.size,
                 activeDayLabel = TimeBlockFormatters.formatDayTitle(activeEntry.dayKey, todayKey),
                 canNavigatePrev = activeIndex > 0,
-                canNavigateNext = activeIndex < filteredEntries.lastIndex,
+                canNavigateNext = activeIndex < scopedEntries.lastIndex,
                 onPrevPage = {
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  filteredEntries.getOrNull(activeIndex - 1)?.let(onSelectEntry)
+                  scopedEntries.getOrNull(activeIndex - 1)?.let(onSelectEntry)
                 },
                 onNextPage = {
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  filteredEntries.getOrNull(activeIndex + 1)?.let(onSelectEntry)
+                  scopedEntries.getOrNull(activeIndex + 1)?.let(onSelectEntry)
                 },
                 onIndicatorClick = {
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -743,11 +904,18 @@ fun JournalScreen(
                 },
               )
 
+              val linkedAim = activeEntry.aimId?.let { aimsById[it] }
+              val linkedMilestone = activeEntry.milestoneId?.let { msId ->
+                linkedAim?.milestones?.firstOrNull { it.id == msId }
+              }
               ActiveJournalPageCard(
                 entry = activeEntry,
                 pageNumber = activeIndex + 1,
-                totalPages = filteredEntries.size,
+                totalPages = scopedEntries.size,
                 todayKey = todayKey,
+                linkedAim = linkedAim,
+                linkedMilestone = linkedMilestone,
+                onOpenMilestone = onOpenMilestone,
                 onTogglePinned = {
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                   onTogglePinned(activeEntry)
@@ -763,6 +931,32 @@ fun JournalScreen(
       }
     }
   }
+      }
+    }
+  }
+}
+
+@Composable
+private fun JournalScopeFilterRow(
+  selectedScope: JournalEntryScope,
+  onSelectScope: (JournalEntryScope) -> Unit,
+) {
+  Row(
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .horizontalScroll(rememberScrollState())
+      .testTag("journal_scope_filter_row"),
+  ) {
+    JournalEntryScope.entries.forEach { scope ->
+      FilterChip(
+        selected = selectedScope == scope,
+        onClick = { onSelectScope(scope) },
+        label = { Text(scope.label) },
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("journal_scope_${scope.name.lowercase()}"),
+      )
     }
   }
 }
@@ -1094,6 +1288,9 @@ private fun ActiveJournalPageCard(
   pageNumber: Int,
   totalPages: Int,
   todayKey: String,
+  linkedAim: AimItem? = null,
+  linkedMilestone: AimMilestoneItem? = null,
+  onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
   onTogglePinned: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
@@ -1123,6 +1320,9 @@ private fun ActiveJournalPageCard(
       pageNumber = pageNumber,
       totalPages = totalPages,
       todayKey = todayKey,
+      linkedAim = linkedAim,
+      linkedMilestone = linkedMilestone,
+      onOpenMilestone = onOpenMilestone,
       onTogglePinned = onTogglePinned,
       onEdit = onEdit,
       onDelete = onDelete,
@@ -1471,6 +1671,9 @@ private fun JournalFullEntryBody(
   pageNumber: Int,
   totalPages: Int,
   todayKey: String,
+  linkedAim: AimItem? = null,
+  linkedMilestone: AimMilestoneItem? = null,
+  onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
   onTogglePinned: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
@@ -1584,6 +1787,52 @@ private fun JournalFullEntryBody(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.align(Alignment.CenterVertically),
       )
+      if (entry.progressPercent != null) {
+        Surface(
+          color = MaterialTheme.colorScheme.tertiaryContainer,
+          contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier.align(Alignment.CenterVertically),
+        ) {
+          Text(
+            text = "${entry.progressPercent}% progress",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          )
+        }
+      }
+    }
+
+    if (linkedAim != null && linkedMilestone != null) {
+      Surface(
+        onClick = { onOpenMilestone(linkedAim, linkedMilestone) },
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("journal_entry_milestone_badge"),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Flag,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = "${linkedAim.title} · ${linkedMilestone.title}",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
     }
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))

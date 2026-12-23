@@ -20,7 +20,7 @@ enum class TaskPriority(val label: String, val sortRank: Int) {
 
 enum class TaskType(val label: String) {
   STANDARD("Standard"),
-  GENERAL("General");
+  GENERAL("Daily");
 
   companion object {
     fun fromRaw(raw: String?): TaskType =
@@ -30,7 +30,7 @@ enum class TaskType(val label: String) {
 
 enum class TaskFilterScope(val label: String) {
   TODAY("Today"),
-  GENERAL("General"),
+  GENERAL("Daily"),
   UPCOMING("Upcoming"),
   OVERDUE("Overdue"),
   ALL("All"),
@@ -201,6 +201,7 @@ data class TaskItem(
   val priority: String = TaskPriority.MEDIUM.name,
   val category: String = DEFAULT_CATEGORIES.first(),
   val aimId: String? = null,
+  val milestoneId: String? = null,
   val dueAtMillis: Long? = null,
   val reminderEnabled: Boolean = false,
   val dailyReminderEnabled: Boolean = false,
@@ -272,7 +273,7 @@ data class TaskItem(
   }
 
   companion object {
-    val DEFAULT_CATEGORIES = listOf("General", "Work", "Personal", "Health", "Errands", "Focus")
+    val DEFAULT_CATEGORIES = listOf("Daily", "Work", "Personal", "Health", "Errands", "Focus")
     const val MAX_TITLE_LENGTH = 140
     const val MAX_NOTES_LENGTH = 1000
     const val MAX_CATEGORY_LENGTH = 40
@@ -323,7 +324,7 @@ data class DashboardMetrics(
 ) {
   val todayProgress: Float
     get() = if (todayTotal == 0) {
-      if (completedTotal > 0 && activeTodayCount == 0 && overdueCount == 0) 1f else 0f
+      0f
     } else {
       (todayCompleted.toFloat() / todayTotal.toFloat()).coerceIn(0f, 1f)
     }

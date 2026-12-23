@@ -830,5 +830,253 @@ test("LedgerEntries: owner can create, list, mark returned, edit, and delete; re
   await assertSucceeds(aliceLedger.doc("ledger_1").delete());
 });
 
+function validWeeklySnapshotPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    weekStartKey: "2026-12-13",
+    weekEndKey: "2026-12-19",
+    createdAtMillis: Date.now() - 2000,
+    completionRate: 75,
+    stats: {
+      completedTasksCount: 3,
+      overdueTasksCount: 1,
+      dailyTasksCount: 2,
+      dailyCheckInsCount: 9,
+      blocksTotalCount: 4,
+      blocksCompletedCount: 3,
+      focusedMinutes: 180,
+      reflectionsCount: 2,
+    },
+    completedTasks: [
+      {
+        id: "t_1",
+        title: "Ship release notes",
+        notes: "",
+        priority: "HIGH",
+        category: "Work",
+        aimId: null,
+        dueAtMillis: Date.now() - 86400000,
+        completedAtMillis: Date.now() - 43200000,
+        subtaskDone: 1,
+        subtaskTotal: 1,
+        subtasks: [],
+      },
+    ],
+    overdueTasks: [],
+    dailySummary: [
+      {
+        taskId: "d_1",
+        title: "Hydrate",
+        category: "Daily",
+        daysCompleted: 5,
+        streak: 5,
+        completedDayKeys: ["2026-12-13", "2026-12-14"],
+        notes: [{ dayKey: "2026-12-14", note: "2L water" }],
+      },
+    ],
+    timeBlocks: [],
+    reflections: [],
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
 
+test("WeeklySnapshots: owner can create, list, update, and delete; rejects invalid stats, ghost fields, immutable tampering, and cross-user access", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceSnapshots = aliceDb.collection(`users/${ALICE_UID}/weeklySnapshots`);
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/weeklySnapshots`).get());
+  await assertFails(
+    unauthDb
+      .collection(`users/${ALICE_UID}/weeklySnapshots`)
+      .doc("week_2026-12-13_2026-12-19")
+      .set(validWeeklySnapshotPayload(ALICE_UID))
+  );
+
+  // Create & list succeed
+  const created = new Date(Date.now() - 5000);
+  await assertSucceeds(
+    aliceSnapshots
+      .doc("week_2026-12-13_2026-12-19")
+      .set(validWeeklySnapshotPayload(ALICE_UID, { createdAt: created, updatedAt: created }))
+  );
+  await assertSucceeds(aliceSnapshots.get());
+
+  // Update succeeds when preserving userId and createdAt
+  await assertSucceeds(
+    aliceSnapshots.doc("week_2026-12-13_2026-12-19").update({
+      completionRate: 80,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Cross-user denied
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/weeklySnapshots`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/weeklySnapshots`).doc("week_2026-12-13_2026-12-19").get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/weeklySnapshots`).doc("week_2026-12-13_2026-12-19").delete());
+
+  // Rejects invalid bounds, ghost keys, bad date keys, and @DocumentId id
+  await assertFails(
+    aliceSnapshots.doc("bad_rate").set(validWeeklySnapshotPayload(ALICE_UID, { completionRate: 101 }))
+  );
+  await assertFails(
+    aliceSnapshots.doc("bad_date").set(validWeeklySnapshotPayload(ALICE_UID, { weekStartKey: "12/13/2026" }))
+  );
+  await assertFails(
+    aliceSnapshots.doc("bad_ghost").set(validWeeklySnapshotPayload(ALICE_UID, { extra: true }))
+  );
+  await assertFails(
+    aliceSnapshots.doc("bad_id").set(validWeeklySnapshotPayload(ALICE_UID, { id: "bad_id" }))
+  );
+  await assertFails(
+    aliceSnapshots.doc("bad_stats").set(
+      validWeeklySnapshotPayload(ALICE_UID, {
+        stats: {
+          completedTasksCount: -1,
+          overdueTasksCount: 0,
+          dailyTasksCount: 0,
+          dailyCheckInsCount: 0,
+          blocksTotalCount: 0,
+          blocksCompletedCount: 0,
+          focusedMinutes: 0,
+          reflectionsCount: 0,
+        },
+      })
+    )
+  );
+
+  // Rejects immutable tampering
+  await assertFails(
+    aliceSnapshots.doc("week_2026-12-13_2026-12-19").update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    aliceSnapshots.doc("week_2026-12-13_2026-12-19").update({
+      createdAt: new Date(Date.now() - 200),
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(aliceSnapshots.doc("week_2026-12-13_2026-12-19").delete());
+});
+
+test("Milestones (87bc8a7): aim milestone metadata, task.milestoneId, and journal progress links validate properly", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceAims = aliceDb.collection(`users/${ALICE_UID}/aims`);
+  const aliceTasks = aliceDb.collection(`users/${ALICE_UID}/tasks`);
+  const aliceJournal = aliceDb.collection(`users/${ALICE_UID}/journalEntries`);
+
+  // Aim with milestone notes, targetDateKey, and completedAtMillis succeeds
+  await assertSucceeds(
+    aliceAims.doc("aim_ms_meta").set(
+      validAimPayload(ALICE_UID, {
+        milestones: [
+          {
+            id: "m_done",
+            title: "Ship alpha",
+            completed: true,
+            notes: "Delivered to pilot group.",
+            targetDateKey: "2026-12-20",
+            completedAtMillis: Date.now() - 1000,
+          },
+          {
+            id: "m_open",
+            title: "Collect feedback",
+            completed: false,
+            notes: "Interview 5 users",
+            targetDateKey: "2027-01-15",
+          },
+        ],
+      })
+    )
+  );
+
+  // Rejects bad targetDateKey format or ghost milestone field
+  await assertFails(
+    aliceAims.doc("aim_ms_bad_date").set(
+      validAimPayload(ALICE_UID, {
+        milestones: [
+          {
+            id: "m_bad",
+            title: "Bad date",
+            completed: false,
+            targetDateKey: "20-12-2026",
+          },
+        ],
+      })
+    )
+  );
+  await assertFails(
+    aliceAims.doc("aim_ms_ghost").set(
+      validAimPayload(ALICE_UID, {
+        milestones: [
+          {
+            id: "m_ghost",
+            title: "Ghost",
+            completed: false,
+            unexpectedField: 123,
+          },
+        ],
+      })
+    )
+  );
+
+  // Task with milestoneId succeeds
+  await assertSucceeds(
+    aliceTasks.doc("task_ms_1").set(
+      validTaskPayload(ALICE_UID, {
+        aimId: "aim_ms_meta",
+        milestoneId: "m_open",
+      })
+    )
+  );
+
+  // Journal entry with aimId, milestoneId, and progressPercent succeeds
+  await assertSucceeds(
+    aliceJournal.doc("journal_ms_1").set(
+      validJournalPayload(ALICE_UID, {
+        aimId: "aim_ms_meta",
+        milestoneId: "m_open",
+        progressPercent: 45,
+      })
+    )
+  );
+
+  // Rejects invalid progressPercent > 100, < 0, or ghost key on journal
+  await assertFails(
+    aliceJournal.doc("journal_ms_bad_high").set(
+      validJournalPayload(ALICE_UID, {
+        aimId: "aim_ms_meta",
+        milestoneId: "m_open",
+        progressPercent: 101,
+      })
+    )
+  );
+  await assertFails(
+    aliceJournal.doc("journal_ms_bad_low").set(
+      validJournalPayload(ALICE_UID, {
+        aimId: "aim_ms_meta",
+        milestoneId: "m_open",
+        progressPercent: -5,
+      })
+    )
+  );
+  await assertFails(
+    aliceJournal.doc("journal_ms_ghost").set(
+      validJournalPayload(ALICE_UID, {
+        aimId: "aim_ms_meta",
+        milestoneId: "m_open",
+        extraMeta: "nope",
+      })
+    )
+  );
+});
 

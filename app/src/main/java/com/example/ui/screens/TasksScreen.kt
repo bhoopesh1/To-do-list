@@ -285,7 +285,9 @@ fun TasksScreen(
               .fillMaxWidth()
               .horizontalScroll(rememberScrollState()),
           ) {
-            TaskFilterScope.entries.forEach { scope ->
+            TaskFilterScope.entries
+              .filterNot { it == TaskFilterScope.GENERAL }
+              .forEach { scope ->
               val selected = filterScope == scope
               val count = scopeCounts[scope] ?: 0
               val chipLabel = if (count > 0) "${scope.label} · $count" else scope.label
@@ -703,10 +705,10 @@ private fun TaskDetailPane(
       modifier = Modifier.horizontalScroll(rememberScrollState()),
     ) {
       PriorityBadge(priority = effectivePriority)
-      CategoryBadge(category = task.category)
+      CategoryBadge(category = TaskMetricsCalculator.formatTaskCategoryDisplay(task.category, task.taskType))
       if (isGeneral) {
         val streak = TaskMetricsCalculator.computeGeneralTaskStreak(task, dayKey)
-        CategoryBadge(category = if (streak > 0) "Daily · ${streak}d streak" else "Daily routine")
+        CategoryBadge(category = if (streak > 0) "Daily · ${streak}d streak" else "Daily")
       }
       if (!aimTitle.isNullOrBlank()) {
         AimBadge(aimTitle = aimTitle)

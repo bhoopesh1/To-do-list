@@ -156,11 +156,12 @@ class LanSyncClient {
     pairingToken: String,
     outgoingPayload: SyncPayloadDto,
     socketFactory: SocketFactory? = null,
+    localTimestampFallbacks: Map<String, Long> = emptyMap(),
   ): Result<SyncPayloadDto> = withContext(Dispatchers.IO) {
     runCatching {
       val endpoint = SyncProtocolCodec.validateLocalPeerUrl(rawPeerUrl).getOrThrow()
       require(pairingToken.isNotBlank()) { "Pairing key is missing." }
-      val encodedBody = SyncProtocolCodec.encodeSyncPayload(outgoingPayload)
+      val encodedBody = SyncProtocolCodec.encodeSyncPayload(outgoingPayload, localTimestampFallbacks)
       val response = executeHttpRequestWithFallback(
         endpoint = endpoint,
         method = "POST",

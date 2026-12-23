@@ -194,11 +194,22 @@ private class SharedGuestAimStore(private val storageFile: File) {
                 val mObj = milestonesJson.optJSONObject(j) ?: continue
                 val mTitle = mObj.optString("title").trim().take(AimItem.MAX_MILESTONE_TITLE_LENGTH)
                 if (mTitle.isNotEmpty()) {
+                  val mNotes = mObj.optString("notes", "").trim().take(AimMilestoneItem.MAX_NOTES_LENGTH)
+                  val mTargetDateKey = if (mObj.has("targetDateKey") && !mObj.isNull("targetDateKey")) {
+                    mObj.optString("targetDateKey").trim().takeIf { Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(it) }
+                  } else null
+                  val mCompleted = mObj.optBoolean("completed", false)
+                  val mCompletedAt = if (mCompleted && mObj.has("completedAtMillis") && !mObj.isNull("completedAtMillis")) {
+                    mObj.optLong("completedAtMillis", -1L).takeIf { it >= 0L }
+                  } else null
                   add(
                     AimMilestoneItem(
                       id = mObj.optString("id").ifBlank { UUID.randomUUID().toString().take(24) },
                       title = mTitle,
-                      completed = mObj.optBoolean("completed", false),
+                      completed = mCompleted,
+                      notes = mNotes,
+                      targetDateKey = mTargetDateKey,
+                      completedAtMillis = mCompletedAt,
                     ),
                   )
                 }
@@ -264,6 +275,9 @@ private class SharedGuestAimStore(private val storageFile: File) {
                 put("id", milestone.id)
                 put("title", milestone.title)
                 put("completed", milestone.completed)
+                if (milestone.notes.isNotBlank()) put("notes", milestone.notes.trim().take(AimMilestoneItem.MAX_NOTES_LENGTH))
+                milestone.targetDateKey?.trim()?.takeIf { it.isNotEmpty() }?.let { put("targetDateKey", it) }
+                milestone.completedAtMillis?.takeIf { it >= 0L }?.let { put("completedAtMillis", it) }
               },
             )
           }
@@ -309,16 +323,25 @@ class GuestAimLocalDataSource(context: Context) : AimDataSource {
   suspend fun clearAllAims() = store.clearAll()
 
   private fun sanitizeMilestones(milestones: List<AimMilestoneItem>): List<AimMilestoneItem> {
+    val seen = HashSet<String>()
+    val dateRegex = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
     return milestones.mapNotNull { item ->
       val cleanTitle = item.title.trim().take(AimItem.MAX_MILESTONE_TITLE_LENGTH)
       if (cleanTitle.isEmpty()) return@mapNotNull null
       val cleanId = item.id.trim().take(AimMilestoneItem.MAX_ID_LENGTH).ifEmpty {
         UUID.randomUUID().toString().take(24)
       }
+      if (!seen.add(cleanId)) return@mapNotNull null
+      val cleanNotes = item.notes.trim().take(AimMilestoneItem.MAX_NOTES_LENGTH)
+      val cleanTargetDateKey = item.targetDateKey?.trim()?.takeIf { dateRegex.matches(it) }
+      val safeCompletedAt = if (item.completed) item.completedAtMillis?.takeIf { it >= 0L } else null
       AimMilestoneItem(
         id = cleanId,
         title = cleanTitle,
         completed = item.completed,
+        notes = cleanNotes,
+        targetDateKey = cleanTargetDateKey,
+        completedAtMillis = safeCompletedAt,
       )
     }.take(AimItem.MAX_MILESTONES)
   }
