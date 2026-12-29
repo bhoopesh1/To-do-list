@@ -1147,4 +1147,172 @@ test("Task progress journals & aimOnly/manualActive (ca63e9a..56c36ed) validate 
   );
 });
 
+function validMotivationPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    title: "Stay focused on the craft",
+    body: "Small consistent steps compound faster than frantic sprints.",
+    slotOrder: 0,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("Nested tasks (parentTaskId, sortOrder) and custom journal moods validate properly", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceTasks = aliceDb.collection(`users/${ALICE_UID}/tasks`);
+  const aliceJournal = aliceDb.collection(`users/${ALICE_UID}/journalEntries`);
+
+  // Valid parentTaskId and sortOrder on create & update
+  await assertSucceeds(
+    aliceTasks.doc("task_child_ok").set(
+      validTaskPayload(ALICE_UID, {
+        parentTaskId: "task_parent_1",
+        sortOrder: 0,
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceTasks.doc("task_child_ok").update({
+      parentTaskId: null,
+      sortOrder: 12,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Invalid parentTaskId / sortOrder rejected
+  await assertFails(
+    aliceTasks.doc("task_bad_parent_len").set(
+      validTaskPayload(ALICE_UID, { parentTaskId: "p".repeat(129) })
+    )
+  );
+  await assertFails(
+    aliceTasks.doc("task_bad_parent_type").set(
+      validTaskPayload(ALICE_UID, { parentTaskId: 123 })
+    )
+  );
+  await assertFails(
+    aliceTasks.doc("task_bad_sort_neg").set(
+      validTaskPayload(ALICE_UID, { sortOrder: -1 })
+    )
+  );
+  await assertFails(
+    aliceTasks.doc("task_bad_sort_high").set(
+      validTaskPayload(ALICE_UID, { sortOrder: 1000001 })
+    )
+  );
+
+  // Valid OTHER mood with customMood on create & partial update
+  await assertSucceeds(
+    aliceJournal.doc("journal_custom_mood").set(
+      validJournalPayload(ALICE_UID, {
+        mood: "OTHER",
+        customMood: "Determined",
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceJournal.doc("journal_custom_mood").update({
+      mood: "OTHER",
+      customMood: "Peaceful",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Invalid customMood (>32 chars) rejected
+  await assertFails(
+    aliceJournal.doc("journal_bad_custom_mood").set(
+      validJournalPayload(ALICE_UID, {
+        mood: "OTHER",
+        customMood: "x".repeat(33),
+      })
+    )
+  );
+});
+
+test("Motivations: owner CRUD, validation bounds, immutable fields, and cross-user denial", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceMot = aliceDb.collection(`users/${ALICE_UID}/motivations`);
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/motivations`).get());
+  await assertFails(
+    unauthDb.collection(`users/${ALICE_UID}/motivations`).doc("mot_unauth").set(validMotivationPayload(ALICE_UID))
+  );
+
+  // Valid create with optional imageUrl and imageDataUrl
+  await assertSucceeds(
+    aliceMot.doc("mot_1").set(
+      validMotivationPayload(ALICE_UID, {
+        imageUrl: "https://example.com/vision.jpg",
+        imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        slotOrder: 1,
+      })
+    )
+  );
+  await assertSucceeds(aliceMot.get());
+  await assertSucceeds(aliceMot.doc("mot_1").get());
+
+  // Valid update
+  await assertSucceeds(
+    aliceMot.doc("mot_1").update({
+      title: "Updated anchor",
+      body: "Keep momentum steady.",
+      slotOrder: 2,
+      imageUrl: null,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Cross-user denied
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/motivations`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/motivations`).doc("mot_1").get());
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/motivations`).doc("mot_1").update({
+      title: "Hijacked",
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/motivations`).doc("mot_1").delete());
+
+  // Validation bounds
+  await assertFails(
+    aliceMot.doc("mot_bad_title_empty").set(validMotivationPayload(ALICE_UID, { title: "" }))
+  );
+  await assertFails(
+    aliceMot.doc("mot_bad_title_long").set(validMotivationPayload(ALICE_UID, { title: "a".repeat(101) }))
+  );
+  await assertFails(
+    aliceMot.doc("mot_bad_body").set(validMotivationPayload(ALICE_UID, { body: "b".repeat(1001) }))
+  );
+  await assertFails(
+    aliceMot.doc("mot_bad_slot_low").set(validMotivationPayload(ALICE_UID, { slotOrder: -1 }))
+  );
+  await assertFails(
+    aliceMot.doc("mot_bad_slot_high").set(validMotivationPayload(ALICE_UID, { slotOrder: 3 }))
+  );
+  await assertFails(
+    aliceMot.doc("mot_bad_url").set(validMotivationPayload(ALICE_UID, { imageUrl: "ftp://example.com/x.png" }))
+  );
+  await assertFails(
+    aliceMot.doc("mot_bad_data_url").set(validMotivationPayload(ALICE_UID, { imageDataUrl: "data:text/html;base64,PGh0bWw+" }))
+  );
+
+  // Immutable tampering rejected
+  await assertFails(
+    aliceMot.doc("mot_1").update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(aliceMot.doc("mot_1").delete());
+});
+
+
 

@@ -125,6 +125,9 @@ fun SettingsScreen(
   desktopSyncState: DesktopSyncUiState = DesktopSyncUiState(),
   onOpenDesktopSync: () -> Unit = {},
   onDefaultCurrencySymbolChange: (String) -> Unit = {},
+  onMotivationLabelChange: (String) -> Unit = {},
+  onAddCustomMood: (String) -> Unit = {},
+  onRemoveCustomMood: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val haptic = LocalHapticFeedback.current
@@ -574,6 +577,101 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+        }
+      }
+    }
+
+    // Motivation & Custom Moods Section
+    item(key = "settings_personalization", contentType = "settings_group") {
+      SettingsGroup(title = "Journal & Motivation") {
+        @OptIn(ExperimentalLayoutApi::class)
+        Column(
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        ) {
+          val currentLabel = preferences.motivationLabel
+          var draftLabel by remember(currentLabel) { mutableStateOf(currentLabel) }
+          OutlinedTextField(
+            value = draftLabel,
+            onValueChange = { raw ->
+              val clipped = raw.take(com.example.data.model.MotivationItem.MAX_LABEL_LENGTH)
+              draftLabel = clipped
+              onMotivationLabelChange(clipped)
+            },
+            label = { Text("Motivation section heading") },
+            placeholder = { Text(com.example.data.model.MotivationItem.DEFAULT_LABEL) },
+            singleLine = true,
+            supportingText = {
+              Text("${draftLabel.length}/${com.example.data.model.MotivationItem.MAX_LABEL_LENGTH} · Shown on Home & Motivation screen")
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("settings_motivation_label_input"),
+          )
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+          Text(
+            text = "Saved custom moods (${preferences.customMoods.size}/${com.example.data.model.JournalEntryItem.MAX_CUSTOM_MOODS})",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+          var newMoodDraft by remember { mutableStateOf("") }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            OutlinedTextField(
+              value = newMoodDraft,
+              onValueChange = { newMoodDraft = it.take(com.example.data.model.JournalEntryItem.MAX_CUSTOM_MOOD_LENGTH) },
+              placeholder = { Text("e.g., Focused, Grateful") },
+              singleLine = true,
+              modifier = Modifier
+                .weight(1f)
+                .testTag("settings_custom_mood_input"),
+            )
+            Button(
+              onClick = {
+                val clean = com.example.data.model.JournalMood.normalizeCustomLabel(newMoodDraft)
+                if (clean != null) {
+                  onAddCustomMood(clean)
+                  newMoodDraft = ""
+                }
+              },
+              enabled = newMoodDraft.trim().isNotEmpty() &&
+                preferences.customMoods.size < com.example.data.model.JournalEntryItem.MAX_CUSTOM_MOODS,
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("settings_add_custom_mood_button"),
+            ) {
+              Text("Add")
+            }
+          }
+          if (preferences.customMoods.isNotEmpty()) {
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              preferences.customMoods.forEach { mood ->
+                FilterChip(
+                  selected = false,
+                  onClick = { onRemoveCustomMood(mood) },
+                  label = { Text("$mood ×") },
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_remove_mood_${mood.lowercase().replace(" ", "_")}"),
+                )
+              }
+            }
+            Text(
+              text = "Tap a mood chip to remove it from your quick presets.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
         }
       }
     }

@@ -115,6 +115,8 @@ service cloud.firestore {
                'milestoneId',
                'aimOnly',
                'manualActive',
+               'parentTaskId',
+               'sortOrder',
                'dueAtMillis',
                'reminderEnabled',
                'dailyReminderEnabled',
@@ -143,6 +145,8 @@ service cloud.firestore {
              (!('milestoneId' in data) || data.milestoneId == null || (data.milestoneId is string && data.milestoneId.size() <= 128)) &&
              (!('aimOnly' in data) || data.aimOnly is bool) &&
              (!('manualActive' in data) || data.manualActive is bool) &&
+             (!('parentTaskId' in data) || data.parentTaskId == null || (data.parentTaskId is string && data.parentTaskId.size() <= 128)) &&
+             (!('sortOrder' in data) || data.sortOrder == null || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000000)) &&
              (!('dueAtMillis' in data) || data.dueAtMillis == null || (data.dueAtMillis is int && data.dueAtMillis >= 0)) &&
              data.reminderEnabled is bool &&
              (!('dailyReminderEnabled' in data) || data.dailyReminderEnabled is bool) &&
@@ -298,6 +302,7 @@ service cloud.firestore {
                'title',
                'content',
                'mood',
+               'customMood',
                'energyLevel',
                'gratitude',
                'promptQuestion',
@@ -323,7 +328,8 @@ service cloud.firestore {
              data.content is string &&
              data.content.size() <= 5000 &&
              data.mood is string &&
-             data.mood in ['RADIANT', 'GOOD', 'CALM', 'REFLECTIVE', 'TIRED', 'STRESSED'] &&
+             data.mood in ['RADIANT', 'GOOD', 'CALM', 'REFLECTIVE', 'TIRED', 'STRESSED', 'OTHER'] &&
+             (!('customMood' in data) || data.customMood == null || (data.customMood is string && data.customMood.size() <= 32)) &&
              data.energyLevel is int &&
              data.energyLevel >= 1 &&
              data.energyLevel <= 5 &&
@@ -370,6 +376,7 @@ service cloud.firestore {
                            'title',
                            'content',
                            'mood',
+                           'customMood',
                            'energyLevel',
                            'gratitude',
                            'promptQuestion',
@@ -719,6 +726,69 @@ service cloud.firestore {
                        isValidWeeklySnapshot(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(snapshotId);
+    }
+
+    function isValidMotivation(data, userId) {
+      return data.keys().hasAll([
+               'userId',
+               'title',
+               'body',
+               'slotOrder',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId',
+               'title',
+               'body',
+               'imageDataUrl',
+               'imageUrl',
+               'slotOrder',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 100 &&
+             data.body is string &&
+             data.body.size() <= 1000 &&
+             (!('imageDataUrl' in data) || data.imageDataUrl == null || (data.imageDataUrl is string && data.imageDataUrl.size() <= 260000 && data.imageDataUrl.matches('^data:image/(jpeg|jpg|webp|png);base64,[A-Za-z0-9+/=]+$'))) &&
+             (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 1000 && data.imageUrl.matches('^https?://.*$'))) &&
+             data.slotOrder is int &&
+             data.slotOrder >= 0 &&
+             data.slotOrder <= 2 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/motivations/{motivationId} {
+      allow get: if isOwner(userId) && isValidId(motivationId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(motivationId) &&
+                       isValidMotivation(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(motivationId) &&
+                       isValidMotivation(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title',
+                         'body',
+                         'imageDataUrl',
+                         'imageUrl',
+                         'slotOrder',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(motivationId);
     }
   }
 }

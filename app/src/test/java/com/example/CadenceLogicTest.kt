@@ -2182,6 +2182,329 @@ class CadenceLogicTest {
     assertEquals("s1", merged.subtaskId)
     assertEquals(75, merged.progressPercent)
   }
+
+  @Test
+  fun taskTreeCalculator_nestingProgressCycleRejectionReparentFlattenAndReorder() {
+    val tBase = com.google.firebase.Timestamp(java.util.Date(1_000_000L))
+    val root = TaskItem(
+      id = "t-root",
+      title = "Launch App",
+      aimId = "aim-1",
+      milestoneId = "m-1",
+      completed = true,
+      sortOrder = 0,
+      createdAt = tBase,
+    )
+    val childA = TaskItem(
+      id = "t-child-a",
+      title = "Build UI",
+      aimId = "aim-1",
+      milestoneId = "m-1",
+      parentTaskId = "t-root",
+      completed = false,
+      sortOrder = 1,
+      createdAt = tBase,
+    )
+    val childB = TaskItem(
+      id = "t-child-b",
+      title = "Write Tests",
+      aimId = "aim-1",
+      milestoneId = "m-1",
+      parentTaskId = "t-root",
+      completed = true,
+      sortOrder = 0,
+      createdAt = tBase,
+    )
+    val grandChild = TaskItem(
+      id = "t-grand",
+      title = "Fix spacing",
+      aimId = "aim-1",
+      milestoneId = "m-1",
+      parentTaskId = "t-child-a",
+      completed = false,
+      sortOrder = 0,
+      createdAt = tBase,
+    )
+    val targetCompletedParent = TaskItem(
+      id = "t-done-parent",
+      title = "Done Bucket",
+      aimId = "aim-2",
+      milestoneId = "m-2",
+      completed = true,
+      sortOrder = 0,
+      createdAt = tBase,
+    )
+    val allTasks = listOf(root, childA, childB, grandChild, targetCompletedParent)
+
+    val childrenMap = com.example.viewmodel.TaskTreeCalculator.buildChildrenMap(allTasks)
+    val progress = com.example.viewmodel.TaskTreeCalculator.getTaskTreeProgress(root, childrenMap)
+    assertEquals(1, progress.directDone)
+    assertEquals(2, progress.directTotal)
+    assertEquals(1, progress.subtreeDone)
+    assertEquals(3, progress.subtreeTotal)
+    assertTrue(progress.hasIncompleteChildren)
+    assertTrue(progress.hasIncompleteAny)
+
+    // Cycle rejection: cannot move root inside its own grandchild
+    val cyclePlan = com.example.viewmodel.TaskTreeCalculator.buildReparentPlan(
+      sourceTask = root,
+      target = com.example.viewmodel.TaskTreeCalculator.let {
+        com.example.viewmodel.ReparentTarget.ChildTask(
+          parentTaskId = "t-grand",
+          aimId = "aim-1",
+          milestoneId = "m-1",
+        )
+      },
+      allTasks = allTasks,
+      allJournalEntries = emptyList(),
+      allBlocks = emptyList(),
+    )
+    assertTrue(!cyclePlan.valid)
+    assertTrue(cyclePlan.errorMessage?.contains("itself") == true)
+
+    // Reparent childA (with incomplete grandChild) under completed targetCompletedParent in aim-2/m-2
+    val linkedJournal = com.example.data.model.JournalEntryItem(
+      id = "j-grand",
+      dayKey = "2026-12-22",
+      title = "Spacing check",
+      taskId = "t-grand",
+      aimId = "aim-1",
+      milestoneId = "m-1",
+    )
+    val linkedBlock = com.example.data.model.TimeBlockItem(
+      id = "b-child-a",
+      title = "UI Sprint",
+      dayKey = "2026-12-22",
+      startMinuteOfDay = 600,
+      durationMinutes = 60,
+      linkedTaskId = "t-child-a",
+      aimId = "aim-1",
+    )
+    val movePlan = com.example.viewmodel.TaskTreeCalculator.buildReparentPlan(
+      sourceTask = childA,
+      target = com.example.viewmodel.ReparentTarget.ChildTask(
+        parentTaskId = "t-done-parent",
+        aimId = "aim-2",
+        milestoneId = "m-2",
+      ),
+      allTasks = allTasks,
+      allJournalEntries = listOf(linkedJournal),
+      allBlocks = listOf(linkedBlock),
+    )
+    assertTrue(movePlan.valid)
+    assertEquals(1, movePlan.descendantCount)
+    assertEquals(1, movePlan.reopenedAncestorCount)
+    val grandPatch = movePlan.taskUpdates.first { it.taskId == "t-grand" }
+    assertEquals("aim-2", grandPatch.aimId)
+    assertEquals("m-2", grandPatch.milestoneId)
+    val ancestorPatch = movePlan.taskUpdates.first { it.taskId == "t-done-parent" }
+    assertTrue(ancestorPatch.reopen)
+    assertEquals("j-grand", movePlan.journalUpdates.single().entryId)
+    assertEquals("aim-2", movePlan.journalUpdates.single().aimId)
+    assertEquals("m-2", movePlan.journalUpdates.single().milestoneId)
+    assertEquals("b-child-a", movePlan.blockUpdates.single().blockId)
+    assertEquals("aim-2", movePlan.blockUpdates.single().aimId)
+
+    // Flatten with filter preserves ancestor chain and marks ancestor-only rows
+    val filteredRows = com.example.viewmodel.TaskTreeCalculator.flattenVisibleTree(
+      scopeTasks = allTasks,
+      matchedIds = setOf("t-grand"),
+      expandedIds = emptySet(),
+      autoExpandAllWhenFiltered = true,
+    )
+    assertEquals(listOf("t-root", "t-child-a", "t-grand"), filteredRows.map { it.task.id })
+    assertTrue(filteredRows[0].isAncestorMatchOnly)
+    assertTrue(filteredRows[1].isAncestorMatchOnly)
+    assertTrue(!filteredRows[2].isAncestorMatchOnly)
+    assertEquals(2, filteredRows[2].depth)
+
+    // Sibling reorder updates
+    val reordered = com.example.viewmodel.TaskTreeCalculator.computeSiblingReorderUpdates(
+      orderedSiblingIds = listOf("a", "b", "c"),
+      taskId = "c",
+      moveUp = true,
+    )
+    assertEquals(listOf("a" to 0, "c" to 1, "b" to 2), reordered)
+  }
+
+  @Test
+  fun dayJournalSnapshot_groupsAllFourLogBucketsAndDailyCheckIns() {
+    val dayKey = "2026-12-22"
+    val aim = com.example.data.model.AimItem(
+      id = "aim-1",
+      title = "Launch V2",
+      milestones = listOf(com.example.data.model.AimMilestoneItem(id = "m-1", title = "Beta", completed = false)),
+    )
+    val standardTask = TaskItem(
+      id = "t-1",
+      title = "Ship UI",
+      aimId = "aim-1",
+      subtasks = listOf(com.example.data.model.SubtaskItem(id = "s-1", title = "Icons", completed = false)),
+    )
+    val dailyTask = TaskItem(
+      id = "d-1",
+      title = "Hydrate",
+      taskType = com.example.data.model.TaskType.GENERAL.name,
+      dailyLogs = listOf(
+        com.example.data.model.DailyTaskLogEntry(dayKey = dayKey, note = "2L water", completed = true),
+      ),
+    )
+    val entries = listOf(
+      com.example.data.model.JournalEntryItem(id = "j-main", dayKey = dayKey, title = "Daily Note"),
+      com.example.data.model.JournalEntryItem(id = "j-aim", dayKey = dayKey, title = "Aim Note", aimId = "aim-1", milestoneId = "m-1"),
+      com.example.data.model.JournalEntryItem(id = "j-task", dayKey = dayKey, title = "Task Note", taskId = "t-1"),
+      com.example.data.model.JournalEntryItem(id = "j-sub", dayKey = dayKey, title = "Subtask Note", taskId = "t-1", subtaskId = "s-1"),
+      com.example.data.model.JournalEntryItem(id = "j-other-day", dayKey = "2026-12-21", title = "Yesterday"),
+    )
+
+    val snapshot = com.example.viewmodel.AimAndCalendarCalculators.buildDayJournalData(
+      dayKey = dayKey,
+      tasks = listOf(standardTask, dailyTask),
+      journalEntries = entries,
+      aims = listOf(aim),
+    )
+    assertEquals(listOf("j-main"), snapshot.mainReflections.map { it.id })
+    assertEquals(listOf("j-aim"), snapshot.aimAndMilestoneLogs.map { it.entry.id })
+    assertEquals("m-1", snapshot.aimAndMilestoneLogs.single().milestone?.id)
+    assertEquals(listOf("j-task"), snapshot.taskLogs.map { it.entry.id })
+    assertEquals(listOf("j-sub"), snapshot.subtaskLogs.map { it.entry.id })
+    assertEquals("s-1", snapshot.subtaskLogs.single().subtask?.id)
+    assertEquals(1, snapshot.dailyDoneCount)
+    assertEquals(1, snapshot.dailyTotalCount)
+    assertEquals("2L water", snapshot.dailyTasks.single().note)
+  }
+
+  @Test
+  fun journalCustomMood_normalizesResolvesAndMatchesSearch() {
+    assertEquals(
+      "Grateful & calm",
+      com.example.data.model.JournalMood.normalizeCustomLabel("  grateful   & calm  "),
+    )
+    assertEquals(
+      "Energized",
+      com.example.data.model.JournalMood.resolveLabel(com.example.data.model.JournalMood.OTHER, "Energized"),
+    )
+    assertEquals(
+      "Other",
+      com.example.data.model.JournalMood.resolveLabel(com.example.data.model.JournalMood.OTHER, "  "),
+    )
+    assertEquals(
+      "Calm",
+      com.example.data.model.JournalMood.resolveLabel(com.example.data.model.JournalMood.CALM, "Ignored"),
+    )
+
+    val customEntry = com.example.data.model.JournalEntryItem(
+      id = "j-custom",
+      dayKey = "2026-12-22",
+      title = "Evening notes",
+      content = "Quiet walk",
+      mood = com.example.data.model.JournalMood.OTHER.name,
+      customMood = "Determined",
+    )
+    assertEquals("Determined", customEntry.resolvedMoodLabel)
+
+    val matched = com.example.data.model.JournalMetricsCalculator.filterAndSortEntries(
+      entries = listOf(customEntry),
+      searchQuery = "determin",
+    )
+    assertEquals(listOf("j-custom"), matched.map { it.id })
+  }
+
+  @Test
+  fun motivationItem_capsSortsAndSanitizesImageSources() {
+    fun ts(ms: Long) = com.google.firebase.Timestamp(java.util.Date(ms))
+    val m1 = com.example.data.model.MotivationItem(id = "m1", title = "One", slotOrder = 0, createdAt = ts(100), updatedAt = ts(100))
+    val m2 = com.example.data.model.MotivationItem(id = "m2", title = "Two", slotOrder = 2, createdAt = ts(200), updatedAt = ts(400))
+    val m3 = com.example.data.model.MotivationItem(id = "m3", title = "Three", slotOrder = 1, createdAt = ts(300), updatedAt = ts(300))
+    val m4 = com.example.data.model.MotivationItem(id = "m4", title = "Four", slotOrder = 0, createdAt = ts(400), updatedAt = ts(500))
+
+    val capped = com.example.data.model.MotivationItem.capAndSort(listOf(m1, m2, m3, m4))
+    // Keeps newest 3 by updatedAt (m4=500, m2=400, m3=300), then sorts by slotOrder asc (m4:0, m3:1, m2:2)
+    assertEquals(listOf("m4", "m3", "m2"), capped.map { it.id })
+
+    assertEquals(
+      "data:image/png;base64,iVBORw0KGgo=",
+      com.example.data.model.MotivationItem.sanitizeImageDataUrl("data:image/png;base64,iVBORw0KGgo="),
+    )
+    assertEquals(
+      null,
+      com.example.data.model.MotivationItem.sanitizeImageDataUrl("javascript:alert(1)"),
+    )
+    assertEquals(
+      "https://example.com/photo.jpg",
+      com.example.data.model.MotivationItem.sanitizeImageUrl(" https://example.com/photo.jpg "),
+    )
+    assertEquals(
+      null,
+      com.example.data.model.MotivationItem.sanitizeImageUrl("ftp://example.com/photo.jpg"),
+    )
+  }
+
+  @Test
+  fun syncMergeEngine_preservesTreeSortOrderCustomMoodAndCapsMotivationsWithEvictions() {
+    val tOld = com.google.firebase.Timestamp(java.util.Date(1_000_000L))
+    val tMid = com.google.firebase.Timestamp(java.util.Date(2_000_000L))
+    val tNew = com.google.firebase.Timestamp(java.util.Date(3_000_000L))
+
+    val localTask = TaskItem(id = "t-tree", title = "Old", parentTaskId = "t-parent", sortOrder = 4, updatedAt = tOld)
+    val remoteTask = TaskItem(id = "t-tree", title = "New", parentTaskId = null, sortOrder = null, updatedAt = tNew)
+
+    val localJ = com.example.data.model.JournalEntryItem(
+      id = "j-mood",
+      dayKey = "2026-12-22",
+      title = "Old",
+      mood = com.example.data.model.JournalMood.OTHER.name,
+      customMood = "Steady",
+      updatedAt = tOld,
+    )
+    val remoteJ = com.example.data.model.JournalEntryItem(
+      id = "j-mood",
+      dayKey = "2026-12-22",
+      title = "New",
+      mood = com.example.data.model.JournalMood.OTHER.name,
+      customMood = null,
+      updatedAt = tNew,
+    )
+
+    val mKeepOld = com.example.data.model.MotivationItem(id = "m-evict", title = "Oldest", slotOrder = 0, updatedAt = tOld)
+    val mLocalMid = com.example.data.model.MotivationItem(id = "m-2", title = "Two", slotOrder = 1, updatedAt = tMid)
+    val mRemoteNew1 = com.example.data.model.MotivationItem(id = "m-3", title = "Three", slotOrder = 2, updatedAt = tNew)
+    val mRemoteNew2 = com.example.data.model.MotivationItem(
+      id = "m-4",
+      title = "Four",
+      slotOrder = 0,
+      updatedAt = com.google.firebase.Timestamp(java.util.Date(4_000_000L)),
+    )
+    val mDeleted = com.example.data.model.MotivationItem(id = "m-del", title = "Deleted", slotOrder = 1, updatedAt = tOld)
+
+    val plan = com.example.sync.SyncMergeEngine.computeMergePlan(
+      localTasks = listOf(localTask),
+      localBlocks = emptyList(),
+      localJournalEntries = listOf(localJ),
+      localMotivations = listOf(mKeepOld, mLocalMid, mDeleted),
+      localTombstones = com.example.sync.TombstoneSnapshot(
+        deletedMotivations = mapOf("m-del" to 5_000_000L),
+      ),
+      remotePayload = com.example.sync.SyncPayloadDto(
+        tasks = listOf(remoteTask),
+        journalEntries = listOf(remoteJ),
+        motivations = listOf(mRemoteNew1, mRemoteNew2),
+      ),
+    )
+
+    val mergedTask = plan.tasks.upsertsFromRemote.single().item
+    assertEquals("t-parent", mergedTask.parentTaskId)
+    assertEquals(4, mergedTask.sortOrder)
+
+    val mergedJ = plan.journalEntries.upsertsFromRemote.single().item
+    assertEquals("Steady", mergedJ.customMood)
+
+    assertEquals(3, plan.motivations.mergedItems.size)
+    assertEquals(listOf("m-4", "m-2", "m-3"), plan.motivations.mergedItems.map { it.id })
+    assertTrue("m-del" in plan.motivations.deletesLocally)
+    assertTrue("m-evict" in plan.motivations.deletesLocally)
+  }
 }
+
 
 

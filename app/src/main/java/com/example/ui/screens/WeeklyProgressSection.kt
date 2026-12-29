@@ -638,7 +638,7 @@ private fun WeeklySnapshotCard(
                   modifier = Modifier.weight(1f),
                 )
                 Text(
-                  text = "${r.moodTier.label} · ${r.energyLevel}/5",
+                  text = "${r.resolvedMoodLabel} · ${r.energyLevel}/5",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

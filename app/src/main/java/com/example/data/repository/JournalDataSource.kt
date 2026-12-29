@@ -24,6 +24,7 @@ interface JournalDataSource {
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String? = null,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -43,6 +44,7 @@ interface JournalDataSource {
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String? = null,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -75,6 +77,7 @@ class FirestoreJournalDataSource(
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String?,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -92,6 +95,7 @@ class FirestoreJournalDataSource(
     title = title,
     content = content,
     mood = mood,
+    customMood = customMood,
     energyLevel = energyLevel,
     gratitude = gratitude,
     promptQuestion = promptQuestion,
@@ -111,6 +115,7 @@ class FirestoreJournalDataSource(
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String?,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -129,6 +134,7 @@ class FirestoreJournalDataSource(
     title = title,
     content = content,
     mood = mood,
+    customMood = customMood,
     energyLevel = energyLevel,
     gratitude = gratitude,
     promptQuestion = promptQuestion,
@@ -232,6 +238,9 @@ private class SharedGuestJournalStore(private val storageFile: File) {
               title = obj.optString("title"),
               content = obj.optString("content"),
               mood = obj.optString("mood", JournalMood.CALM.name),
+              customMood = if (obj.has("customMood") && !obj.isNull("customMood")) {
+                JournalMood.normalizeCustomLabel(obj.optString("customMood"))
+              } else null,
               energyLevel = obj.optInt("energyLevel", 3).coerceIn(1, 5),
               gratitude = obj.optString("gratitude"),
               promptQuestion = obj.optString("promptQuestion"),
@@ -266,6 +275,7 @@ private class SharedGuestJournalStore(private val storageFile: File) {
         put("title", entry.title)
         put("content", entry.content)
         put("mood", entry.mood)
+        if (!entry.customMood.isNullOrBlank()) put("customMood", entry.customMood)
         put("energyLevel", entry.energyLevel)
         put("gratitude", entry.gratitude)
         put("promptQuestion", entry.promptQuestion)
@@ -316,11 +326,26 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
 
   suspend fun clearAllEntries() = store.clearAll()
 
+  suspend fun relinkEntries(updates: List<ReparentJournalPatch>): Result<Unit> = runCatching {
+    if (updates.isEmpty()) return@runCatching
+    val patchMap = updates.associateBy { it.entryId }
+    val now = Timestamp(Date())
+    store.mutate { list ->
+      list.map { existing ->
+        val patch = patchMap[existing.id] ?: return@map existing
+        val cleanAimId = patch.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        val cleanMsId = if (cleanAimId != null) patch.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128) else null
+        existing.copy(aimId = cleanAimId, milestoneId = cleanMsId, updatedAt = now)
+      }
+    }
+  }
+
   override suspend fun createJournalEntry(
     dayKey: String,
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String?,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -339,6 +364,7 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
     }
     val now = Timestamp(Date())
     val newId = "guest_jrn_${UUID.randomUUID()}"
+    val cleanCustomMood = if (mood == JournalMood.OTHER) JournalMood.normalizeCustomLabel(customMood) else null
     val cleanTags = tags.asSequence()
       .map { it.trim().take(JournalEntryItem.MAX_TAG_LENGTH) }
       .filter { it.isNotEmpty() }
@@ -352,6 +378,7 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
       title = cleanTitle,
       content = content.trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
       mood = mood.name,
+      customMood = cleanCustomMood,
       energyLevel = energyLevel.coerceIn(1, 5),
       gratitude = gratitude.trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
       promptQuestion = promptQuestion.trim().take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),
@@ -376,6 +403,7 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String?,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -393,6 +421,7 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
       "Headline must be between 1 and ${JournalEntryItem.MAX_TITLE_LENGTH} characters."
     }
     val now = Timestamp(Date())
+    val cleanCustomMood = if (mood == JournalMood.OTHER) JournalMood.normalizeCustomLabel(customMood) else null
     val cleanTags = tags.asSequence()
       .map { it.trim().take(JournalEntryItem.MAX_TAG_LENGTH) }
       .filter { it.isNotEmpty() }
@@ -407,6 +436,7 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
             title = cleanTitle,
             content = content.trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
             mood = mood.name,
+            customMood = cleanCustomMood,
             energyLevel = energyLevel.coerceIn(1, 5),
             gratitude = gratitude.trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
             promptQuestion = promptQuestion.trim().take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),
@@ -464,6 +494,7 @@ class GuestJournalLocalDataSource(context: Context) : JournalDataSource {
         title = cleanTitle,
         content = entry.content.trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
         mood = entry.moodTier.name,
+        customMood = if (entry.moodTier == JournalMood.OTHER) JournalMood.normalizeCustomLabel(entry.customMood) else null,
         energyLevel = entry.energyLevel.coerceIn(1, 5),
         gratitude = entry.gratitude.trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
         promptQuestion = entry.promptQuestion.trim().take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),

@@ -314,6 +314,19 @@ class GuestTimeBlockLocalDataSource(context: Context) : TimeBlockDataSource {
 
   suspend fun clearAllBlocks() = store.clearAll()
 
+  suspend fun relinkBlocks(updates: List<ReparentBlockPatch>): Result<Unit> = runCatching {
+    if (updates.isEmpty()) return@runCatching
+    val patchMap = updates.associateBy { it.blockId }
+    val now = Timestamp(Date())
+    store.mutate { list ->
+      list.map { existing ->
+        val patch = patchMap[existing.id] ?: return@map existing
+        val cleanAimId = patch.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        existing.copy(aimId = cleanAimId, updatedAt = now)
+      }
+    }
+  }
+
   override suspend fun createTimeBlock(
     title: String,
     notes: String,

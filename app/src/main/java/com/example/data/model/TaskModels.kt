@@ -55,6 +55,7 @@ enum class AppDestination(val label: String) {
   CALENDAR("Calendar"),
   TIME_BLOCKS("Blocks"),
   JOURNAL("Journal"),
+  MOTIVATIONS("Motivations"),
   SETTINGS("Settings"),
 }
 
@@ -204,6 +205,8 @@ data class TaskItem(
   val milestoneId: String? = null,
   val aimOnly: Boolean = false,
   val manualActive: Boolean = false,
+  val parentTaskId: String? = null,
+  val sortOrder: Int? = null,
   val dueAtMillis: Long? = null,
   val reminderEnabled: Boolean = false,
   val dailyReminderEnabled: Boolean = false,

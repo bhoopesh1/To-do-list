@@ -240,6 +240,8 @@ class TaskRepository(
     milestoneId: String? = null,
     aimOnly: Boolean = false,
     manualActive: Boolean = false,
+    parentTaskId: String? = null,
+    sortOrder: Int? = null,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry> = emptyList(),
@@ -256,6 +258,8 @@ class TaskRepository(
       val cleanMilestoneId = if (cleanAimId != null) {
         milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
       } else null
+      val cleanParentTaskId = parentTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+      val safeSortOrder = sortOrder?.coerceIn(0, 1_000_000)
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
       val safeRandomCount = dailyReminderRandomCount.coerceIn(
@@ -292,6 +296,8 @@ class TaskRepository(
         "milestoneId" to cleanMilestoneId,
         "aimOnly" to aimOnly,
         "manualActive" to (taskType == com.example.data.model.TaskType.STANDARD && dueAtMillis == null && manualActive),
+        "parentTaskId" to cleanParentTaskId,
+        "sortOrder" to safeSortOrder,
         "dueAtMillis" to dueAtMillis,
         "reminderEnabled" to (reminderEnabled && dueAtMillis != null),
         "dailyReminderEnabled" to dailyReminderEnabled,
@@ -348,6 +354,8 @@ class TaskRepository(
     milestoneId: String? = null,
     aimOnly: Boolean = false,
     manualActive: Boolean = false,
+    parentTaskId: String? = null,
+    sortOrder: Int? = null,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
     priorityBySubtasks: Boolean = false,
     dailyLogs: List<com.example.data.model.DailyTaskLogEntry>? = null,
@@ -365,6 +373,8 @@ class TaskRepository(
       val cleanMilestoneId = if (cleanAimId != null) {
         milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
       } else null
+      val cleanParentTaskId = parentTaskId?.trim()?.takeIf { it.isNotEmpty() && it != taskId }?.take(128)
+      val safeSortOrder = sortOrder?.coerceIn(0, 1_000_000)
       val safeDailyHour = dailyReminderHour.coerceIn(0, 23)
       val safeDailyMinute = dailyReminderMinute.coerceIn(0, 59)
       val safeRandomCount = dailyReminderRandomCount.coerceIn(
@@ -405,6 +415,8 @@ class TaskRepository(
         put("milestoneId", cleanMilestoneId ?: FieldValue.delete())
         put("aimOnly", aimOnly)
         put("manualActive", taskType == com.example.data.model.TaskType.STANDARD && dueAtMillis == null && manualActive)
+        put("parentTaskId", cleanParentTaskId ?: FieldValue.delete())
+        put("sortOrder", safeSortOrder ?: FieldValue.delete())
         put("dueAtMillis", dueAtMillis ?: FieldValue.delete())
         put("reminderEnabled", reminderEnabled && dueAtMillis != null && !completed)
         put("dailyReminderEnabled", dailyReminderEnabled)
@@ -584,6 +596,124 @@ class TaskRepository(
     }
   }
 
+  suspend fun batchUpdateTaskSortOrders(
+    userId: String,
+    updates: List<Pair<String, Int>>,
+  ): Result<Unit> {
+    if (updates.isEmpty()) return Result.success(Unit)
+    val docPath = "users/$userId/tasks"
+    return try {
+      val activeUid = requireUserId()
+      check(activeUid == userId) { "Signed-in user changed; refusing cross-user update." }
+      val col = db.collection("users").document(userId).collection("tasks")
+      for (chunk in updates.chunked(400)) {
+        val batch = db.batch()
+        chunk.forEach { (id, order) ->
+          if (id.isNotBlank()) {
+            batch.update(
+              col.document(id),
+              mapOf(
+                "sortOrder" to order.coerceIn(0, 1_000_000),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+        }
+        val task = batch.commit().addOnFailureListener { e ->
+          handleFirestoreError(e, OperationType.UPDATE, docPath)
+        }
+        withTimeoutOrNull(2000L) { task.await() }
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun reparentTasksBatch(
+    userId: String,
+    taskUpdates: List<ReparentTaskPatch>,
+    journalUpdates: List<ReparentJournalPatch> = emptyList(),
+    blockUpdates: List<ReparentBlockPatch> = emptyList(),
+  ): Result<Unit> {
+    if (taskUpdates.isEmpty() && journalUpdates.isEmpty() && blockUpdates.isEmpty()) {
+      return Result.success(Unit)
+    }
+    val docPath = "users/$userId/tasks"
+    return try {
+      val activeUid = requireUserId()
+      check(activeUid == userId) { "Signed-in user changed; refusing cross-user batch move." }
+      val userDoc = db.collection("users").document(userId)
+      val ops = mutableListOf<com.google.firebase.firestore.WriteBatch.() -> Unit>()
+      for (t in taskUpdates) {
+        if (t.taskId.isBlank()) continue
+        val ref = userDoc.collection("tasks").document(t.taskId)
+        val cleanAimId = t.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        val cleanMsId = if (cleanAimId != null) t.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64) else null
+        val cleanParentId = t.parentTaskId?.trim()?.takeIf { it.isNotEmpty() && it != t.taskId }?.take(128)
+        val map = buildMap<String, Any> {
+          put("aimId", cleanAimId ?: FieldValue.delete())
+          put("milestoneId", cleanMsId ?: FieldValue.delete())
+          put("parentTaskId", cleanParentId ?: FieldValue.delete())
+          if (t.aimOnly != null) put("aimOnly", t.aimOnly)
+          if (t.reopen) {
+            put("completed", false)
+            put("completedAtMillis", FieldValue.delete())
+          }
+          put("updatedAt", FieldValue.serverTimestamp())
+        }
+        ops += { update(ref, map) }
+      }
+      for (j in journalUpdates) {
+        if (j.entryId.isBlank()) continue
+        val ref = userDoc.collection("journalEntries").document(j.entryId)
+        val cleanAimId = j.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        val cleanMsId = if (cleanAimId != null) j.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(128) else null
+        ops += {
+          update(
+            ref,
+            mapOf(
+              "aimId" to (cleanAimId ?: FieldValue.delete()),
+              "milestoneId" to (cleanMsId ?: FieldValue.delete()),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+        }
+      }
+      for (b in blockUpdates) {
+        if (b.blockId.isBlank()) continue
+        val ref = userDoc.collection("timeBlocks").document(b.blockId)
+        val cleanAimId = b.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        ops += {
+          update(
+            ref,
+            mapOf(
+              "aimId" to (cleanAimId ?: FieldValue.delete()),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+        }
+      }
+      for (chunk in ops.chunked(400)) {
+        val batch = db.batch()
+        chunk.forEach { it(batch) }
+        val task = batch.commit().addOnFailureListener { e ->
+          handleFirestoreError(e, OperationType.UPDATE, docPath)
+        }
+        withTimeoutOrNull(2500L) { task.await() }
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
   suspend fun upsertTaskFromSync(
     userId: String,
     task: TaskItem,
@@ -615,6 +745,8 @@ class TaskRepository(
         milestoneId = task.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
         aimOnly = task.aimOnly,
         manualActive = task.manualActive,
+        parentTaskId = task.parentTaskId?.trim()?.takeIf { it.isNotEmpty() && it != safeId }?.take(128),
+        sortOrder = task.sortOrder?.coerceIn(0, 1_000_000),
         taskType = task.taskTypeEnum,
         priorityBySubtasks = task.priorityBySubtasks,
         dailyLogs = task.dailyLogs,
@@ -662,6 +794,8 @@ class TaskRepository(
         "milestoneId" to cleanMilestoneId,
         "aimOnly" to task.aimOnly,
         "manualActive" to task.manualActive,
+        "parentTaskId" to task.parentTaskId?.trim()?.takeIf { it.isNotEmpty() && it != safeId }?.take(128),
+        "sortOrder" to task.sortOrder?.coerceIn(0, 1_000_000),
         "dueAtMillis" to safeDue,
         "reminderEnabled" to (task.reminderEnabled && safeDue != null && !task.completed),
         "dailyReminderEnabled" to task.dailyReminderEnabled,

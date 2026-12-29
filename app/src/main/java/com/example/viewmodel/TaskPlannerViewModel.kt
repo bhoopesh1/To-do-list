@@ -16,7 +16,12 @@ import com.example.data.model.UiState
 import java.util.UUID
 import com.example.data.preferences.ConnectivityObserver
 import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.ReparentBlockPatch
+import com.example.data.repository.ReparentJournalPatch
+import com.example.data.repository.ReparentTaskPatch
 import com.example.data.repository.TaskDataSource
+import com.example.data.model.JournalEntryItem
+import com.example.data.model.TimeBlockItem
 import com.example.notifications.ReminderScheduler
 import com.example.sync.SyncTombstoneStore
 import com.example.ui.screens.CalendarDayKey
@@ -93,6 +98,8 @@ class TaskPlannerViewModel(
   private val connectivityObserver: ConnectivityObserver,
   private val reminderSyncBridge: ReminderSyncBridge,
   private val tombstoneStore: SyncTombstoneStore? = null,
+  private val onGuestRelinkJournals: (suspend (List<ReparentJournalPatch>) -> Unit)? = null,
+  private val onGuestRelinkBlocks: (suspend (List<ReparentBlockPatch>) -> Unit)? = null,
 ) : ViewModel() {
 
   private val _filterScope = MutableStateFlow(TaskFilterScope.TODAY)
@@ -421,6 +428,8 @@ class TaskPlannerViewModel(
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     milestoneId: String? = editingTask?.milestoneId,
+    parentTaskId: String? = editingTask?.parentTaskId,
+    sortOrder: Int? = editingTask?.sortOrder,
     aimOnly: Boolean = editingTask?.aimOnly ?: false,
     manualActive: Boolean = editingTask?.manualActive ?: false,
     taskType: TaskType = editingTask?.taskTypeEnum ?: TaskType.STANDARD,
@@ -475,6 +484,8 @@ class TaskPlannerViewModel(
           subtasks = subtasks,
           aimId = cleanAimId,
           milestoneId = cleanMilestoneId,
+          parentTaskId = parentTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+          sortOrder = sortOrder?.coerceIn(0, 1_000_000),
           aimOnly = aimOnly,
           manualActive = resolvedManualActive,
           taskType = taskType,
@@ -505,6 +516,8 @@ class TaskPlannerViewModel(
           subtasks = subtasks,
           aimId = cleanAimId,
           milestoneId = cleanMilestoneId,
+          parentTaskId = parentTaskId?.trim()?.takeIf { it.isNotEmpty() && it != editingTask.id }?.take(128),
+          sortOrder = sortOrder?.coerceIn(0, 1_000_000),
           aimOnly = aimOnly,
           manualActive = resolvedManualActive,
           taskType = taskType,
@@ -535,6 +548,8 @@ class TaskPlannerViewModel(
               category = category.trim().ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
               aimId = cleanAimId,
               milestoneId = cleanMilestoneId,
+              parentTaskId = parentTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+              sortOrder = sortOrder?.coerceIn(0, 1_000_000),
               aimOnly = aimOnly,
               manualActive = resolvedManualActive,
               dueAtMillis = resolvedDue,
@@ -899,6 +914,8 @@ class TaskPlannerViewModel(
         subtasks = task.subtasks,
         aimId = task.aimId,
         milestoneId = task.milestoneId,
+        parentTaskId = task.parentTaskId,
+        sortOrder = task.sortOrder,
         aimOnly = task.aimOnly,
         manualActive = task.manualActive,
         taskType = task.taskTypeEnum,
@@ -907,6 +924,146 @@ class TaskPlannerViewModel(
       ).onFailure { err ->
         _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Failed to restore task."))
       }
+    }
+  }
+
+  fun reorderSiblingTasks(orderedSiblingIds: List<String>, taskId: String, moveUp: Boolean) {
+    val updates = TaskTreeCalculator.computeSiblingReorderUpdates(orderedSiblingIds, taskId, moveUp)
+    if (updates.isEmpty()) return
+    viewModelScope.launch {
+      dataSource.batchUpdateTaskSortOrders(updates)
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not reorder tasks."))
+        }
+    }
+  }
+
+  fun moveTask(
+    sourceTask: TaskItem,
+    target: ReparentTarget,
+    allTasks: List<TaskItem>,
+    allJournalEntries: List<JournalEntryItem>,
+    allBlocks: List<TimeBlockItem>,
+  ) {
+    val plan = TaskTreeCalculator.buildReparentPlan(
+      sourceTask = sourceTask,
+      target = target,
+      allTasks = allTasks,
+      allJournalEntries = allJournalEntries,
+      allBlocks = allBlocks,
+    )
+    if (!plan.valid) {
+      plan.errorMessage?.let { _events.tryEmit(PlannerEvent.ShowError(it)) }
+      return
+    }
+    viewModelScope.launch {
+      dataSource.reparentTasksBatch(
+        taskUpdates = plan.taskUpdates,
+        journalUpdates = plan.journalUpdates,
+        blockUpdates = plan.blockUpdates,
+      ).onSuccess {
+        if (isGuest) {
+          if (plan.journalUpdates.isNotEmpty()) onGuestRelinkJournals?.invoke(plan.journalUpdates)
+          if (plan.blockUpdates.isNotEmpty()) onGuestRelinkBlocks?.invoke(plan.blockUpdates)
+        }
+        val childNote = if (plan.descendantCount > 0) " (+${plan.descendantCount} nested)" else ""
+        _events.tryEmit(PlannerEvent.ShowMessage("Moved \"${sourceTask.title}\"$childNote"))
+      }.onFailure { err ->
+        _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not move task."))
+      }
+    }
+  }
+
+  fun batchMoveTasks(
+    sourceTasks: List<TaskItem>,
+    target: ReparentTarget,
+    allTasks: List<TaskItem>,
+    allJournalEntries: List<JournalEntryItem>,
+    allBlocks: List<TimeBlockItem>,
+  ) {
+    if (sourceTasks.isEmpty()) return
+    val taskUpdatesById = LinkedHashMap<String, ReparentTaskPatch>()
+    val journalUpdatesById = LinkedHashMap<String, ReparentJournalPatch>()
+    val blockUpdatesById = LinkedHashMap<String, ReparentBlockPatch>()
+    val childrenMap = TaskTreeCalculator.buildChildrenMap(allTasks)
+    val selectedIds = sourceTasks.mapTo(HashSet()) { it.id }
+
+    // Skip tasks whose ancestor is also selected; moving the ancestor brings its subtree along.
+    val rootsToMove = sourceTasks.filter { candidate ->
+      val taskById = TaskTreeCalculator.buildTaskByIdMap(allTasks)
+      TaskTreeCalculator.getAncestorIds(candidate, taskById).none { it in selectedIds }
+    }
+
+    var movedCount = 0
+    for (src in rootsToMove) {
+      if (target is ReparentTarget.ChildTask) {
+        val desc = TaskTreeCalculator.collectDescendantIds(src.id, childrenMap)
+        if (target.parentTaskId == src.id || target.parentTaskId in desc) continue
+      }
+      val plan = TaskTreeCalculator.buildReparentPlan(src, target, allTasks, allJournalEntries, allBlocks)
+      if (!plan.valid) continue
+      plan.taskUpdates.forEach { taskUpdatesById[it.taskId] = it }
+      plan.journalUpdates.forEach { journalUpdatesById[it.entryId] = it }
+      plan.blockUpdates.forEach { blockUpdatesById[it.blockId] = it }
+      movedCount += 1
+    }
+
+    if (taskUpdatesById.isEmpty()) {
+      _events.tryEmit(PlannerEvent.ShowError("Selected tasks are already in that location."))
+      return
+    }
+
+    val jList = journalUpdatesById.values.toList()
+    val bList = blockUpdatesById.values.toList()
+    viewModelScope.launch {
+      dataSource.reparentTasksBatch(
+        taskUpdates = taskUpdatesById.values.toList(),
+        journalUpdates = jList,
+        blockUpdates = bList,
+      ).onSuccess {
+        if (isGuest) {
+          if (jList.isNotEmpty()) onGuestRelinkJournals?.invoke(jList)
+          if (bList.isNotEmpty()) onGuestRelinkBlocks?.invoke(bList)
+        }
+        _events.tryEmit(PlannerEvent.ShowMessage("Moved $movedCount task${if (movedCount == 1) "" else "s"}"))
+      }.onFailure { err ->
+        _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not move selected tasks."))
+      }
+    }
+  }
+
+  fun deleteTaskWithSubtree(task: TaskItem, allTasks: List<TaskItem>) {
+    val childrenMap = TaskTreeCalculator.buildChildrenMap(allTasks)
+    val descendants = TaskTreeCalculator.collectDescendantIds(task.id, childrenMap)
+    if (descendants.isEmpty()) {
+      deleteTask(task)
+      return
+    }
+    viewModelScope.launch {
+      deleteTasksBatch(listOf(task.id) + descendants, allTasks)
+        .onSuccess {
+          _events.tryEmit(PlannerEvent.ShowMessage("Deleted \"${task.title}\" and ${descendants.size} nested task${if (descendants.size == 1) "" else "s"}"))
+        }
+        .onFailure { err ->
+          _events.tryEmit(PlannerEvent.ShowError(err.localizedMessage ?: "Could not delete task subtree."))
+        }
+    }
+  }
+
+  fun batchToggleCompleted(tasks: List<TaskItem>, completed: Boolean) {
+    if (tasks.isEmpty()) return
+    viewModelScope.launch {
+      tasks.forEach { t ->
+        if (!t.isGeneral && t.completed != completed) {
+          if (completed) reminderSyncBridge.cancelTaskReminder(t.id, t.subtasks.map { it.id })
+          dataSource.toggleTaskCompletion(t.id, completed)
+        }
+      }
+      _events.tryEmit(
+        PlannerEvent.ShowMessage(
+          "${if (completed) "Completed" else "Reopened"} ${tasks.size} task${if (tasks.size == 1) "" else "s"}"
+        )
+      )
     }
   }
 

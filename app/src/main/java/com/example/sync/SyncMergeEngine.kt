@@ -3,6 +3,7 @@ package com.example.sync
 import com.example.data.model.AimItem
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.LedgerEntryItem
+import com.example.data.model.MotivationItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TimeBlockItem
 
@@ -24,6 +25,7 @@ data class FullSyncMergePlan(
   val journalEntries: DomainMergeResult<JournalEntryItem>,
   val aims: DomainMergeResult<AimItem>,
   val ledgerEntries: DomainMergeResult<LedgerEntryItem>,
+  val motivations: DomainMergeResult<MotivationItem> = DomainMergeResult(emptyList(), emptyList(), emptyMap(), emptyList()),
 ) {
   val localMutationCount: Int
     get() = tasks.upsertsFromRemote.size +
@@ -35,7 +37,9 @@ data class FullSyncMergePlan(
       aims.upsertsFromRemote.size +
       aims.deletesLocally.size +
       ledgerEntries.upsertsFromRemote.size +
-      ledgerEntries.deletesLocally.size
+      ledgerEntries.deletesLocally.size +
+      motivations.upsertsFromRemote.size +
+      motivations.deletesLocally.size
 }
 
 object SyncMergeEngine {
@@ -200,6 +204,7 @@ object SyncMergeEngine {
     localJournalEntries: List<JournalEntryItem>,
     localAims: List<AimItem> = emptyList(),
     localLedgerEntries: List<LedgerEntryItem> = emptyList(),
+    localMotivations: List<MotivationItem> = emptyList(),
     localTombstones: TombstoneSnapshot,
     remotePayload: SyncPayloadDto,
     localTimestampFallbacks: Map<String, Long> = emptyMap(),
@@ -235,6 +240,12 @@ object SyncMergeEngine {
           !merged.aimId.isNullOrBlank() && merged.aimId == localMatch.aimId
         ) {
           merged = merged.copy(milestoneId = localMatch.milestoneId)
+        }
+        if (merged.parentTaskId.isNullOrBlank() && !localMatch.parentTaskId.isNullOrBlank()) {
+          merged = merged.copy(parentTaskId = localMatch.parentTaskId)
+        }
+        if (merged.sortOrder == null && localMatch.sortOrder != null) {
+          merged = merged.copy(sortOrder = localMatch.sortOrder)
         }
         if (localMatch.isGeneral || merged.isGeneral) {
           val combinedLogs = mergeDailyLogs(localMatch.dailyLogs, merged.dailyLogs)
@@ -348,12 +359,20 @@ object SyncMergeEngine {
           ?: if (keepMilestoneId == localMatch.milestoneId && keepTaskId == localMatch.taskId && keepSubtaskId == localMatch.subtaskId) {
             localMatch.progressPercent
           } else null
+        val keepCustomMood = if (
+          target.item.moodTier == com.example.data.model.JournalMood.OTHER &&
+          target.item.customMood.isNullOrBlank() &&
+          !localMatch.customMood.isNullOrBlank()
+        ) {
+          localMatch.customMood
+        } else target.item.customMood
         if (
           keepAimId != target.item.aimId ||
           keepMilestoneId != target.item.milestoneId ||
           keepTaskId != target.item.taskId ||
           keepSubtaskId != target.item.subtaskId ||
-          keepProgress != target.item.progressPercent
+          keepProgress != target.item.progressPercent ||
+          keepCustomMood != target.item.customMood
         ) {
           target.copy(
             item = target.item.copy(
@@ -362,6 +381,7 @@ object SyncMergeEngine {
               taskId = keepTaskId,
               subtaskId = keepSubtaskId,
               progressPercent = keepProgress,
+              customMood = keepCustomMood,
             ),
           )
         } else target
@@ -424,12 +444,35 @@ object SyncMergeEngine {
       },
     )
 
+    val rawMotivationPlan = mergeDomain(
+      localItems = localMotivations,
+      remoteItems = remotePayload.motivations,
+      localTombstones = localTombstones.deletedMotivations,
+      remoteTombstones = remotePayload.deletedMotivationIds,
+      idSelector = { it.id },
+      updatedAtSelector = { item ->
+        item.updatedAt?.toDate()?.time
+          ?: localTimestampFallbacks[item.id]
+          ?: item.createdAt?.toDate()?.time
+          ?: 0L
+      },
+    )
+    val cappedMotivations = MotivationItem.capAndSort(rawMotivationPlan.mergedItems)
+    val cappedIds = cappedMotivations.mapTo(HashSet()) { it.id }
+    val evictedLocalIds = localMotivations.map { it.id }.filter { it !in cappedIds && it !in rawMotivationPlan.deletesLocally }
+    val motivationPlan = rawMotivationPlan.copy(
+      upsertsFromRemote = rawMotivationPlan.upsertsFromRemote.filter { it.item.id in cappedIds },
+      deletesLocally = (rawMotivationPlan.deletesLocally + evictedLocalIds).distinct(),
+      mergedItems = cappedMotivations,
+    )
+
     return FullSyncMergePlan(
       tasks = taskPlan,
       blocks = blockPlan,
       journalEntries = journalPlan,
       aims = aimPlan,
       ledgerEntries = ledgerPlan,
+      motivations = motivationPlan,
     )
   }
 }

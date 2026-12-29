@@ -158,6 +158,7 @@ class JournalViewModel(
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String? = editingEntry?.customMood,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -184,6 +185,7 @@ class JournalViewModel(
       subtaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
     } else null
     val cleanProgress = progressPercent?.coerceIn(0, 100)
+    val cleanCustomMood = if (mood == JournalMood.OTHER) JournalMood.normalizeCustomLabel(customMood) else null
     viewModelScope.launch {
       val result = if (editingEntry == null) {
         dataSource.createJournalEntry(
@@ -191,6 +193,7 @@ class JournalViewModel(
           title = cleanTitle,
           content = content,
           mood = mood,
+          customMood = cleanCustomMood,
           energyLevel = energyLevel,
           gratitude = gratitude,
           promptQuestion = promptQuestion,
@@ -212,6 +215,7 @@ class JournalViewModel(
           title = cleanTitle,
           content = content,
           mood = mood,
+          customMood = cleanCustomMood,
           energyLevel = energyLevel,
           gratitude = gratitude,
           promptQuestion = promptQuestion,
@@ -271,6 +275,7 @@ class JournalViewModel(
         title = entry.title,
         content = entry.content,
         mood = entry.moodTier,
+        customMood = entry.customMood,
         energyLevel = entry.energyLevel,
         gratitude = entry.gratitude,
         promptQuestion = entry.promptQuestion,

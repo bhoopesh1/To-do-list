@@ -18,6 +18,26 @@ import java.io.File
 import java.util.Date
 import java.util.UUID
 
+data class ReparentTaskPatch(
+  val taskId: String,
+  val aimId: String?,
+  val milestoneId: String?,
+  val parentTaskId: String?,
+  val aimOnly: Boolean? = null,
+  val reopen: Boolean = false,
+)
+
+data class ReparentJournalPatch(
+  val entryId: String,
+  val aimId: String?,
+  val milestoneId: String?,
+)
+
+data class ReparentBlockPatch(
+  val blockId: String,
+  val aimId: String?,
+)
+
 interface TaskDataSource {
   fun observeTasks(): Flow<SyncedTasksSnapshot>
 
@@ -38,6 +58,8 @@ interface TaskDataSource {
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     milestoneId: String? = null,
+    parentTaskId: String? = null,
+    sortOrder: Int? = null,
     aimOnly: Boolean = false,
     manualActive: Boolean = false,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
@@ -65,6 +87,8 @@ interface TaskDataSource {
     subtasks: List<SubtaskItem> = emptyList(),
     aimId: String? = null,
     milestoneId: String? = null,
+    parentTaskId: String? = null,
+    sortOrder: Int? = null,
     aimOnly: Boolean = false,
     manualActive: Boolean = false,
     taskType: com.example.data.model.TaskType = com.example.data.model.TaskType.STANDARD,
@@ -88,6 +112,14 @@ interface TaskDataSource {
   suspend fun deleteTask(taskId: String): Result<Unit>
 
   suspend fun deleteTasksBatch(taskIds: List<String>): Result<Unit>
+
+  suspend fun batchUpdateTaskSortOrders(updates: List<Pair<String, Int>>): Result<Unit>
+
+  suspend fun reparentTasksBatch(
+    taskUpdates: List<ReparentTaskPatch>,
+    journalUpdates: List<ReparentJournalPatch> = emptyList(),
+    blockUpdates: List<ReparentBlockPatch> = emptyList(),
+  ): Result<Unit>
 
   suspend fun upsertTaskFromSync(task: TaskItem, existsLocally: Boolean): Result<Unit>
 }
@@ -115,6 +147,8 @@ class FirestoreTaskDataSource(
     subtasks: List<SubtaskItem>,
     aimId: String?,
     milestoneId: String?,
+    parentTaskId: String?,
+    sortOrder: Int?,
     aimOnly: Boolean,
     manualActive: Boolean,
     taskType: com.example.data.model.TaskType,
@@ -138,6 +172,8 @@ class FirestoreTaskDataSource(
     subtasks = subtasks,
     aimId = aimId,
     milestoneId = milestoneId,
+    parentTaskId = parentTaskId,
+    sortOrder = sortOrder,
     aimOnly = aimOnly,
     manualActive = manualActive,
     taskType = taskType,
@@ -165,6 +201,8 @@ class FirestoreTaskDataSource(
     subtasks: List<SubtaskItem>,
     aimId: String?,
     milestoneId: String?,
+    parentTaskId: String?,
+    sortOrder: Int?,
     aimOnly: Boolean,
     manualActive: Boolean,
     taskType: com.example.data.model.TaskType,
@@ -191,6 +229,8 @@ class FirestoreTaskDataSource(
     subtasks = subtasks,
     aimId = aimId,
     milestoneId = milestoneId,
+    parentTaskId = parentTaskId,
+    sortOrder = sortOrder,
     aimOnly = aimOnly,
     manualActive = manualActive,
     taskType = taskType,
@@ -226,6 +266,20 @@ class FirestoreTaskDataSource(
 
   override suspend fun deleteTasksBatch(taskIds: List<String>): Result<Unit> =
     repository.deleteTasksBatch(userId = userId, taskIds = taskIds)
+
+  override suspend fun batchUpdateTaskSortOrders(updates: List<Pair<String, Int>>): Result<Unit> =
+    repository.batchUpdateTaskSortOrders(userId = userId, updates = updates)
+
+  override suspend fun reparentTasksBatch(
+    taskUpdates: List<ReparentTaskPatch>,
+    journalUpdates: List<ReparentJournalPatch>,
+    blockUpdates: List<ReparentBlockPatch>,
+  ): Result<Unit> = repository.reparentTasksBatch(
+    userId = userId,
+    taskUpdates = taskUpdates,
+    journalUpdates = journalUpdates,
+    blockUpdates = blockUpdates,
+  )
 
   override suspend fun upsertTaskFromSync(task: TaskItem, existsLocally: Boolean): Result<Unit> =
     repository.upsertTaskFromSync(userId = userId, task = task, existsLocally = existsLocally)
@@ -437,6 +491,12 @@ private class SharedGuestTaskStore(private val storageFile: File) {
               milestoneId = if (obj.has("milestoneId") && !obj.isNull("milestoneId")) {
                 obj.optString("milestoneId").trim().takeIf { it.isNotEmpty() }?.take(64)
               } else null,
+              parentTaskId = if (obj.has("parentTaskId") && !obj.isNull("parentTaskId")) {
+                obj.optString("parentTaskId").trim().takeIf { it.isNotEmpty() }?.take(128)
+              } else null,
+              sortOrder = if (obj.has("sortOrder") && !obj.isNull("sortOrder")) {
+                obj.optInt("sortOrder", -1).takeIf { it in 0..1_000_000 }
+              } else null,
               aimOnly = obj.optBoolean("aimOnly", false),
               manualActive = obj.optBoolean("manualActive", false),
               dueAtMillis = if (obj.has("dueAtMillis") && !obj.isNull("dueAtMillis")) {
@@ -481,6 +541,8 @@ private class SharedGuestTaskStore(private val storageFile: File) {
         put("category", task.category)
         if (!task.aimId.isNullOrBlank()) put("aimId", task.aimId)
         if (!task.milestoneId.isNullOrBlank()) put("milestoneId", task.milestoneId)
+        if (!task.parentTaskId.isNullOrBlank()) put("parentTaskId", task.parentTaskId)
+        if (task.sortOrder != null) put("sortOrder", task.sortOrder.coerceIn(0, 1_000_000))
         if (task.aimOnly) put("aimOnly", true)
         if (task.manualActive) put("manualActive", true)
         if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
@@ -688,6 +750,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     subtasks: List<SubtaskItem>,
     aimId: String?,
     milestoneId: String?,
+    parentTaskId: String?,
+    sortOrder: Int?,
     aimOnly: Boolean,
     manualActive: Boolean,
     taskType: com.example.data.model.TaskType,
@@ -731,6 +795,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
       category = cleanCategory,
       aimId = cleanAimId,
       milestoneId = cleanMilestoneId,
+      parentTaskId = parentTaskId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+      sortOrder = sortOrder?.coerceIn(0, 1_000_000),
       aimOnly = aimOnly,
       manualActive = taskType == com.example.data.model.TaskType.STANDARD && dueAtMillis == null && manualActive,
       dueAtMillis = dueAtMillis,
@@ -776,6 +842,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     subtasks: List<SubtaskItem>,
     aimId: String?,
     milestoneId: String?,
+    parentTaskId: String?,
+    sortOrder: Int?,
     aimOnly: Boolean,
     manualActive: Boolean,
     taskType: com.example.data.model.TaskType,
@@ -820,6 +888,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
             category = cleanCategory,
             aimId = cleanAimId,
             milestoneId = cleanMilestoneId,
+            parentTaskId = parentTaskId?.trim()?.takeIf { it.isNotEmpty() && it != taskId }?.take(128),
+            sortOrder = sortOrder?.coerceIn(0, 1_000_000),
             aimOnly = aimOnly,
             manualActive = taskType == com.example.data.model.TaskType.STANDARD && dueAtMillis == null && manualActive,
             dueAtMillis = dueAtMillis,
@@ -913,6 +983,45 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
     store.mutate { list -> list.filterNot { it.id in removeSet } }
   }
 
+  override suspend fun batchUpdateTaskSortOrders(updates: List<Pair<String, Int>>): Result<Unit> = runCatching {
+    if (updates.isEmpty()) return@runCatching
+    val orderMap = updates.associate { (id, order) -> id to order.coerceIn(0, 1_000_000) }
+    val now = Timestamp(Date())
+    store.mutate { list ->
+      list.map { existing ->
+        val nextOrder = orderMap[existing.id]
+        if (nextOrder != null) existing.copy(sortOrder = nextOrder, updatedAt = now) else existing
+      }
+    }
+  }
+
+  override suspend fun reparentTasksBatch(
+    taskUpdates: List<ReparentTaskPatch>,
+    journalUpdates: List<ReparentJournalPatch>,
+    blockUpdates: List<ReparentBlockPatch>,
+  ): Result<Unit> = runCatching {
+    if (taskUpdates.isEmpty()) return@runCatching
+    val patchMap = taskUpdates.associateBy { it.taskId }
+    val now = Timestamp(Date())
+    store.mutate { list ->
+      list.map { existing ->
+        val patch = patchMap[existing.id] ?: return@map existing
+        val cleanAimId = patch.aimId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        val cleanMsId = if (cleanAimId != null) patch.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64) else null
+        val cleanParentId = patch.parentTaskId?.trim()?.takeIf { it.isNotEmpty() && it != existing.id }?.take(128)
+        existing.copy(
+          aimId = cleanAimId,
+          milestoneId = cleanMsId,
+          parentTaskId = cleanParentId,
+          aimOnly = patch.aimOnly ?: existing.aimOnly,
+          completed = if (patch.reopen) false else existing.completed,
+          completedAtMillis = if (patch.reopen) null else existing.completedAtMillis,
+          updatedAt = now,
+        )
+      }
+    }
+  }
+
   override suspend fun upsertTaskFromSync(task: TaskItem, existsLocally: Boolean): Result<Unit> = runCatching {
     val cleanId = task.id.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
       .ifBlank { "guest_${UUID.randomUUID()}" }
@@ -939,6 +1048,8 @@ class GuestTaskLocalDataSource(context: Context) : TaskDataSource {
         milestoneId = if (!task.aimId.isNullOrBlank()) {
           task.milestoneId?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
         } else null,
+        parentTaskId = task.parentTaskId?.trim()?.takeIf { it.isNotEmpty() && it != cleanId }?.take(128),
+        sortOrder = task.sortOrder?.coerceIn(0, 1_000_000),
         aimOnly = task.aimOnly,
         manualActive = task.manualActive,
         dueAtMillis = safeDue,

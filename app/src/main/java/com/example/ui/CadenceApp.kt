@@ -24,12 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.ViewDay
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Dashboard
@@ -93,6 +95,7 @@ import com.example.data.model.AimItem
 import com.example.data.model.AppDestination
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.LedgerEntryItem
+import com.example.data.model.MotivationItem
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskFilterScope
 import com.example.data.model.TaskItem
@@ -108,18 +111,21 @@ import com.example.data.repository.AimRepository
 import com.example.data.repository.FirestoreAimDataSource
 import com.example.data.repository.FirestoreJournalDataSource
 import com.example.data.repository.FirestoreLedgerDataSource
+import com.example.data.repository.FirestoreMotivationDataSource
 import com.example.data.repository.FirestoreTaskDataSource
 import com.example.data.repository.FirestoreTimeBlockDataSource
 import com.example.data.repository.FirestoreWeeklySnapshotDataSource
 import com.example.data.repository.GuestAimLocalDataSource
 import com.example.data.repository.GuestJournalLocalDataSource
 import com.example.data.repository.GuestLedgerLocalDataSource
+import com.example.data.repository.GuestMotivationLocalDataSource
 import com.example.data.repository.GuestTaskLocalDataSource
 import com.example.data.repository.GuestTimeBlockLocalDataSource
 import com.example.data.repository.GuestWeeklySnapshotLocalDataSource
 import com.example.data.repository.JournalRepository
 import com.example.data.repository.LedgerEntryDraft
 import com.example.data.repository.LedgerRepository
+import com.example.data.repository.MotivationRepository
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TimeBlockRepository
 import com.example.data.repository.WeeklySnapshotRepository
@@ -136,12 +142,16 @@ import com.example.ui.screens.AimsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DayJournalScreen
 import com.example.ui.screens.DesktopSyncSheet
 import com.example.ui.screens.JournalEditorSheet
 import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.JournalSubTab
 import com.example.ui.screens.LedgerEntrySheet
 import com.example.ui.screens.MilestoneDetailScreen
+import com.example.ui.screens.MotivationEditorSheet
+import com.example.ui.screens.MotivationScreen
+import com.example.ui.screens.MoveTaskSheet
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SubtaskEditorSheet
 import com.example.ui.screens.TaskEditorSheet
@@ -159,6 +169,8 @@ import com.example.viewmodel.JournalViewModel
 import com.example.viewmodel.LedgerEvent
 import com.example.viewmodel.LedgerViewModel
 import com.example.viewmodel.MilestoneCalculator
+import com.example.viewmodel.MotivationEvent
+import com.example.viewmodel.MotivationViewModel
 import com.example.viewmodel.PlannerEvent
 import com.example.viewmodel.PreferencesViewModel
 import com.example.viewmodel.ReminderSyncBridge
@@ -343,6 +355,7 @@ fun CadenceApp(
           title = entry.title,
           content = entry.content,
           mood = entry.moodTier,
+          customMood = entry.customMood,
           energyLevel = entry.energyLevel,
           gratitude = entry.gratitude,
           promptQuestion = entry.promptQuestion,
@@ -392,6 +405,28 @@ fun CadenceApp(
       }
       if (migratedAllLedger) {
         guestLedgerStore.clearAllEntries()
+      }
+    }
+
+    val guestMotivationStore = GuestMotivationLocalDataSource(appContext)
+    val guestMotivations = guestMotivationStore.getAllMotivations()
+    if (guestMotivations.isNotEmpty()) {
+      val motRepo = MotivationRepository(db)
+      var migratedAllMotivations = true
+      guestMotivations.forEach { item ->
+        motRepo.createMotivation(
+          userId = uid,
+          title = item.title,
+          body = item.body,
+          imageDataUrl = item.imageDataUrl,
+          imageUrl = item.imageUrl,
+          slotOrder = item.slotOrder,
+        ).onFailure {
+          migratedAllMotivations = false
+        }
+      }
+      if (migratedAllMotivations) {
+        guestMotivationStore.clearAllMotivations()
       }
     }
   }
@@ -570,6 +605,16 @@ private fun AuthenticatedCadenceShell(
       GuestWeeklySnapshotLocalDataSource(appContext)
     }
   }
+  val motivationDataSource = remember(appContext, sessionKey, user?.uid) {
+    if (user != null) {
+      FirestoreMotivationDataSource(
+        userId = user.uid,
+        repository = MotivationRepository(FirestoreProvider.getInstance(appContext)),
+      )
+    } else {
+      GuestMotivationLocalDataSource(appContext)
+    }
+  }
 
   val plannerViewModel: TaskPlannerViewModel = viewModel(
     key = sessionKey,
@@ -582,6 +627,12 @@ private fun AuthenticatedCadenceShell(
           connectivityObserver = ConnectivityObserver(appContext),
           reminderSyncBridge = ReminderSyncBridge(appContext, sharedPrefsRepo),
           tombstoneStore = tombstoneStore,
+          onGuestRelinkJournals = { updates ->
+            (journalDataSource as? GuestJournalLocalDataSource)?.relinkEntries(updates)
+          },
+          onGuestRelinkBlocks = { updates ->
+            (timeBlockDataSource as? GuestTimeBlockLocalDataSource)?.relinkBlocks(updates)
+          },
         )
       }
     },
@@ -653,6 +704,19 @@ private fun AuthenticatedCadenceShell(
     },
   )
 
+  val motivationViewModel: MotivationViewModel = viewModel(
+    key = "${sessionKey}_motivations",
+    factory = viewModelFactory {
+      initializer {
+        MotivationViewModel(
+          dataSource = motivationDataSource,
+          isGuest = isGuest,
+          tombstoneStore = tombstoneStore,
+        )
+      }
+    },
+  )
+
   val desktopSyncCoordinator = remember(
     appContext,
     sessionKey,
@@ -662,11 +726,13 @@ private fun AuthenticatedCadenceShell(
     journalDataSource,
     aimDataSource,
     ledgerDataSource,
+    motivationDataSource,
     plannerViewModel,
     timeBlockViewModel,
     journalViewModel,
     aimViewModel,
     ledgerViewModel,
+    motivationViewModel,
   ) {
     DesktopSyncCoordinator(
       appContext = appContext,
@@ -682,6 +748,8 @@ private fun AuthenticatedCadenceShell(
       journalFlow = journalViewModel.allEntriesList,
       aimsFlow = aimViewModel.allAimsList,
       ledgerFlow = ledgerViewModel.allEntriesList,
+      motivationDataSource = motivationDataSource,
+      motivationsFlow = motivationViewModel.allMotivationsList,
     )
   }
 
@@ -700,6 +768,11 @@ private fun AuthenticatedCadenceShell(
   var editorInitialMilestoneId by remember { mutableStateOf<String?>(null) }
   var editorInitialTaskType by remember { mutableStateOf(TaskType.STANDARD) }
   var editorInitialAimOnly by remember { mutableStateOf(false) }
+  var editorInitialParentTask by remember { mutableStateOf<TaskItem?>(null) }
+  var moveTaskTargets by remember { mutableStateOf<List<TaskItem>?>(null) }
+  var activeDayJournalKey by remember { mutableStateOf<String?>(null) }
+  var showMotivationEditorSheet by remember { mutableStateOf(false) }
+  var editingMotivation by remember { mutableStateOf<MotivationItem?>(null) }
   var activeMilestoneTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
   var activeAimDetailId by remember { mutableStateOf<String?>(null) }
   var activeTaskJournalTarget by remember { mutableStateOf<Pair<String, String?>?>(null) }
@@ -981,6 +1054,15 @@ private fun AuthenticatedCadenceShell(
     }
   }
 
+  LaunchedEffect(motivationViewModel) {
+    motivationViewModel.events.collect { event ->
+      when (event) {
+        is MotivationEvent.ShowMessage -> snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Short)
+        is MotivationEvent.ShowError -> snackbarHostState.showSnackbar(event.text, duration = SnackbarDuration.Long)
+      }
+    }
+  }
+
   if (currentDestination != AppDestination.DASHBOARD) {
     BackHandler { currentDestination = AppDestination.DASHBOARD }
   }
@@ -1046,6 +1128,20 @@ private fun AuthenticatedCadenceShell(
       editorInitialMilestoneId = null
       editorInitialTaskType = task.taskTypeEnum
       editorInitialAimOnly = false
+      editorInitialParentTask = null
+      showEditorSheet = true
+    }
+  }
+
+  val openAddChildTaskEditor = remember {
+    { parent: TaskItem ->
+      editingTask = null
+      editorInitialDueAtMillis = null
+      editorInitialAimId = parent.aimId
+      editorInitialMilestoneId = parent.milestoneId
+      editorInitialTaskType = TaskType.STANDARD
+      editorInitialAimOnly = parent.aimOnly
+      editorInitialParentTask = parent
       showEditorSheet = true
     }
   }
@@ -1218,7 +1314,30 @@ private fun AuthenticatedCadenceShell(
     val taskJournalTarget = activeTaskJournalTarget
     val milestoneTarget = activeMilestoneTarget
     val aimDetailId = activeAimDetailId
-    if (taskJournalTarget != null) {
+    val dayJournalKey = activeDayJournalKey
+    if (dayJournalKey != null) {
+      val allAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
+      val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
+      val allJournals by journalViewModel.allEntriesList.collectAsStateWithLifecycle()
+      DayJournalScreen(
+        dayKey = dayJournalKey,
+        tasks = allTasks,
+        journalEntries = allJournals,
+        aims = allAims,
+        onChangeDay = { activeDayJournalKey = it },
+        onBack = { activeDayJournalKey = null },
+        onNewReflection = { dk -> openNewJournalEditor(dk, null) },
+        onOpenEntry = { entry -> openEditJournalEditor(entry) },
+        onOpenMilestone = { aim, ms ->
+          activeDayJournalKey = null
+          activeMilestoneTarget = aim.id to ms.id
+        },
+        onOpenTaskJournal = { task, sub ->
+          activeDayJournalKey = null
+          openTaskJournal(task, sub)
+        },
+      )
+    } else if (taskJournalTarget != null) {
       val allAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
       val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
       val allBlocks by timeBlockViewModel.allBlocksList.collectAsStateWithLifecycle()
@@ -1417,8 +1536,10 @@ private fun AuthenticatedCadenceShell(
         aimViewModel = aimViewModel,
         ledgerViewModel = ledgerViewModel,
         weeklySnapshotViewModel = weeklySnapshotViewModel,
+        motivationViewModel = motivationViewModel,
         preferencesViewModel = preferencesViewModel,
         onNavigateToDestination = {
+          activeDayJournalKey = null
           activeTaskJournalTarget = null
           activeMilestoneTarget = null
           activeAimDetailId = null
@@ -1486,6 +1607,13 @@ private fun AuthenticatedCadenceShell(
         },
         onNewLedgerEntry = openNewLedgerEditor,
         onEditLedgerEntry = openEditLedgerEditor,
+        onOpenDayJournal = { dk -> activeDayJournalKey = dk },
+        onAddChildTask = openAddChildTaskEditor,
+        onMoveTasks = { targets -> moveTaskTargets = targets },
+        onOpenMotivationEditor = { item ->
+          editingMotivation = item
+          showMotivationEditorSheet = true
+        },
         onShowMessage = { msg ->
           snackbarScope.launch {
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
@@ -1524,6 +1652,10 @@ private fun AuthenticatedCadenceShell(
                     if (journalIsLedgerTab) openNewLedgerEditor() else openNewJournalEditor(null, null)
                   }
                   AppDestination.AIMS -> openNewAimEditor()
+                  AppDestination.MOTIVATIONS -> {
+                    editingMotivation = null
+                    showMotivationEditorSheet = true
+                  }
                   else -> openNewTaskEditor(null)
                 }
               },
@@ -1537,6 +1669,7 @@ private fun AuthenticatedCadenceShell(
                   AppDestination.TIME_BLOCKS -> "New block"
                   AppDestination.JOURNAL -> if (journalIsLedgerTab) "Add ledger entry" else stringResource(R.string.action_new_journal)
                   AppDestination.AIMS -> stringResource(R.string.action_new_aim)
+                  AppDestination.MOTIVATIONS -> "Add motivation"
                   else -> stringResource(R.string.action_new_task)
                 },
               )
@@ -1607,6 +1740,7 @@ private fun AuthenticatedCadenceShell(
             listOf(
               AppDestination.AIMS,
               AppDestination.JOURNAL,
+              AppDestination.MOTIVATIONS,
               AppDestination.SETTINGS,
             )
           }
@@ -1773,6 +1907,7 @@ private fun AuthenticatedCadenceShell(
                 modifier = Modifier.testTag("new_aim_fab"),
               )
             }
+            AppDestination.MOTIVATIONS -> Unit
             AppDestination.SETTINGS -> Unit
             else -> {
               ExtendedFloatingActionButton(
@@ -1816,6 +1951,7 @@ private fun AuthenticatedCadenceShell(
       initialDueAtMillis = editorInitialDueAtMillis,
       initialAimId = editorInitialAimId,
       initialMilestoneId = editorInitialMilestoneId,
+      initialParentTaskTitle = editorInitialParentTask?.title,
       initialTaskType = editorInitialTaskType,
       isScheduledInBlock = editingTask?.id in scheduledBlockTaskIds,
       onDismiss = {
@@ -1823,6 +1959,7 @@ private fun AuthenticatedCadenceShell(
         editorInitialDueAtMillis = null
         editorInitialAimId = null
         editorInitialMilestoneId = null
+        editorInitialParentTask = null
         editorInitialTaskType = TaskType.STANDARD
         editorInitialAimOnly = false
       },
@@ -1846,6 +1983,8 @@ private fun AuthenticatedCadenceShell(
           subtasks = subtasks,
           aimId = aimId,
           milestoneId = milestoneId,
+          parentTaskId = if (wasNew) editorInitialParentTask?.id else editingTask?.parentTaskId,
+          sortOrder = editingTask?.sortOrder,
           taskType = taskType,
           priorityBySubtasks = priorityBySubtasks,
           dailyLogs = dailyLogs,
@@ -1861,6 +2000,7 @@ private fun AuthenticatedCadenceShell(
         editorInitialDueAtMillis = null
         editorInitialAimId = null
         editorInitialMilestoneId = null
+        editorInitialParentTask = null
         editorInitialTaskType = TaskType.STANDARD
         editorInitialAimOnly = false
       },
@@ -1869,6 +2009,7 @@ private fun AuthenticatedCadenceShell(
         editorInitialDueAtMillis = null
         editorInitialAimId = null
         editorInitialMilestoneId = null
+        editorInitialParentTask = null
         editorInitialTaskType = TaskType.STANDARD
         editorInitialAimOnly = false
         openBlockEditorFromTask(task)
@@ -2005,23 +2146,27 @@ private fun AuthenticatedCadenceShell(
 
   if (showJournalEditorSheet) {
     val availableAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
+    val prefs by preferencesViewModel.preferences.collectAsStateWithLifecycle()
     JournalEditorSheet(
       editingEntry = editingJournalEntry,
       initialDayKey = journalInitialDayKey,
       initialPrompt = journalInitialPrompt,
       availableAims = availableAims,
+      savedCustomMoods = prefs.customMoods,
+      onSaveCustomMood = preferencesViewModel::addCustomMood,
       onDismiss = {
         showJournalEditorSheet = false
         editingJournalEntry = null
         journalInitialPrompt = null
       },
-      onSave = { dayKey, title, content, mood, energyLevel, gratitude, promptQuestion, promptAnswer, tags, pinned, aimId, milestoneId, progressPercent ->
+      onSave = { dayKey, title, content, mood, customMood, energyLevel, gratitude, promptQuestion, promptAnswer, tags, pinned, aimId, milestoneId, progressPercent ->
         journalViewModel.saveEntry(
           editingEntry = editingJournalEntry,
           dayKey = dayKey,
           title = title,
           content = content,
           mood = mood,
+          customMood = customMood,
           energyLevel = energyLevel,
           gratitude = gratitude,
           promptQuestion = promptQuestion,
@@ -2037,6 +2182,63 @@ private fun AuthenticatedCadenceShell(
         journalInitialPrompt = null
       },
       onDelete = journalViewModel::deleteEntry,
+    )
+  }
+
+  val pendingMoveTargets = moveTaskTargets
+  if (!pendingMoveTargets.isNullOrEmpty()) {
+    val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
+    val allAims by aimViewModel.allAimsList.collectAsStateWithLifecycle()
+    val allJournals by journalViewModel.allEntriesList.collectAsStateWithLifecycle()
+    val allBlocks by timeBlockViewModel.allBlocksList.collectAsStateWithLifecycle()
+    MoveTaskSheet(
+      sourceTasks = pendingMoveTargets,
+      allTasks = allTasks,
+      allAims = allAims,
+      allJournalEntries = allJournals,
+      allBlocks = allBlocks,
+      onDismiss = { moveTaskTargets = null },
+      onConfirmMove = { target ->
+        if (pendingMoveTargets.size == 1) {
+          plannerViewModel.moveTask(pendingMoveTargets.first(), target, allTasks, allJournals, allBlocks)
+        } else {
+          plannerViewModel.batchMoveTasks(pendingMoveTargets, target, allTasks, allJournals, allBlocks)
+        }
+        moveTaskTargets = null
+      },
+    )
+  }
+
+  if (showMotivationEditorSheet) {
+    val prefs by preferencesViewModel.preferences.collectAsStateWithLifecycle()
+    val allMotivations by motivationViewModel.allMotivationsList.collectAsStateWithLifecycle()
+    val usedSlots = remember(allMotivations) { allMotivations.mapTo(HashSet()) { it.slotOrder } }
+    val nextFreeSlot = remember(usedSlots) { (0 until MotivationItem.MAX_ITEMS).firstOrNull { it !in usedSlots } ?: 0 }
+    MotivationEditorSheet(
+      editingItem = editingMotivation,
+      defaultSlotOrder = nextFreeSlot,
+      sectionLabel = prefs.motivationLabel,
+      onDismiss = {
+        showMotivationEditorSheet = false
+        editingMotivation = null
+      },
+      onSave = { title, body, imageDataUrl, imageUrl, slotOrder ->
+        motivationViewModel.saveMotivation(
+          editingItem = editingMotivation,
+          title = title,
+          body = body,
+          imageDataUrl = imageDataUrl,
+          imageUrl = imageUrl,
+          slotOrder = slotOrder,
+        )
+        showMotivationEditorSheet = false
+        editingMotivation = null
+      },
+      onDelete = { item ->
+        motivationViewModel.deleteMotivation(item)
+        showMotivationEditorSheet = false
+        editingMotivation = null
+      },
     )
   }
 
@@ -2137,6 +2339,7 @@ private fun DestinationIcon(destination: AppDestination, selected: Boolean) {
     AppDestination.CALENDAR -> if (selected) Icons.Filled.CalendarMonth else Icons.Outlined.CalendarMonth
     AppDestination.TIME_BLOCKS -> if (selected) Icons.Filled.ViewDay else Icons.Outlined.ViewDay
     AppDestination.JOURNAL -> if (selected) Icons.AutoMirrored.Filled.MenuBook else Icons.AutoMirrored.Outlined.MenuBook
+    AppDestination.MOTIVATIONS -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
     AppDestination.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
   }
   Icon(imageVector = icon, contentDescription = destination.label)
@@ -2154,6 +2357,7 @@ private fun DestinationContent(
   aimViewModel: AimViewModel,
   ledgerViewModel: LedgerViewModel,
   weeklySnapshotViewModel: WeeklySnapshotViewModel,
+  motivationViewModel: MotivationViewModel,
   preferencesViewModel: PreferencesViewModel,
   onNavigateToDestination: (AppDestination) -> Unit,
   onCycleTheme: () -> Unit,
@@ -2197,6 +2401,10 @@ private fun DestinationContent(
   onOpenLedgerEntryFromCalendar: (String) -> Unit,
   onNewLedgerEntry: () -> Unit,
   onEditLedgerEntry: (LedgerEntryItem) -> Unit,
+  onOpenDayJournal: (String) -> Unit,
+  onAddChildTask: (TaskItem) -> Unit,
+  onMoveTasks: (List<TaskItem>) -> Unit,
+  onOpenMotivationEditor: (MotivationItem?) -> Unit,
   onShowMessage: (String) -> Unit,
 ) {
   val blocksState by timeBlockViewModel.blocksUiState.collectAsStateWithLifecycle()
@@ -2216,7 +2424,9 @@ private fun DestinationContent(
         val isOnline by plannerViewModel.isOnline.collectAsStateWithLifecycle()
         val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
         val themeMode by preferencesViewModel.themeMode.collectAsStateWithLifecycle()
+        val prefs by preferencesViewModel.preferences.collectAsStateWithLifecycle()
         val allJournalEntries by journalViewModel.allEntriesList.collectAsStateWithLifecycle()
+        val allMotivations by motivationViewModel.allMotivationsList.collectAsStateWithLifecycle()
         DashboardScreen(
           userDisplayName = if (isGuest) "Guest" else user?.displayName,
           tasksState = tasksState,
@@ -2275,6 +2485,11 @@ private fun DestinationContent(
           onOpenTaskJournal = onOpenTaskJournal,
           onOpenCompletedDay = onOpenCompletedDay,
           onNewTaskClick = { onNewTaskAt(null) },
+          motivationLabel = prefs.motivationLabel,
+          motivations = allMotivations,
+          onOpenMotivations = { onNavigateToDestination(AppDestination.MOTIVATIONS) },
+          onSelectMotivation = { onOpenMotivationEditor(it) },
+          onAddMotivation = { onOpenMotivationEditor(null) },
         )
       }
 
@@ -2360,6 +2575,7 @@ private fun DestinationContent(
         val hasPendingWrites by plannerViewModel.hasPendingWrites.collectAsStateWithLifecycle()
         val scopeCounts by plannerViewModel.scopeCounts.collectAsStateWithLifecycle()
         val allJournalEntries by journalViewModel.allEntriesList.collectAsStateWithLifecycle()
+        val allTasks by plannerViewModel.allTasksList.collectAsStateWithLifecycle()
         TasksScreen(
           tasksState = tasksState,
           filteredTasks = filteredTasks,
@@ -2406,6 +2622,16 @@ private fun DestinationContent(
           onOpenTaskJournal = onOpenTaskJournal,
           onDeleteTask = plannerViewModel::deleteTask,
           onNewTaskClick = { onNewTaskAt(null) },
+          allTasks = allTasks,
+          onReorderSiblingTasks = plannerViewModel::reorderSiblingTasks,
+          onAddChildTask = onAddChildTask,
+          onMoveTask = { task -> onMoveTasks(listOf(task)) },
+          onBatchMoveTasks = onMoveTasks,
+          onBatchCompleteTasks = plannerViewModel::batchToggleCompleted,
+          onBatchDeleteTasks = { targets ->
+            targets.forEach { t -> plannerViewModel.deleteTaskWithSubtree(t, allTasks) }
+          },
+          onDeleteTaskWithSubtree = { t -> plannerViewModel.deleteTaskWithSubtree(t, allTasks) },
         )
       }
 
@@ -2580,6 +2806,20 @@ private fun DestinationContent(
           onMarkLedgerReturned = ledgerViewModel::markReturned,
           onReopenLedgerEntry = ledgerViewModel::reopenEntry,
           onDeleteLedgerEntry = ledgerViewModel::deleteEntry,
+          onOpenDayJournal = onOpenDayJournal,
+        )
+      }
+
+      AppDestination.MOTIVATIONS -> {
+        val motivationsState by motivationViewModel.motivationsUiState.collectAsStateWithLifecycle()
+        val preferences by preferencesViewModel.preferences.collectAsStateWithLifecycle()
+        MotivationScreen(
+          sectionLabel = preferences.motivationLabel,
+          motivationsState = motivationsState,
+          onAddNew = { onOpenMotivationEditor(null) },
+          onEdit = { onOpenMotivationEditor(it) },
+          onDelete = motivationViewModel::deleteMotivation,
+          onMoveSlot = motivationViewModel::moveSlot,
         )
       }
 
@@ -2615,6 +2855,9 @@ private fun DestinationContent(
           desktopSyncState = desktopSyncState,
           onOpenDesktopSync = onOpenDesktopSync,
           onDefaultCurrencySymbolChange = preferencesViewModel::setDefaultCurrencySymbol,
+          onMotivationLabelChange = preferencesViewModel::setMotivationLabel,
+          onAddCustomMood = preferencesViewModel::addCustomMood,
+          onRemoveCustomMood = preferencesViewModel::removeCustomMood,
         )
       }
     }

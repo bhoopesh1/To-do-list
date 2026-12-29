@@ -68,6 +68,7 @@ fun JournalAllotmentCalendarCard(
   onChangeMonth: (String) -> Unit,
   onSelectDay: (String) -> Unit,
   onNewEntryForDay: (String) -> Unit,
+  onOpenDayJournal: ((String) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val data = remember(journalEntries, allTasks, allBlocks, monthAnchorKey, selectedDayKey) {
@@ -286,15 +287,27 @@ fun JournalAllotmentCalendarCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
-            OutlinedButton(
-              onClick = { onNewEntryForDay(selectedCell.dayKey) },
-              modifier = Modifier
-                .heightIn(min = 48.dp)
-                .testTag("allotment_add_reflection_button"),
-            ) {
-              Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(4.dp))
-              Text("Log", maxLines = 1)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+              if (onOpenDayJournal != null) {
+                TextButton(
+                  onClick = { onOpenDayJournal(selectedCell.dayKey) },
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("allotment_open_day_journal_button"),
+                ) {
+                  Text("Day View", maxLines = 1)
+                }
+              }
+              OutlinedButton(
+                onClick = { onNewEntryForDay(selectedCell.dayKey) },
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .testTag("allotment_add_reflection_button"),
+              ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Log", maxLines = 1)
+              }
             }
           }
         }

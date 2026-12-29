@@ -82,6 +82,8 @@ fun JournalEditorSheet(
   initialDayKey: String,
   initialPrompt: String?,
   availableAims: List<AimItem> = emptyList(),
+  savedCustomMoods: List<String> = emptyList(),
+  onSaveCustomMood: (String) -> Unit = {},
   initialAimId: String? = null,
   initialMilestoneId: String? = null,
   initialProgressPercent: Int? = null,
@@ -91,6 +93,7 @@ fun JournalEditorSheet(
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String?,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -114,6 +117,9 @@ fun JournalEditorSheet(
   var content by remember(editingEntry?.id) { mutableStateOf(editingEntry?.content.orEmpty()) }
   var selectedMood by remember(editingEntry?.id) {
     mutableStateOf(editingEntry?.moodTier ?: JournalMood.CALM)
+  }
+  var customMoodInput by remember(editingEntry?.id) {
+    mutableStateOf(editingEntry?.customMood.orEmpty())
   }
   var energyLevel by remember(editingEntry?.id) {
     mutableIntStateOf((editingEntry?.energyLevel ?: 3).coerceIn(1, 5))
@@ -264,38 +270,23 @@ fun JournalEditorSheet(
           style = MaterialTheme.typography.labelLarge,
           color = MaterialTheme.colorScheme.onBackground,
         )
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        ) {
-          JournalMood.entries.forEach { mood ->
-            val selected = selectedMood == mood
-            val (bg, fg) = moodColors(mood)
-            FilterChip(
-              selected = selected,
-              onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                selectedMood = mood
-              },
-              label = { Text(mood.label) },
-              leadingIcon = {
-                Icon(
-                  imageVector = moodIcon(mood),
-                  contentDescription = null,
-                  modifier = Modifier.size(16.dp),
-                )
-              },
-              colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = bg,
-                selectedLabelColor = fg,
-                selectedLeadingIconColor = fg,
-              ),
-              modifier = Modifier.testTag("journal_mood_${mood.name.lowercase()}"),
-            )
-          }
-        }
+        com.example.ui.components.MoodSelector(
+          selectedMood = selectedMood,
+          customMood = customMoodInput,
+          savedCustomMoods = savedCustomMoods,
+          onSelectMood = { mood ->
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            selectedMood = mood
+          },
+          onCustomMoodChange = { customMoodInput = it },
+          onPickSavedCustomMood = { preset ->
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            customMoodInput = preset
+          },
+          onSaveCustomMood = { preset ->
+            onSaveCustomMood(preset)
+          },
+        )
         Text(
           text = selectedMood.subtitle,
           style = MaterialTheme.typography.bodySmall,
@@ -670,6 +661,7 @@ fun JournalEditorSheet(
                 title,
                 content,
                 selectedMood,
+                if (selectedMood == JournalMood.OTHER) JournalMood.normalizeCustomLabel(customMoodInput) else null,
                 energyLevel,
                 gratitude,
                 if (promptAnswer.isNotBlank()) promptQuestion else "",

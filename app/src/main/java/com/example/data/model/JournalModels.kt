@@ -16,11 +16,28 @@ enum class JournalMood(
   CALM("Calm", "Grounded & clear"),
   REFLECTIVE("Reflective", "Thoughtful & quiet"),
   TIRED("Tired", "Low battery"),
-  STRESSED("Stressed", "Heavy & tense");
+  STRESSED("Stressed", "Heavy & tense"),
+  OTHER("Other", "Custom mood");
 
   companion object {
+    val PRESET_MOODS: List<JournalMood> = listOf(RADIANT, GOOD, CALM, REFLECTIVE, TIRED, STRESSED)
+
     fun fromRaw(raw: String?): JournalMood =
       entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CALM
+
+    fun normalizeCustomLabel(raw: String?): String {
+      val trimmed = raw?.trim()?.replace(Regex("\\s+"), " ")?.take(JournalEntryItem.MAX_CUSTOM_MOOD_LENGTH).orEmpty()
+      if (trimmed.isEmpty()) return ""
+      return trimmed.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+
+    fun resolveLabel(mood: JournalMood, customMood: String? = null): String {
+      if (mood == OTHER) {
+        val clean = customMood?.trim().orEmpty()
+        return clean.ifEmpty { OTHER.label }
+      }
+      return mood.label
+    }
   }
 }
 
@@ -34,6 +51,7 @@ data class JournalEntryItem(
   val title: String = "",
   val content: String = "",
   val mood: String = JournalMood.CALM.name,
+  val customMood: String? = null,
   val energyLevel: Int = 3,
   val gratitude: String = "",
   val promptQuestion: String = "",
@@ -51,12 +69,17 @@ data class JournalEntryItem(
   val moodTier: JournalMood
     get() = JournalMood.fromRaw(mood)
 
+  val resolvedMoodLabel: String
+    get() = JournalMood.resolveLabel(moodTier, customMood)
+
   val wordCount: Int
     get() = countWords(title) + countWords(content) + countWords(gratitude) + countWords(promptAnswer)
 
   companion object {
     const val MAX_TITLE_LENGTH = 140
     const val MAX_CONTENT_LENGTH = 5000
+    const val MAX_CUSTOM_MOOD_LENGTH = 32
+    const val MAX_CUSTOM_MOODS = 30
     const val MAX_GRATITUDE_LENGTH = 600
     const val MAX_PROMPT_QUESTION_LENGTH = 220
     const val MAX_PROMPT_ANSWER_LENGTH = 1500
@@ -217,6 +240,7 @@ object JournalMetricsCalculator {
         entry.gratitude.lowercase().contains(cleanQuery) ||
         entry.promptQuestion.lowercase().contains(cleanQuery) ||
         entry.promptAnswer.lowercase().contains(cleanQuery) ||
+        entry.customMood?.lowercase()?.contains(cleanQuery) == true ||
         entry.tags.any { it.lowercase().contains(cleanQuery) } ||
         entry.dayKey.contains(cleanQuery)
       moodMatch && pinMatch && queryMatch

@@ -140,6 +140,7 @@ fun moodIcon(mood: JournalMood): ImageVector = when (mood) {
   JournalMood.REFLECTIVE -> Icons.Outlined.SelfImprovement
   JournalMood.TIRED -> Icons.Outlined.Bedtime
   JournalMood.STRESSED -> Icons.Outlined.Bolt
+  JournalMood.OTHER -> Icons.Rounded.AutoAwesome
 }
 
 @Composable
@@ -150,6 +151,7 @@ fun moodColors(mood: JournalMood): Pair<Color, Color> = when (mood) {
   JournalMood.REFLECTIVE -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
   JournalMood.TIRED -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurface
   JournalMood.STRESSED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+  JournalMood.OTHER -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) to MaterialTheme.colorScheme.onPrimaryContainer
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -207,6 +209,7 @@ fun JournalScreen(
   aims: List<AimItem> = emptyList(),
   onOpenMilestone: (AimItem, AimMilestoneItem) -> Unit = { _, _ -> },
   onOpenTaskJournal: ((TaskItem, com.example.data.model.SubtaskItem?) -> Unit)? = null,
+  onOpenDayJournal: ((String) -> Unit)? = null,
   onLedgerToggleTypeFilter: (LedgerEntryType?) -> Unit = {},
   onLedgerToggleStatusFilter: (LedgerStatus?) -> Unit = {},
   onLedgerToggleKindFilter: (LedgerItemKind?) -> Unit = {},
@@ -489,6 +492,7 @@ fun JournalScreen(
                   onChangeMonth = { allotmentMonthAnchor = it },
                   onSelectDay = { allotmentSelectedDay = it },
                   onNewEntryForDay = { dayKey -> onNewEntry(null, dayKey) },
+                  onOpenDayJournal = onOpenDayJournal,
                 )
               }
             }
@@ -706,6 +710,7 @@ fun JournalScreen(
             onChangeMonth = { allotmentMonthAnchor = it },
             onSelectDay = { allotmentSelectedDay = it },
             onNewEntryForDay = { dayKey -> onNewEntry(null, dayKey) },
+            onOpenDayJournal = onOpenDayJournal,
           )
         }
 
@@ -1327,7 +1332,12 @@ private fun JournalPageIndexRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
           )
-          MoodBadge(mood = mood, background = moodBg, foreground = moodFg)
+          MoodBadge(
+            mood = mood,
+            customMood = entry.customMood,
+            background = moodBg,
+            foreground = moodFg,
+          )
           if (entry.pinned) {
             Icon(
               imageVector = Icons.Filled.Bookmark,
@@ -1618,6 +1628,7 @@ private fun DailyPromptCard(
 @Composable
 private fun MoodBadge(
   mood: JournalMood,
+  customMood: String? = null,
   background: Color,
   foreground: Color,
 ) {
@@ -1635,7 +1646,7 @@ private fun MoodBadge(
     )
     Spacer(modifier = Modifier.width(4.dp))
     Text(
-      text = mood.label,
+      text = JournalMood.resolveLabel(mood, customMood),
       style = MaterialTheme.typography.labelSmall,
       color = foreground,
     )
@@ -1839,7 +1850,12 @@ private fun JournalFullEntryBody(
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Box(modifier = Modifier.align(Alignment.CenterVertically)) {
-        MoodBadge(mood = mood, background = moodBg, foreground = moodFg)
+        MoodBadge(
+          mood = mood,
+          customMood = entry.customMood,
+          background = moodBg,
+          foreground = moodFg,
+        )
       }
       Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),

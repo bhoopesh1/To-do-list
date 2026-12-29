@@ -14,6 +14,7 @@ import com.example.data.model.LedgerItemKind
 import com.example.data.model.LedgerMathCalculator
 import com.example.data.model.LedgerPaymentCycle
 import com.example.data.model.LedgerStatus
+import com.example.data.model.MotivationItem
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
@@ -63,11 +64,15 @@ object SyncProtocolCodec {
       put("ledgerEntries", JSONArray().apply {
         payload.ledgerEntries.forEach { put(ledgerToJson(it, localTimestampFallbacks[it.id])) }
       })
+      put("motivations", JSONArray().apply {
+        payload.motivations.forEach { put(motivationToJson(it, localTimestampFallbacks[it.id])) }
+      })
       put("deletedTaskIds", JSONObject(payload.deletedTaskIds))
       put("deletedBlockIds", JSONObject(payload.deletedBlockIds))
       put("deletedJournalIds", JSONObject(payload.deletedJournalIds))
       put("deletedAimIds", JSONObject(payload.deletedAimIds))
       put("deletedLedgerIds", JSONObject(payload.deletedLedgerIds))
+      put("deletedMotivationIds", JSONObject(payload.deletedMotivationIds))
     }
     return root.toString()
   }
@@ -127,6 +132,16 @@ object SyncProtocolCodec {
       }
     } else emptyList()
 
+    val motivationsArray = root.optJSONArray("motivations")
+    val motivations = if (motivationsArray != null) {
+      buildList {
+        for (i in 0 until motivationsArray.length()) {
+          val obj = motivationsArray.optJSONObject(i) ?: continue
+          jsonToMotivation(obj)?.let { add(it) }
+        }
+      }
+    } else emptyList()
+
     SyncPayloadDto(
       protocolVersion = version,
       clientDevice = root.optString("clientDevice", "").take(64),
@@ -136,11 +151,13 @@ object SyncProtocolCodec {
       journalEntries = entries,
       aims = aims,
       ledgerEntries = ledgerEntries,
+      motivations = MotivationItem.capAndSort(motivations),
       deletedTaskIds = jsonToTombstones(root.optJSONObject("deletedTaskIds")),
       deletedBlockIds = jsonToTombstones(root.optJSONObject("deletedBlockIds")),
       deletedJournalIds = jsonToTombstones(root.optJSONObject("deletedJournalIds")),
       deletedAimIds = jsonToTombstones(root.optJSONObject("deletedAimIds")),
       deletedLedgerIds = jsonToTombstones(root.optJSONObject("deletedLedgerIds")),
+      deletedMotivationIds = jsonToTombstones(root.optJSONObject("deletedMotivationIds")),
       appliedChanges = root.optInt("appliedChanges", 0),
     )
   }
@@ -156,6 +173,8 @@ object SyncProtocolCodec {
       put("category", task.category)
       if (!task.aimId.isNullOrBlank()) put("aimId", task.aimId)
       if (!task.milestoneId.isNullOrBlank()) put("milestoneId", task.milestoneId)
+      if (!task.parentTaskId.isNullOrBlank()) put("parentTaskId", task.parentTaskId)
+      if (task.sortOrder != null) put("sortOrder", task.sortOrder.coerceIn(0, 1_000_000))
       if (task.aimOnly) put("aimOnly", true)
       if (task.manualActive) put("manualActive", true)
       if (task.dueAtMillis != null) put("dueAtMillis", task.dueAtMillis)
@@ -382,6 +401,12 @@ object SyncProtocolCodec {
     val milestoneId = if (aimId != null && obj.has("milestoneId") && !obj.isNull("milestoneId")) {
       sanitizeId(obj.optString("milestoneId"))?.take(64)
     } else null
+    val parentTaskId = if (obj.has("parentTaskId") && !obj.isNull("parentTaskId")) {
+      sanitizeId(obj.optString("parentTaskId"))?.take(128)
+    } else null
+    val sortOrder = if (obj.has("sortOrder") && !obj.isNull("sortOrder")) {
+      obj.optInt("sortOrder", -1).takeIf { it in 0..1_000_000 }
+    } else null
 
     val randomCount = obj.optInt("dailyReminderRandomCount", 2).coerceIn(
       TaskItem.MIN_RANDOM_DAILY_COUNT,
@@ -399,6 +424,8 @@ object SyncProtocolCodec {
         .ifBlank { TaskItem.DEFAULT_CATEGORIES.first() },
       aimId = aimId,
       milestoneId = milestoneId,
+      parentTaskId = parentTaskId,
+      sortOrder = sortOrder,
       aimOnly = obj.optBoolean("aimOnly", false),
       manualActive = obj.optBoolean("manualActive", false),
       dueAtMillis = dueAt,
@@ -493,6 +520,10 @@ object SyncProtocolCodec {
       put("title", entry.title)
       put("content", entry.content)
       put("mood", entry.moodTier.name)
+      val cleanCustomMood = JournalMood.normalizeCustomLabel(entry.customMood)
+      if (entry.moodTier == JournalMood.OTHER && cleanCustomMood != null) {
+        put("customMood", cleanCustomMood)
+      }
       put("energyLevel", entry.energyLevel)
       put("gratitude", entry.gratitude)
       put("promptQuestion", entry.promptQuestion)
@@ -545,12 +576,18 @@ object SyncProtocolCodec {
       obj.optInt("progressPercent", -1).takeIf { it in 0..100 }
     } else null
 
+    val parsedMood = JournalMood.fromRaw(obj.optString("mood"))
+    val parsedCustomMood = if (parsedMood == JournalMood.OTHER && obj.has("customMood") && !obj.isNull("customMood")) {
+      JournalMood.normalizeCustomLabel(obj.optString("customMood"))
+    } else null
+
     return JournalEntryItem(
       id = id,
       dayKey = dayKey,
       title = title,
       content = obj.optString("content", "").trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
-      mood = JournalMood.fromRaw(obj.optString("mood")).name,
+      mood = parsedMood.name,
+      customMood = parsedCustomMood,
       energyLevel = obj.optInt("energyLevel", 3).coerceIn(1, 5),
       gratitude = obj.optString("gratitude", "").trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
       promptQuestion = obj.optString("promptQuestion", "").trim()
@@ -791,6 +828,47 @@ object SyncProtocolCodec {
       interestRatePeriod = LedgerInterestPeriod.fromRaw(obj.optString("interestRatePeriod")).name,
       compoundFrequency = LedgerInterestPeriod.fromRaw(obj.optString("compoundFrequency")).name,
       reminderEnabled = obj.optBoolean("reminderEnabled", true),
+      createdAt = createdMillis?.let { Timestamp(Date(it)) },
+      updatedAt = Timestamp(Date(updatedMillis)),
+    )
+  }
+
+  private fun motivationToJson(item: MotivationItem, fallbackMillis: Long?): JSONObject {
+    val created = item.createdAt?.toDate()?.time ?: fallbackMillis ?: 0L
+    val updated = item.updatedAt?.toDate()?.time ?: fallbackMillis ?: created
+    return JSONObject().apply {
+      put("id", item.id)
+      put("title", item.title)
+      put("body", item.body)
+      MotivationItem.sanitizeImageDataUrl(item.imageDataUrl)?.let { put("imageDataUrl", it) }
+      MotivationItem.sanitizeImageUrl(item.imageUrl)?.let { put("imageUrl", it) }
+      put("slotOrder", item.slotOrder.coerceIn(0, MotivationItem.MAX_ITEMS - 1))
+      put("createdAtMillis", created)
+      put("updatedAtMillis", updated)
+    }
+  }
+
+  private fun jsonToMotivation(obj: JSONObject): MotivationItem? {
+    val id = sanitizeId(obj.optString("id")) ?: return null
+    val title = obj.optString("title").trim().take(MotivationItem.MAX_TITLE_LENGTH)
+    if (title.isEmpty()) return null
+    val createdMillis = obj.optLong("createdAtMillis", 0L).takeIf { it > 0L }
+    val updatedMillis = obj.optLong("updatedAtMillis", 0L).takeIf { it > 0L }
+      ?: createdMillis
+      ?: System.currentTimeMillis()
+    val dataUrl = if (obj.has("imageDataUrl") && !obj.isNull("imageDataUrl")) {
+      MotivationItem.sanitizeImageDataUrl(obj.optString("imageDataUrl"))
+    } else null
+    val imageUrl = if (obj.has("imageUrl") && !obj.isNull("imageUrl")) {
+      MotivationItem.sanitizeImageUrl(obj.optString("imageUrl"))
+    } else null
+    return MotivationItem(
+      id = id,
+      title = title,
+      body = obj.optString("body", "").trim().take(MotivationItem.MAX_BODY_LENGTH),
+      imageDataUrl = dataUrl,
+      imageUrl = imageUrl,
+      slotOrder = obj.optInt("slotOrder", 0).coerceIn(0, MotivationItem.MAX_ITEMS - 1),
       createdAt = createdMillis?.let { Timestamp(Date(it)) },
       updatedAt = Timestamp(Date(updatedMillis)),
     )

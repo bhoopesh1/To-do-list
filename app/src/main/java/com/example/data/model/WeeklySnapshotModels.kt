@@ -69,10 +69,14 @@ data class WeeklyReflectionSummary(
   val dayKey: String = "",
   val title: String = "",
   val mood: String = JournalMood.CALM.name,
+  val customMood: String? = null,
   val energyLevel: Int = 3,
 ) {
   val moodTier: JournalMood
     get() = JournalMood.fromRaw(mood)
+
+  val resolvedMoodLabel: String
+    get() = JournalMood.resolveLabel(moodTier, customMood)
 }
 
 @Immutable

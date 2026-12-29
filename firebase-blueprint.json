@@ -42,6 +42,14 @@
           "type": "boolean",
           "description": "When true and no due date is set, includes this task in the Active tasks list."
         },
+        "parentTaskId": {
+          "type": "string",
+          "description": "Optional parent task ID enabling recursive subtask nesting."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Optional manual ordering index (0-1000000) within sibling tasks."
+        },
         "dueAtMillis": {
           "type": "integer",
           "description": "Optional UTC epoch milliseconds for task deadline date and time."
@@ -228,8 +236,12 @@
         },
         "mood": {
           "type": "string",
-          "enum": ["RADIANT", "GOOD", "CALM", "REFLECTIVE", "TIRED", "STRESSED"],
+          "enum": ["RADIANT", "GOOD", "CALM", "REFLECTIVE", "TIRED", "STRESSED", "OTHER"],
           "description": "Emotional state check-in for the journal entry."
+        },
+        "customMood": {
+          "type": "string",
+          "description": "Optional custom mood label (0-32 chars) used when mood is OTHER."
         },
         "energyLevel": {
           "type": "integer",
@@ -457,6 +469,22 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Motivation": {
+      "title": "Motivation",
+      "description": "A user-owned driving force card (max 3) with optional compressed photo or image URL.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "imageDataUrl": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "slotOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "slotOrder", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -495,6 +523,12 @@
         "$ref": "#/entities/WeeklyProgressSnapshot"
       },
       "description": "User-scoped weekly progress snapshot archives isolated to the owning Google Sign-In UID."
+    },
+    "/users/{userId}/motivations/{motivationId}": {
+      "schema": {
+        "$ref": "#/entities/Motivation"
+      },
+      "description": "User-scoped motivations subcollection isolated to the owning Google Sign-In UID (max 3)."
     }
   }
 }

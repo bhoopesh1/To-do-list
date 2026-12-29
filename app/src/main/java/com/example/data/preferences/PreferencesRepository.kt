@@ -63,6 +63,8 @@ data class AppPreferences(
   val lastDesktopSyncAtMillis: Long = 0L,
   val lastDesktopSyncSummary: String = "",
   val defaultCurrencySymbol: String = "",
+  val motivationLabel: String = com.example.data.model.MotivationItem.DEFAULT_LABEL,
+  val customMoods: List<String> = emptyList(),
   val lastRefreshedWeekEndKey: String = "",
 )
 
@@ -108,6 +110,8 @@ class PreferencesRepository(private val context: Context) {
         lastDesktopSyncAtMillis = prefs[KEY_LAST_DESKTOP_SYNC_AT_MILLIS] ?: 0L,
         lastDesktopSyncSummary = prefs[KEY_LAST_DESKTOP_SYNC_SUMMARY] ?: "",
         defaultCurrencySymbol = prefs[KEY_DEFAULT_CURRENCY_SYMBOL] ?: "",
+        motivationLabel = com.example.data.model.MotivationItem.normalizeLabel(prefs[KEY_MOTIVATION_LABEL]),
+        customMoods = decodeStringList(prefs[KEY_CUSTOM_MOODS_JSON]),
         lastRefreshedWeekEndKey = prefs[KEY_LAST_REFRESHED_WEEK_END_KEY] ?: "",
       )
     }
@@ -305,6 +309,65 @@ class PreferencesRepository(private val context: Context) {
     }
   }
 
+  suspend fun setMotivationLabel(label: String) {
+    dataStore.edit {
+      it[KEY_MOTIVATION_LABEL] = com.example.data.model.MotivationItem.normalizeLabel(label)
+    }
+  }
+
+  suspend fun setCustomMoods(moods: List<String>) {
+    val clean = moods
+      .map { com.example.data.model.JournalMood.normalizeCustomLabel(it) }
+      .filter { it.isNotEmpty() }
+      .distinctBy { it.lowercase() }
+      .take(com.example.data.model.JournalEntryItem.MAX_CUSTOM_MOODS)
+    dataStore.edit {
+      it[KEY_CUSTOM_MOODS_JSON] = encodeStringList(clean)
+    }
+  }
+
+  suspend fun addCustomMood(rawMood: String) {
+    val normalized = com.example.data.model.JournalMood.normalizeCustomLabel(rawMood)
+    if (normalized.isEmpty()) return
+    dataStore.edit { prefs ->
+      val current = decodeStringList(prefs[KEY_CUSTOM_MOODS_JSON])
+      if (current.any { it.equals(normalized, ignoreCase = true) }) return@edit
+      val next = (current + normalized).take(com.example.data.model.JournalEntryItem.MAX_CUSTOM_MOODS)
+      prefs[KEY_CUSTOM_MOODS_JSON] = encodeStringList(next)
+    }
+  }
+
+  suspend fun removeCustomMood(rawMood: String) {
+    val clean = rawMood.trim()
+    if (clean.isEmpty()) return
+    dataStore.edit { prefs ->
+      val next = decodeStringList(prefs[KEY_CUSTOM_MOODS_JSON])
+        .filterNot { it.equals(clean, ignoreCase = true) }
+      prefs[KEY_CUSTOM_MOODS_JSON] = encodeStringList(next)
+    }
+  }
+
+  private fun decodeStringList(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+      val arr = org.json.JSONArray(raw)
+      val out = mutableListOf<String>()
+      for (i in 0 until arr.length()) {
+        val value = com.example.data.model.JournalMood.normalizeCustomLabel(arr.optString(i))
+        if (value.isNotEmpty() && out.none { it.equals(value, ignoreCase = true) }) {
+          out.add(value)
+        }
+      }
+      out.take(com.example.data.model.JournalEntryItem.MAX_CUSTOM_MOODS)
+    }.getOrDefault(emptyList())
+  }
+
+  private fun encodeStringList(values: List<String>): String {
+    val arr = org.json.JSONArray()
+    values.forEach { arr.put(it) }
+    return arr.toString()
+  }
+
   companion object {
     const val MIN_INTERVAL_MINUTES = 5
     const val MAX_INTERVAL_MINUTES = 720
@@ -354,6 +417,8 @@ class PreferencesRepository(private val context: Context) {
     private val KEY_LAST_DESKTOP_SYNC_AT_MILLIS = longPreferencesKey("last_desktop_sync_at_millis")
     private val KEY_LAST_DESKTOP_SYNC_SUMMARY = stringPreferencesKey("last_desktop_sync_summary")
     private val KEY_DEFAULT_CURRENCY_SYMBOL = stringPreferencesKey("default_currency_symbol")
+    private val KEY_MOTIVATION_LABEL = stringPreferencesKey("motivation_label")
+    private val KEY_CUSTOM_MOODS_JSON = stringPreferencesKey("custom_moods_json")
     private val KEY_LAST_REFRESHED_WEEK_END_KEY = stringPreferencesKey("last_refreshed_week_end_key")
   }
 }

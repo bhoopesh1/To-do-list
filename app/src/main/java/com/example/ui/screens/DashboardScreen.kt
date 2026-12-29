@@ -69,6 +69,7 @@ import com.example.data.model.AimItem
 import com.example.data.model.DailyCompletionPoint
 import com.example.data.model.DashboardMetrics
 import com.example.data.model.JournalMetrics
+import com.example.data.model.MotivationItem
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
@@ -129,6 +130,11 @@ fun DashboardScreen(
   onOpenTaskJournal: ((TaskItem, SubtaskItem?) -> Unit)? = null,
   onOpenCompletedDay: ((String) -> Unit)? = null,
   onNewTaskClick: () -> Unit,
+  motivationLabel: String = MotivationItem.DEFAULT_LABEL,
+  motivations: List<MotivationItem> = emptyList(),
+  onOpenMotivations: () -> Unit = {},
+  onSelectMotivation: (MotivationItem) -> Unit = {},
+  onAddMotivation: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val haptic = LocalHapticFeedback.current
@@ -236,6 +242,16 @@ fun DashboardScreen(
               .testTag("dashboard_quick_reflect"),
           )
         }
+      }
+
+      item(key = "motivation_strip", contentType = "motivation_strip") {
+        MotivationDashboardStrip(
+          sectionLabel = motivationLabel,
+          items = motivations,
+          onOpenAll = onOpenMotivations,
+          onSelectItem = onSelectMotivation,
+          onAddFirst = onAddMotivation,
+        )
       }
 
       when (tasksState) {

@@ -2,7 +2,9 @@ package com.example.viewmodel
 
 import androidx.compose.runtime.Immutable
 import com.example.data.model.AimItem
+import com.example.data.model.AimMilestoneItem
 import com.example.data.model.AimStatus
+import com.example.data.model.DailyTaskLogEntry
 import com.example.data.model.JournalEntryItem
 import com.example.data.model.SubtaskItem
 import com.example.data.model.TaskItem
@@ -91,6 +93,54 @@ data class CompletedDayBreakdown(
 ) {
   val totalCount: Int
     get() = completedTasks.size + dailyCheckIns.size + completedSubtasks.size
+}
+
+@Immutable
+data class DayJournalAimLogItem(
+  val entry: JournalEntryItem,
+  val aim: AimItem?,
+  val milestone: AimMilestoneItem?,
+)
+
+@Immutable
+data class DayJournalTaskLogItem(
+  val entry: JournalEntryItem,
+  val task: TaskItem?,
+  val aim: AimItem?,
+)
+
+@Immutable
+data class DayJournalSubtaskLogItem(
+  val entry: JournalEntryItem,
+  val task: TaskItem?,
+  val subtask: SubtaskItem?,
+  val aim: AimItem?,
+)
+
+@Immutable
+data class DayJournalDailyTaskItem(
+  val task: TaskItem,
+  val log: DailyTaskLogEntry?,
+  val completed: Boolean,
+  val note: String,
+  val streak: Int,
+  val subtaskDoneCount: Int,
+  val subtaskTotalCount: Int,
+)
+
+@Immutable
+data class DayJournalSnapshot(
+  val dayKey: String,
+  val mainReflections: List<JournalEntryItem>,
+  val aimAndMilestoneLogs: List<DayJournalAimLogItem>,
+  val taskLogs: List<DayJournalTaskLogItem>,
+  val subtaskLogs: List<DayJournalSubtaskLogItem>,
+  val dailyTasks: List<DayJournalDailyTaskItem>,
+  val dailyDoneCount: Int,
+  val dailyTotalCount: Int,
+) {
+  val totalEntriesCount: Int
+    get() = mainReflections.size + aimAndMilestoneLogs.size + taskLogs.size + subtaskLogs.size
 }
 
 /**
@@ -531,6 +581,96 @@ object AimAndCalendarCalculators {
       completedTasks = completedTasks,
       dailyCheckIns = dailyCheckIns,
       completedSubtasks = completedSubtasks,
+    )
+  }
+
+  fun buildDayJournalData(
+    dayKey: String,
+    tasks: List<TaskItem>,
+    journalEntries: List<JournalEntryItem>,
+    aims: List<AimItem>,
+  ): DayJournalSnapshot {
+    val aimMap = aims.associateBy { it.id }
+    val taskMap = tasks.associateBy { it.id }
+    val mainReflections = mutableListOf<JournalEntryItem>()
+    val aimAndMilestoneLogs = mutableListOf<DayJournalAimLogItem>()
+    val taskLogs = mutableListOf<DayJournalTaskLogItem>()
+    val subtaskLogs = mutableListOf<DayJournalSubtaskLogItem>()
+
+    for (entry in journalEntries) {
+      if (entry.dayKey != dayKey) continue
+      val taskId = entry.taskId?.takeIf { it.isNotBlank() }
+      val subtaskId = entry.subtaskId?.takeIf { it.isNotBlank() }
+      val aimId = entry.aimId?.takeIf { it.isNotBlank() }
+      val milestoneId = entry.milestoneId?.takeIf { it.isNotBlank() }
+      when {
+        taskId != null && subtaskId != null -> {
+          val task = taskMap[taskId]
+          val subtask = task?.subtasks?.firstOrNull { it.id == subtaskId }
+          val aim = aimId?.let { aimMap[it] } ?: task?.aimId?.let { aimMap[it] }
+          subtaskLogs += DayJournalSubtaskLogItem(entry = entry, task = task, subtask = subtask, aim = aim)
+        }
+        taskId != null -> {
+          val task = taskMap[taskId]
+          val aim = aimId?.let { aimMap[it] } ?: task?.aimId?.let { aimMap[it] }
+          taskLogs += DayJournalTaskLogItem(entry = entry, task = task, aim = aim)
+        }
+        aimId != null || milestoneId != null -> {
+          val aim = aimId?.let { aimMap[it] }
+          val milestone = if (aim != null && milestoneId != null) {
+            aim.milestones.firstOrNull { it.id == milestoneId }
+          } else null
+          aimAndMilestoneLogs += DayJournalAimLogItem(entry = entry, aim = aim, milestone = milestone)
+        }
+        else -> mainReflections += entry
+      }
+    }
+
+    fun entryTimestamp(e: JournalEntryItem): Long =
+      maxOf(e.updatedAt?.toDate()?.time ?: 0L, e.createdAt?.toDate()?.time ?: 0L)
+
+    mainReflections.sortWith(
+      compareByDescending<JournalEntryItem> { it.pinned }
+        .thenByDescending { entryTimestamp(it) }
+    )
+    aimAndMilestoneLogs.sortByDescending { entryTimestamp(it.entry) }
+    taskLogs.sortByDescending { entryTimestamp(it.entry) }
+    subtaskLogs.sortByDescending { entryTimestamp(it.entry) }
+
+    val dailyTasks = mutableListOf<DayJournalDailyTaskItem>()
+    var dailyDoneCount = 0
+    for (task in tasks) {
+      if (!TaskMetricsCalculator.isGeneralTask(task)) continue
+      val log = TaskMetricsCalculator.getDailyLogForDay(task, dayKey)
+      val completed = TaskMetricsCalculator.isTaskCompletedForDay(task, dayKey)
+      if (completed) dailyDoneCount += 1
+      val (subDone, subTotal) = TaskMetricsCalculator.getSubtaskProgressForDay(task, dayKey)
+      dailyTasks += DayJournalDailyTaskItem(
+        task = task,
+        log = log,
+        completed = completed,
+        note = log?.note?.trim().orEmpty(),
+        streak = TaskMetricsCalculator.computeGeneralTaskStreak(task, dayKey),
+        subtaskDoneCount = subDone,
+        subtaskTotalCount = subTotal,
+      )
+    }
+    dailyTasks.sortWith(
+      compareBy<DayJournalDailyTaskItem>(
+        { TaskMetricsCalculator.resolveEffectiveTaskPriority(it.task).sortRank },
+        { it.task.title.lowercase(Locale.ROOT) },
+      )
+    )
+
+    return DayJournalSnapshot(
+      dayKey = dayKey,
+      mainReflections = mainReflections,
+      aimAndMilestoneLogs = aimAndMilestoneLogs,
+      taskLogs = taskLogs,
+      subtaskLogs = subtaskLogs,
+      dailyTasks = dailyTasks,
+      dailyDoneCount = dailyDoneCount,
+      dailyTotalCount = dailyTasks.size,
     )
   }
 

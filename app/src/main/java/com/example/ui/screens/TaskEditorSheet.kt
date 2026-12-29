@@ -124,6 +124,7 @@ fun TaskEditorSheet(
   initialDueAtMillis: Long? = null,
   initialAimId: String? = null,
   initialMilestoneId: String? = null,
+  initialParentTaskTitle: String? = null,
   initialTaskType: TaskType = TaskType.STANDARD,
   isScheduledInBlock: Boolean = false,
   onDismiss: () -> Unit,
@@ -276,10 +277,32 @@ fun TaskEditorSheet(
         .padding(horizontal = 24.dp, vertical = 8.dp),
     ) {
       Text(
-        text = if (editingTask == null) "New task" else "Edit task",
+        text = if (editingTask == null) {
+          if (!initialParentTaskTitle.isNullOrBlank()) "New child task" else "New task"
+        } else "Edit task",
         style = MaterialTheme.typography.headlineMedium,
         color = MaterialTheme.colorScheme.onBackground,
       )
+
+      if (!initialParentTaskTitle.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+          contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("editor_parent_task_banner"),
+        ) {
+          Text(
+            text = "Nested under: $initialParentTaskTitle",
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          )
+        }
+      }
 
       Spacer(modifier = Modifier.height(14.dp))
 

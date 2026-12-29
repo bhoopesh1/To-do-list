@@ -83,6 +83,7 @@ class JournalRepository(
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String? = null,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -127,6 +128,10 @@ class JournalRepository(
         put("title", sanitized.title)
         put("content", sanitized.content)
         put("mood", mood.name)
+        val cleanCustomMood = if (mood == JournalMood.OTHER) {
+          JournalMood.normalizeCustomLabel(customMood).ifEmpty { null }
+        } else null
+        if (cleanCustomMood != null) put("customMood", cleanCustomMood)
         put("energyLevel", sanitized.energyLevel)
         put("gratitude", sanitized.gratitude)
         put("promptQuestion", sanitized.promptQuestion)
@@ -162,6 +167,7 @@ class JournalRepository(
     title: String,
     content: String,
     mood: JournalMood,
+    customMood: String? = null,
     energyLevel: Int,
     gratitude: String,
     promptQuestion: String,
@@ -206,6 +212,10 @@ class JournalRepository(
         put("title", sanitized.title)
         put("content", sanitized.content)
         put("mood", mood.name)
+        val cleanCustomMood = if (mood == JournalMood.OTHER) {
+          JournalMood.normalizeCustomLabel(customMood).ifEmpty { null }
+        } else null
+        put("customMood", cleanCustomMood ?: FieldValue.delete())
         put("energyLevel", sanitized.energyLevel)
         put("gratitude", sanitized.gratitude)
         put("promptQuestion", sanitized.promptQuestion)
@@ -304,6 +314,7 @@ class JournalRepository(
         title = safeTitle,
         content = entry.content.trim().take(JournalEntryItem.MAX_CONTENT_LENGTH),
         mood = entry.moodTier,
+        customMood = entry.customMood,
         energyLevel = entry.energyLevel,
         gratitude = entry.gratitude.trim().take(JournalEntryItem.MAX_GRATITUDE_LENGTH),
         promptQuestion = entry.promptQuestion.trim().take(JournalEntryItem.MAX_PROMPT_QUESTION_LENGTH),
@@ -351,6 +362,10 @@ class JournalRepository(
         put("title", sanitized.title)
         put("content", sanitized.content)
         put("mood", entry.moodTier.name)
+        val cleanCustomMood = if (entry.moodTier == JournalMood.OTHER) {
+          JournalMood.normalizeCustomLabel(entry.customMood).ifEmpty { null }
+        } else null
+        if (cleanCustomMood != null) put("customMood", cleanCustomMood)
         put("energyLevel", sanitized.energyLevel)
         put("gratitude", sanitized.gratitude)
         put("promptQuestion", sanitized.promptQuestion)

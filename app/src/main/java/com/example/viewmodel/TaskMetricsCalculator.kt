@@ -784,6 +784,7 @@ object TaskMetricsCalculator {
     return tasks.sortedWith(
       compareBy<TaskItem>(
         { if (isTaskCompletedForDay(it, todayKey)) 1 else 0 },
+        { it.sortOrder ?: Int.MAX_VALUE },
         { if (isOverdue(it, nowMillis)) 0 else 1 },
         { resolveEffectiveTaskPriority(it).sortRank },
         { if (it.priorityBySubtasks) -countTaskSubtaskSteps(it.subtasks).third else 0 },
@@ -1055,6 +1056,7 @@ object TaskMetricsCalculator {
           dayKey = e.dayKey,
           title = e.title,
           mood = e.moodTier.name,
+          customMood = e.customMood,
           energyLevel = e.energyLevel,
         )
       }
@@ -1159,7 +1161,7 @@ object TaskMetricsCalculator {
     if (snapshot.reflections.isNotEmpty()) {
       lines.add("## Reflections")
       for (r in snapshot.reflections) {
-        lines.add("- ${r.dayKey}: ${r.title} (${r.mood}, Energy ${r.energyLevel}/5)")
+        lines.add("- ${r.dayKey}: ${r.title} (${r.resolvedMoodLabel}, Energy ${r.energyLevel}/5)")
       }
       lines.add("")
     }

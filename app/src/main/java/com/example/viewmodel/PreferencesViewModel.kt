@@ -327,4 +327,28 @@ class PreferencesViewModel(
       preferencesRepository.setLastRefreshedWeekEndKey(weekEndKey)
     }
   }
+
+  fun setMotivationLabel(label: String) {
+    viewModelScope.launch {
+      preferencesRepository.setMotivationLabel(label)
+    }
+  }
+
+  fun setCustomMoods(moods: List<String>) {
+    viewModelScope.launch {
+      preferencesRepository.setCustomMoods(moods)
+    }
+  }
+
+  fun addCustomMood(mood: String) {
+    viewModelScope.launch {
+      preferencesRepository.addCustomMood(mood)
+    }
+  }
+
+  fun removeCustomMood(mood: String) {
+    viewModelScope.launch {
+      preferencesRepository.removeCustomMood(mood)
+    }
+  }
 }

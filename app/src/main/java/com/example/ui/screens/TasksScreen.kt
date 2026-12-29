@@ -105,8 +105,12 @@ import com.example.ui.components.PriorityBadge
 import com.example.ui.components.SubtaskReminderPickerDialog
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.TaskSubtaskProgressRow
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.outlined.AccountTree
+import com.example.ui.components.NestedTaskRow
 import com.example.viewmodel.TaskMetricsCalculator
 import com.example.viewmodel.TaskProgressJournalCalculator
+import com.example.viewmodel.TaskTreeCalculator
 
 @Composable
 fun TasksScreen(
@@ -153,6 +157,14 @@ fun TasksScreen(
   onOpenTaskJournal: ((TaskItem, SubtaskItem?) -> Unit)? = null,
   onDeleteTask: (TaskItem) -> Unit,
   onNewTaskClick: () -> Unit,
+  allTasks: List<TaskItem> = filteredTasks,
+  onReorderSiblingTasks: ((List<String>, String, Boolean) -> Unit)? = null,
+  onAddChildTask: ((TaskItem) -> Unit)? = null,
+  onMoveTask: ((TaskItem) -> Unit)? = null,
+  onBatchMoveTasks: ((List<TaskItem>) -> Unit)? = null,
+  onBatchCompleteTasks: ((List<TaskItem>, Boolean) -> Unit)? = null,
+  onBatchDeleteTasks: ((List<TaskItem>) -> Unit)? = null,
+  onDeleteTaskWithSubtree: ((TaskItem) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -162,11 +174,30 @@ fun TasksScreen(
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     var reminderDialogTarget by remember { mutableStateOf<Pair<TaskItem, SubtaskItem>?>(null) }
     var rescheduleTarget by remember { mutableStateOf<TaskItem?>(null) }
+    val hasAnyNestedTask = remember(allTasks) { allTasks.any { !it.parentTaskId.isNullOrBlank() } }
+    var treeModeEnabled by rememberSaveable { mutableStateOf(false) }
+    var collapsedParentIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedTaskIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val effectiveTreeMode = treeModeEnabled || hasAnyNestedTask
+    val selectionMode = selectedTaskIds.isNotEmpty()
     val hasSecondaryFilter = selectedPriority != null || selectedCategory != null || !selectedAimId.isNullOrBlank()
     val showSearchBar = searchExpanded || searchQuery.isNotBlank()
     val showSecondaryFilters = filtersExpanded || hasSecondaryFilter
     val activeAimFilter = selectedAimId?.let { aimsById[it] }
     val todayKey = remember { com.example.data.model.TimeBlockFormatters.dayKeyForMillis() }
+    val expandedParentIds = remember(allTasks, collapsedParentIds) {
+      allTasks.mapTo(HashSet()) { it.id }.apply { removeAll(collapsedParentIds) }
+    }
+    val matchingIds = remember(filteredTasks) { filteredTasks.mapTo(HashSet()) { it.id } }
+    val treeRows = remember(allTasks, matchingIds, expandedParentIds, filterScope, hasSecondaryFilter, searchQuery) {
+      val hasFilter = hasSecondaryFilter || searchQuery.isNotBlank() || filterScope != TaskFilterScope.ALL
+      TaskTreeCalculator.flattenVisibleTree(
+        scopeTasks = allTasks,
+        matchedIds = if (hasFilter) matchingIds else null,
+        expandedIds = expandedParentIds,
+      )
+    }
+    val childrenMap = remember(allTasks) { TaskTreeCalculator.buildChildrenMap(allTasks) }
 
     if (isExpandedListDetail && selectedTask != null) {
       BackHandler(onBack = onClearSelectedTask)
@@ -217,6 +248,25 @@ fun TasksScreen(
                   imageVector = Icons.Rounded.Search,
                   contentDescription = "Toggle search",
                   tint = if (showSearchBar) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+                )
+              }
+              IconButton(
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  treeModeEnabled = !treeModeEnabled
+                },
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("tasks_toggle_tree_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.AccountTree,
+                  contentDescription = "Toggle nested task tree view",
+                  tint = if (effectiveTreeMode) {
                     MaterialTheme.colorScheme.primary
                   } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -419,6 +469,76 @@ fun TasksScreen(
               onSubmit = onQuickAddTask,
             )
           }
+          if (selectionMode) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val selectedItems = allTasks.filter { it.id in selectedTaskIds }
+            Surface(
+              color = MaterialTheme.colorScheme.primaryContainer,
+              contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("tasks_bulk_action_bar"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 10.dp, vertical = 4.dp)
+                  .horizontalScroll(rememberScrollState()),
+              ) {
+                Text(
+                  text = "${selectedItems.size} selected",
+                  style = MaterialTheme.typography.labelLarge,
+                  modifier = Modifier.padding(end = 6.dp),
+                )
+                if (onBatchMoveTasks != null) {
+                  TextButton(
+                    onClick = {
+                      onBatchMoveTasks(selectedItems)
+                      selectedTaskIds = emptySet()
+                    },
+                    modifier = Modifier.testTag("tasks_bulk_move_button"),
+                  ) {
+                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Move")
+                  }
+                }
+                if (onBatchCompleteTasks != null) {
+                  TextButton(
+                    onClick = {
+                      onBatchCompleteTasks(selectedItems, true)
+                      selectedTaskIds = emptySet()
+                    },
+                    modifier = Modifier.testTag("tasks_bulk_complete_button"),
+                  ) {
+                    Icon(Icons.Outlined.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Done")
+                  }
+                }
+                if (onBatchDeleteTasks != null) {
+                  TextButton(
+                    onClick = {
+                      onBatchDeleteTasks(selectedItems)
+                      selectedTaskIds = emptySet()
+                    },
+                    modifier = Modifier.testTag("tasks_bulk_delete_button"),
+                  ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                  }
+                }
+                TextButton(
+                  onClick = { selectedTaskIds = emptySet() },
+                  modifier = Modifier.testTag("tasks_bulk_clear_button"),
+                ) {
+                  Text("Clear")
+                }
+              }
+            }
+          }
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -480,6 +600,54 @@ fun TasksScreen(
                   .weight(1f)
                   .testTag("tasks_lazy_column"),
               ) {
+                if (effectiveTreeMode && treeRows.isNotEmpty()) {
+                  items(
+                    items = treeRows,
+                    key = { "tree_${it.task.id}" },
+                    contentType = { "nested_task_row" },
+                  ) { treeRow ->
+                    val task = treeRow.task
+                    val siblings = remember(childrenMap, task.parentTaskId) {
+                      childrenMap[task.parentTaskId].orEmpty()
+                    }
+                    val siblingIds = remember(siblings) { siblings.map { it.id } }
+                    val siblingIndex = siblingIds.indexOf(task.id)
+                    NestedTaskRow(
+                      row = treeRow,
+                      isSelected = task.id in selectedTaskIds,
+                      selectionMode = selectionMode,
+                      onToggleExpand = {
+                        collapsedParentIds = if (task.id in collapsedParentIds) {
+                          collapsedParentIds - task.id
+                        } else {
+                          collapsedParentIds + task.id
+                        }
+                      },
+                      onToggleComplete = { onToggleTaskComplete(task) },
+                      onClick = { onEditTask(task) },
+                      onDoubleClick = { onOpenTaskJournal?.invoke(task, null) },
+                      onToggleSelect = {
+                        selectedTaskIds = if (task.id in selectedTaskIds) {
+                          selectedTaskIds - task.id
+                        } else {
+                          selectedTaskIds + task.id
+                        }
+                      },
+                      onAddChildTask = { onAddChildTask?.invoke(task) },
+                      onMoveTask = { onMoveTask?.invoke(task) },
+                      onMoveUp = if (onReorderSiblingTasks != null && siblingIndex > 0) {
+                        { onReorderSiblingTasks(siblingIds, task.id, true) }
+                      } else null,
+                      onMoveDown = if (onReorderSiblingTasks != null && siblingIndex in 0 until siblingIds.lastIndex) {
+                        { onReorderSiblingTasks(siblingIds, task.id, false) }
+                      } else null,
+                      onDelete = {
+                        if (onDeleteTaskWithSubtree != null) onDeleteTaskWithSubtree(task) else onDeleteTask(task)
+                      },
+                      modifier = Modifier.animateItem(),
+                    )
+                  }
+                } else {
                 items(
                   items = filteredTasks,
                   key = { it.id },
@@ -547,6 +715,7 @@ fun TasksScreen(
                       }
                     }
                   }
+                }
                 }
               }
             }

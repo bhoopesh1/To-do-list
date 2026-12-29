@@ -1767,7 +1767,7 @@ private fun SelectedDayAgendaPane(
                 )
                 Text(
                   text = listOfNotNull(
-                    entry.moodTier.label,
+                    entry.resolvedMoodLabel,
                     entry.progressPercent?.let { "$it% progress" },
                   ).joinToString(" · "),
                   style = MaterialTheme.typography.bodySmall,
